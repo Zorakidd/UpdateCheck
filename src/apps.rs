@@ -1,7 +1,7 @@
 //! Preinstalled apps: the ones that come with Windows or a new PC and that hardly anyone uses. Most can be
 //! removed for this account without administrator rights. A few, such as Microsoft Edge, only Settings can
 //! remove, so for those the app explains where. Windows' ads and Resume are part of Windows, so they are turned
-//! off instead.
+//! off instead. Without Game Bar, its links open nothing, so Windows doesn't ask for an app to open them.
 //!
 //! Only apps on the list below are ever offered. Everything else, including what Windows itself needs and the
 //! everyday apps such as Calculator, Photos or Notepad, is left alone.
@@ -296,9 +296,11 @@ pub fn scan() -> Result<Scan, String> {
         .FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main)
         .map_err(|error| format!("Windows couldn't list the apps: {}", error.message()))?;
     let mut apps: Vec<App> = Vec::new();
+    let mut game_bar = false;
     for package in packages {
         let Ok(id) = package.Id() else { continue };
         let Ok(name) = id.Name().map(|name| name.to_string()) else { continue };
+        game_bar |= is_game_bar(&name);
         let Some(known) = known(&name) else { continue };
         // Parts of Windows are signed by Windows itself and can't be removed for one account.
         if package.SignatureKind().is_ok_and(|kind| kind == PackageSignatureKind::System) {
@@ -340,6 +342,8 @@ pub fn scan() -> Result<Scan, String> {
             None => {}
         }
     }
+    // Also for Game Bar removed some other way, or installed again from the Store.
+    sync_game_bar_links(game_bar);
     // Two packages can be the same app under an old and a new name, such as Microsoft News.
     apps.sort_by(|a, b| b.recommended.cmp(&a.recommended).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     apps.dedup_by(|a, b| {
@@ -469,6 +473,70 @@ fn set_ads(on: bool) -> io::Result<()> {
         }
     }
     result
+}
+
+// Game Bar's links.
+
+/// The links Windows opens Game Bar with, such as for Win+G, the controller's Xbox button and the hint when a
+/// game starts. Without Game Bar, each of them asks for an app to open "ms-gamingoverlay" with.
+const GAME_BAR_LINKS: [&str; 3] = ["ms-gamebar", "ms-gamebarservices", "ms-gamingoverlay"];
+const GAME_BAR_PACKAGES: [&str; 2] = ["Microsoft.XboxGamingOverlay", "Microsoft.XboxGameOverlay"];
+
+fn is_game_bar(package: &str) -> bool {
+    GAME_BAR_PACKAGES.iter().any(|game_bar| package.eq_ignore_ascii_case(game_bar))
+}
+
+/// What the links open without Game Bar: a stub of Windows that ends at once and shows nothing.
+fn quiet_command() -> String {
+    format!("\"{}\"", system::system32("systray.exe").display())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LinkChange {
+    Quiet,
+    Restore,
+    Leave,
+}
+
+/// What a link needs. `command` is what it opens for this account, and `machine` whether it opens something
+/// for everyone on the PC. Another app's command stays.
+fn link_change(installed: bool, command: Option<&str>, quiet: &str, machine: bool) -> LinkChange {
+    let ours = command.is_some_and(|command| command.eq_ignore_ascii_case(quiet));
+    match (installed, ours) {
+        (true, true) => LinkChange::Restore,
+        (false, false) if command.is_none() && !machine => LinkChange::Quiet,
+        _ => LinkChange::Leave,
+    }
+}
+
+/// Without Game Bar, its links open the stub, so Windows no longer asks for an app. With Game Bar, they are
+/// its own again. For this account only, and only links nothing else opens.
+fn sync_game_bar_links(installed: bool) {
+    let quiet = quiet_command();
+    for link in GAME_BAR_LINKS {
+        let key = format!(r"Software\Classes\{link}");
+        let command_key = format!(r"{key}\shell\open\command");
+        let command = system::reg_string(Hive::CurrentUser, &command_key, "");
+        let machine = system::reg_key_exists(Hive::LocalMachine, &format!(r"SOFTWARE\Classes\{link}\shell\open\command"));
+        let result = match link_change(installed, command.as_deref(), &quiet, machine) {
+            LinkChange::Quiet => quiet_link(link, &key, &command_key, &quiet),
+            LinkChange::Restore => system::delete_reg_tree(Hive::CurrentUser, &format!(r"{key}\shell"))
+                .and_then(|()| system::delete_reg_value(Hive::CurrentUser, &key, "NoOpenWith")),
+            LinkChange::Leave => continue,
+        };
+        match result {
+            Ok(()) => applog::info("apps", format!("{} {link}", if installed { "Gave Game Bar back" } else { "Quieted" })),
+            Err(error) => applog::warning("apps", format!("Couldn't change {link}: {error}")),
+        }
+    }
+}
+
+/// Registers the link as one that opens `quiet`, and that Windows never offers to find an app for.
+fn quiet_link(link: &str, key: &str, command_key: &str, quiet: &str) -> io::Result<()> {
+    system::create_reg_string(Hive::CurrentUser, key, "", &format!("URL:{link}"))?;
+    system::create_reg_string(Hive::CurrentUser, key, "URL Protocol", "")?;
+    system::create_reg_string(Hive::CurrentUser, key, "NoOpenWith", "")?;
+    system::create_reg_string(Hive::CurrentUser, command_key, "", quiet)
 }
 
 /// Names in a sentence, such as "Windows ads and Resume".
@@ -674,6 +742,9 @@ pub fn remove(manager: &PackageManager, app: &App) -> Outcome {
                 return Outcome::NotRemoved(reason(code, extended, &text));
             }
         }
+    }
+    if is_game_bar(&app.package) {
+        sync_game_bar_links(false);
     }
     if removed { Outcome::Removed } else { Outcome::AlreadyGone }
 }
@@ -937,6 +1008,25 @@ mod tests {
         ] {
             assert!(known(package).is_none(), "{package} must not be offered");
         }
+    }
+
+    #[test]
+    fn game_bar_links_open_the_stub_only_without_game_bar_and_without_another_app() {
+        let quiet = r#""C:\Windows\System32\systray.exe""#;
+        let other = r#""C:\Program Files\Overlay\overlay.exe" "%1""#;
+        // Without Game Bar, a link nothing opens gets the stub.
+        assert_eq!(link_change(false, None, quiet, false), LinkChange::Quiet);
+        assert_eq!(link_change(false, Some(quiet), quiet, false), LinkChange::Leave);
+        // With Game Bar again, the stub goes.
+        assert_eq!(link_change(true, Some(&quiet.to_uppercase()), quiet, false), LinkChange::Restore);
+        assert_eq!(link_change(true, None, quiet, false), LinkChange::Leave);
+        // Another app's link stays, for this account or for everyone.
+        assert_eq!(link_change(false, Some(other), quiet, false), LinkChange::Leave);
+        assert_eq!(link_change(true, Some(other), quiet, false), LinkChange::Leave);
+        assert_eq!(link_change(false, None, quiet, true), LinkChange::Leave);
+        // Both of Game Bar's packages count, as the list shows them as one app.
+        assert!(is_game_bar("Microsoft.XboxGamingOverlay") && is_game_bar("microsoft.xboxgameoverlay"));
+        assert!(!is_game_bar("Microsoft.GamingApp"));
     }
 
     #[test]

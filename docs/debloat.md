@@ -85,6 +85,16 @@ The installed packages and the services were also checked on a Windows 11 Pro 26
   - The HKLM policies `DisableCopilotPinScreen` and `HideRecommendedPersonalizedSites`, which need administrator rights.
   - `Mobility\OptedIn`, `Start_AccountNotifications`, `EnableAccountNotifications` and the backup reminder. They are about the phone, the account and backups rather than ads.
 
+### Game Bar's links
+
+- Without Game Bar, Windows still opens its links, such as for Win+G, the controller's Xbox button and the hint when a game starts. Each time it asks for a new app to open the `ms-gamingoverlay` link with.
+- Turning off captures isn't enough. On the PC where the dialog came up, `GameDVR_Enabled` and `AppCaptureEnabled` were already 0.
+- After Game Bar is removed, and at every scan that finds it gone, `ms-gamebar`, `ms-gamebarservices` and `ms-gamingoverlay` get a command in `HKCU\Software\Classes`:
+  - The command runs `systray.exe`, a stub of Windows that ends at once and shows nothing.
+  - `NoOpenWith` keeps Windows from offering to find an app.
+  - It is for this account, needs no administrator rights and isn't a policy, so Settings shows no "managed by your organization".
+- When Game Bar is installed again, the scan takes the command away. Another app's command, for the account or the whole PC, stays.
+
 ## Still open: needs administrator rights (one UAC prompt, like Clear DNS cache)
 
 ### Services

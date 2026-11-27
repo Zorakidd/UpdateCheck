@@ -18,8 +18,8 @@ use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEA
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_DWORD, REG_SZ,
     RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_QWORD, RRF_RT_REG_SZ,
-    REG_OPTION_NON_VOLATILE, RRF_SUBKEY_WOW6464KEY, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumKeyExW,
-    RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    REG_OPTION_NON_VOLATILE, RRF_SUBKEY_WOW6464KEY, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW,
+    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -325,7 +325,15 @@ pub fn reg_subkeys(hive: Hive, key: &str) -> Vec<String> {
 }
 
 fn set_reg_string(hive: Hive, key: &str, value: &str, data: &str) -> io::Result<()> {
-    let key = open_key(hive, key, KEY_SET_VALUE).map_err(os_error)?;
+    write_string(&open_key(hive, key, KEY_SET_VALUE).map_err(os_error)?, value, data)
+}
+
+/// Sets a text value, and creates the key first if it doesn't exist yet. An empty `value` is the key's default.
+pub fn create_reg_string(hive: Hive, key: &str, value: &str, data: &str) -> io::Result<()> {
+    write_string(&create_key(hive, key)?, value, data)
+}
+
+fn write_string(key: &Key, value: &str, data: &str) -> io::Result<()> {
     let data = wide(data);
     let status = unsafe {
         RegSetValueExW(key.0, wide(value).as_ptr(), 0, REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32)
@@ -340,6 +348,10 @@ pub fn set_reg_dword(hive: Hive, key: &str, value: &str, data: u32) -> io::Resul
 
 /// Sets a DWORD, and creates the key first if it doesn't exist yet.
 pub fn create_reg_dword(hive: Hive, key: &str, value: &str, data: u32) -> io::Result<()> {
+    write_dword(&create_key(hive, key)?, value, data)
+}
+
+fn create_key(hive: Hive, key: &str) -> io::Result<Key> {
     let mut handle: HKEY = std::ptr::null_mut();
     let status = unsafe {
         RegCreateKeyExW(
@@ -354,10 +366,15 @@ pub fn create_reg_dword(hive: Hive, key: &str, value: &str, data: u32) -> io::Re
             std::ptr::null_mut(),
         )
     };
-    if status != 0 {
-        return Err(os_error(status));
+    if status == 0 { Ok(Key(handle)) } else { Err(os_error(status)) }
+}
+
+/// Deletes a key with everything in it. A key that isn't there is fine.
+pub fn delete_reg_tree(hive: Hive, key: &str) -> io::Result<()> {
+    match unsafe { RegDeleteTreeW(hive.handle(), wide(key).as_ptr()) } {
+        0 | ERROR_FILE_NOT_FOUND => Ok(()),
+        status => Err(os_error(status)),
     }
-    write_dword(&Key(handle), value, data)
 }
 
 fn write_dword(key: &Key, value: &str, data: u32) -> io::Result<()> {
@@ -366,7 +383,7 @@ fn write_dword(key: &Key, value: &str, data: u32) -> io::Result<()> {
     if status == 0 { Ok(()) } else { Err(os_error(status)) }
 }
 
-fn delete_reg_value(hive: Hive, key: &str, value: &str) -> io::Result<()> {
+pub fn delete_reg_value(hive: Hive, key: &str, value: &str) -> io::Result<()> {
     let key = match open_key(hive, key, KEY_SET_VALUE) {
         Ok(key) => key,
         Err(ERROR_FILE_NOT_FOUND) => return Ok(()),
