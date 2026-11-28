@@ -267,6 +267,8 @@ struct Console {
     /// Whether the console has run a program, such as winget, since the step was last looked up again.
     busy: bool,
     rechecked: bool,
+    /// What the step had waiting when its command started, if the command upgrades all of it.
+    before: Option<Vec<String>>,
 }
 
 /// A step whose Open button handed over to another program, such as Settings for Windows Update. What it had
@@ -337,7 +339,8 @@ impl App {
             Arc::new(move || ctx.request_repaint())
         };
         let search = Arc::new(SharedSearch::new(Box::new(pending::search_windows_update)));
-        let pending = PendingChecks::new(pending::standard_lookups(search.clone()), notify.clone());
+        let mut pending = PendingChecks::new(pending::standard_lookups(search.clone()), notify.clone());
+        pending.remember_skips(pending::WINGET, state.winget_skipped.clone());
         let drivers = DriverChecks::standard(notify);
         apply_appearance(&ctx, &state.settings.appearance);
         let now = Instant::now();
@@ -481,12 +484,26 @@ impl App {
             } else if console.busy || (!open && !console.rechecked) {
                 console.busy = false;
                 console.rechecked = true;
-                done.push(console.step.clone());
+                // Only a command that ran to its end, not one whose window was closed on it, shows what it
+                // leaves alone.
+                done.push((console.step.clone(), console.before.take().filter(|_| open)));
             }
             open
         });
-        for id in done {
+        for (id, before) in done {
+            if let Some(before) = before {
+                self.pending.compare_next_lookup(&id, before);
+            }
             self.recheck_step(&id);
+        }
+    }
+
+    /// Saves what winget left alone with the checklist, so it isn't counted again after a restart.
+    fn save_skips(&mut self) {
+        let skipped = self.pending.remembered_skips(pending::WINGET);
+        if skipped != self.state.winget_skipped {
+            self.state.winget_skipped = skipped;
+            self.save();
         }
     }
 
@@ -589,7 +606,9 @@ impl App {
         }
         match system::open_action(&action) {
             Ok(Some(console)) => {
-                self.consoles.push(Console { step: id.to_owned(), process: console, busy: false, rechecked: false });
+                let before = (id == pending::WINGET && upgrades_everything(&action))
+                    .then(|| self.pending.items(id).into_iter().map(str::to_owned).collect());
+                self.consoles.push(Console { step: id.to_owned(), process: console, busy: false, rechecked: false, before });
                 self.consoles_checked = Instant::now();
             }
             Ok(None) => self.mark_stale(id),
@@ -976,7 +995,9 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.pending.collect();
+        if self.pending.collect() {
+            self.save_skips();
+        }
         self.tick_steps_with_nothing_waiting();
         self.drivers.collect();
         self.collect_apps();
@@ -1089,6 +1110,14 @@ fn schedule_text(settings: &state::Settings, on: bool) -> String {
     let weekday = state::WEEKDAYS[settings.weekday as usize % 7];
     let schedule = format!("{weekday}s at {:02}:00", settings.hour % 24);
     if on { format!("{schedule}, or at sign-in if missed") } else { format!("Off \u{b7} turn on to be reminded {schedule}") }
+}
+
+/// Whether a step's command upgrades every package winget can, as `winget upgrade --all` does, so that what
+/// it leaves is what winget skips.
+fn upgrades_everything(action: &str) -> bool {
+    let words: Vec<String> = action.split_whitespace().map(str::to_lowercase).collect();
+    let has = |names: &[&str]| words.iter().any(|word| names.contains(&word.as_str()));
+    has(&["upgrade", "update"]) && has(&["--all", "--recurse", "-r"])
 }
 
 /// What the PC info tab says about Windows Update: whether anything is waiting, and whether a restart is.
@@ -1240,6 +1269,16 @@ mod tests {
         );
         state.roll_over(&at(2026, 11, 4, 12));
         state
+    }
+
+    #[test]
+    fn only_a_command_that_upgrades_everything_tells_what_winget_skips() {
+        assert!(upgrades_everything("winget upgrade --all"));
+        assert!(upgrades_everything("winget update -r --silent"));
+        assert!(upgrades_everything("WINGET UPGRADE --ALL --include-unknown"));
+        assert!(!upgrades_everything("winget upgrade"));
+        assert!(!upgrades_everything("winget upgrade --id Mozilla.Firefox"));
+        assert!(!upgrades_everything("winget list --all"));
     }
 
     #[test]

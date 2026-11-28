@@ -5,7 +5,7 @@
 //! an answer is reported as unknown rather than guessed at. Both cost seconds and a network round trip, so they
 //! run in background threads and the checklist shows whatever has come back.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -433,6 +433,13 @@ pub struct PendingChecks {
     results: HashMap<String, Lookup>,
     failed_at: HashMap<String, Instant>,
     running: HashSet<String>,
+    /// What a step's Open button left waiting, such as the packages `winget upgrade --all` skips: still named
+    /// under the step, but no longer counted. A newer version makes a package a different entry, which counts.
+    skipped: HashMap<String, BTreeSet<String>>,
+    /// What a step had waiting before its Open button's command ran, for the next lookup to start to compare with.
+    compare: HashMap<String, Vec<String>>,
+    /// The same, for the lookups that have started since.
+    before: HashMap<String, Vec<String>>,
     sender: Sender<(String, Lookup)>,
     receiver: Receiver<(String, Lookup)>,
     notify: Arc<dyn Fn() + Send + Sync>,
@@ -446,6 +453,9 @@ impl PendingChecks {
             results: HashMap::new(),
             failed_at: HashMap::new(),
             running: HashSet::new(),
+            skipped: HashMap::new(),
+            compare: HashMap::new(),
+            before: HashMap::new(),
             sender,
             receiver,
             notify,
@@ -477,6 +487,9 @@ impl PendingChecks {
             }
             self.results.remove(step_id);
             self.running.insert(step_id.to_owned());
+            if let Some(items) = self.compare.remove(step_id) {
+                self.before.insert(step_id.to_owned(), items);
+            }
             let sender = self.sender.clone();
             let notify = self.notify.clone();
             let id = step_id.to_owned();
@@ -507,8 +520,18 @@ impl PendingChecks {
         let mut collected = false;
         while let Ok((step_id, result)) = self.receiver.try_recv() {
             self.running.remove(&step_id);
-            if matches!(result, Lookup::Failed) {
-                self.failed_at.insert(step_id.clone(), Instant::now());
+            let before = self.before.remove(&step_id);
+            match &result {
+                Lookup::Failed => {
+                    self.failed_at.insert(step_id.clone(), Instant::now());
+                }
+                Lookup::Found(Some(found)) if names_all(found) => {
+                    let skipped = self.skipped.entry(step_id.clone()).or_default();
+                    skipped.extend(before.into_iter().flatten().filter(|item| found.items.contains(item)));
+                    // Whatever is no longer waiting, or now waits with a newer version, needn't be remembered.
+                    skipped.retain(|item| found.items.contains(item));
+                }
+                Lookup::Found(_) => {}
             }
             self.results.insert(step_id, result);
             collected = true;
@@ -523,9 +546,16 @@ impl PendingChecks {
         match self.results.get(step_id) {
             None => Status::Checking,
             Some(Lookup::Failed | Lookup::Found(None)) => Status::CheckFailed,
-            Some(Lookup::Found(Some(found))) if found.count > 0 => Status::Pending(found.count),
-            Some(Lookup::Found(Some(found))) if found.restart => Status::RestartPending,
-            Some(Lookup::Found(Some(_))) => Status::NothingPending,
+            Some(Lookup::Found(Some(found))) => {
+                let count = if names_all(found) { self.items(step_id).len() } else { found.count };
+                if count > 0 {
+                    Status::Pending(count)
+                } else if found.restart {
+                    Status::RestartPending
+                } else {
+                    Status::NothingPending
+                }
+            }
         }
     }
 
@@ -538,12 +568,45 @@ impl PendingChecks {
     }
 
     /// What the step has waiting, by name, where its lookup can tell.
-    pub fn items(&self, step_id: &str) -> &[String] {
-        match self.results.get(step_id) {
-            Some(Lookup::Found(Some(found))) => &found.items,
-            _ => &[],
-        }
+    pub fn items(&self, step_id: &str) -> Vec<&str> {
+        self.found_items(step_id, false)
     }
+
+    /// What the step still has waiting after its Open button's command, which isn't counted.
+    pub fn skipped(&self, step_id: &str) -> Vec<&str> {
+        self.found_items(step_id, true)
+    }
+
+    fn found_items(&self, step_id: &str, skipped: bool) -> Vec<&str> {
+        let Some(Lookup::Found(Some(found))) = self.results.get(step_id) else { return Vec::new() };
+        let remembered = self.skipped.get(step_id);
+        found
+            .items
+            .iter()
+            .filter(|item| remembered.is_some_and(|remembered| remembered.contains(*item)) == skipped)
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// What earlier runs of the step's Open button left, as saved with the checklist.
+    pub fn remembered_skips(&self, step_id: &str) -> BTreeSet<String> {
+        self.skipped.get(step_id).cloned().unwrap_or_default()
+    }
+
+    pub fn remember_skips(&mut self, step_id: &str, items: BTreeSet<String>) {
+        self.skipped.insert(step_id.to_owned(), items);
+    }
+
+    /// Once the step's next lookup is in, what it still finds of `items`, what the step had waiting before its
+    /// Open button's command ran, is taken as what the command can't do anything about.
+    pub fn compare_next_lookup(&mut self, step_id: &str, items: Vec<String>) {
+        self.compare.insert(step_id.to_owned(), items);
+    }
+}
+
+/// Whether a lookup named everything it counted, so that what it names can be left out of the count.
+fn names_all(found: &Found) -> bool {
+    found.items.len() == found.count
 }
 
 #[cfg(test)]
@@ -821,6 +884,92 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         assert!(!checks.refresh(["defender"], false));
         assert!(!checks.busy());
         assert_eq!(checks.status("defender"), Status::CheckFailed);
+    }
+
+    const EPIC: &str = "Epic Online Services 4.0.1 → 4.3.1";
+    const TEAMSPEAK: &str = "TeamSpeak 5.0.0 → 6.0.0-beta4.1";
+    const FIREFOX: &str = "Mozilla Firefox 145.0.1 → 146.0";
+
+    fn upgrades(items: &[&str]) -> Found {
+        Found { items: items.iter().map(|item| (*item).to_owned()).collect(), ..Found::count(items.len()) }
+    }
+
+    /// Checks whose winget answers with whatever `answer` holds at the time.
+    fn changing(answer: &Arc<Mutex<Found>>) -> PendingChecks {
+        let answer = answer.clone();
+        checks(WINGET, move || Ok(Some(answer.lock().unwrap().clone())))
+    }
+
+    #[test]
+    fn what_the_open_button_s_command_leaves_is_named_but_no_longer_counted() {
+        // What a user's winget listed on 2026-11-28, with Firefox added, and `winget upgrade --all` upgraded
+        // only Firefox.
+        let answer = Arc::new(Mutex::new(upgrades(&[EPIC, FIREFOX, TEAMSPEAK])));
+        let mut checks = changing(&answer);
+        checks.refresh([WINGET], false);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::Pending(3));
+
+        checks.compare_next_lookup(WINGET, checks.items(WINGET).into_iter().map(str::to_owned).collect());
+        *answer.lock().unwrap() = upgrades(&[EPIC, TEAMSPEAK]);
+        checks.refresh([WINGET], true);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::NothingPending);
+        assert!(checks.items(WINGET).is_empty());
+        assert_eq!(checks.skipped(WINGET), [EPIC, TEAMSPEAK]);
+
+        // A newer version counts again. The lookups after that one don't compare once more.
+        let newer_epic = "Epic Online Services 4.0.1 → 4.4.0";
+        let newer_firefox = "Mozilla Firefox 146.0 → 147.0";
+        *answer.lock().unwrap() = upgrades(&[newer_epic, TEAMSPEAK, newer_firefox]);
+        checks.refresh([WINGET], true);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::Pending(2));
+        assert_eq!(checks.items(WINGET), [newer_epic, newer_firefox]);
+        assert_eq!(checks.skipped(WINGET), [TEAMSPEAK]);
+        assert_eq!(checks.remembered_skips(WINGET), BTreeSet::from([TEAMSPEAK.to_owned()]));
+    }
+
+    #[test]
+    fn only_a_lookup_started_after_the_command_compares() {
+        let answer = Arc::new(Mutex::new(upgrades(&[EPIC])));
+        let mut checks = changing(&answer);
+        // This one may have started while winget was still upgrading.
+        checks.refresh([WINGET], false);
+        checks.compare_next_lookup(WINGET, vec![EPIC.to_owned()]);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::Pending(1));
+
+        checks.refresh([WINGET], true);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::NothingPending);
+        assert_eq!(checks.skipped(WINGET), [EPIC]);
+    }
+
+    #[test]
+    fn skips_saved_from_an_earlier_run_apply_only_where_the_lookup_names_everything() {
+        let answer = Arc::new(Mutex::new(upgrades(&[EPIC, FIREFOX])));
+        let mut checks = changing(&answer);
+        checks.remember_skips(WINGET, BTreeSet::from([EPIC.to_owned()]));
+        checks.refresh([WINGET], false);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::Pending(1));
+        assert_eq!(checks.items(WINGET), [FIREFOX]);
+
+        // Without names, the count can't tell which packages it holds.
+        *answer.lock().unwrap() = Found::count(2);
+        checks.refresh([WINGET], true);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::Pending(2));
+        assert!(checks.skipped(WINGET).is_empty());
+        assert_eq!(checks.remembered_skips(WINGET), BTreeSet::from([EPIC.to_owned()]));
+
+        // Nothing waiting at all leaves nothing to remember.
+        *answer.lock().unwrap() = Found::count(0);
+        checks.refresh([WINGET], true);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::NothingPending);
+        assert!(checks.remembered_skips(WINGET).is_empty());
     }
 
     #[test]

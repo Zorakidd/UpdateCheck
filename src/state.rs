@@ -127,6 +127,9 @@ pub struct State {
     pub completed_weeks: Vec<NaiveDate>,
     /// The apps the Apps tab no longer offers or counts, by package, or by name for one only Settings removes.
     pub ignored_apps: BTreeSet<String>,
+    /// The packages `winget upgrade --all` left alone, as "name installed → available", which Desktop apps names
+    /// but doesn't count.
+    pub winget_skipped: BTreeSet<String>,
 }
 
 impl Default for State {
@@ -144,6 +147,7 @@ impl Default for State {
             last_done: BTreeMap::new(),
             completed_weeks: Vec::new(),
             ignored_apps: BTreeSet::new(),
+            winget_skipped: BTreeSet::new(),
         }
     }
 }
@@ -279,6 +283,7 @@ impl State {
             "last_done": last_done,
             "completed_weeks": self.completed_weeks.iter().map(|day| day.to_string()).collect::<Vec<_>>(),
             "ignored_apps": self.ignored_apps.iter().collect::<Vec<_>>(),
+            "winget_skipped": self.winget_skipped.iter().collect::<Vec<_>>(),
         })
     }
 
@@ -365,6 +370,7 @@ impl State {
             last_done,
             completed_weeks,
             ignored_apps: strings("ignored_apps").unwrap_or_default().into_iter().collect(),
+            winget_skipped: strings("winget_skipped").unwrap_or_default().into_iter().collect(),
         };
         state.add_new_default_steps();
         state
@@ -584,6 +590,7 @@ mod tests {
         state.set_done("a", true, &at(18, 19, 0));
         state.last_reminded = Some(date(2026, 9, 18));
         state.ignored_apps = ["Microsoft.BingWeather".to_owned(), "Microsoft OneDrive".to_owned()].into();
+        state.winget_skipped = ["Epic Online Services 4.0.1 → 4.3.1".to_owned()].into();
 
         save(&state, &path).unwrap();
         assert_eq!(load(&path).unwrap(), state);

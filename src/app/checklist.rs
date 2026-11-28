@@ -185,15 +185,27 @@ impl App {
         if !meta.is_empty() {
             lines.push(painter.layout_job(meta_job(meta, p, text_width)));
         }
-        if let Status::Pending(_) = self.pending.status(&step.id) {
-            let items = self.pending.items(&step.id);
+        let list = |lines: &mut Vec<Arc<egui::Galley>>, items: &[&str], color| {
             for item in items.iter().take(ITEMS_SHOWN) {
-                lines.push(painter.layout(format!("\u{2022} {item}"), ui::regular(12.0), p.text, text_width));
+                lines.push(painter.layout(format!("\u{2022} {item}"), ui::regular(12.0), color, text_width));
             }
             if items.len() > ITEMS_SHOWN {
                 let more = format!("+{} more", items.len() - ITEMS_SHOWN);
                 lines.push(painter.layout(more, ui::regular(12.0), p.muted, text_width));
             }
+        };
+        if let Status::Pending(_) = self.pending.status(&step.id) {
+            list(&mut lines, &self.pending.items(&step.id), p.text);
+        }
+        let skipped = self.pending.skipped(&step.id);
+        if !skipped.is_empty() {
+            let note = if skipped.len() == 1 {
+                "winget leaves this one alone, so it isn't counted. Update it from within the app, or reinstall it:"
+            } else {
+                "winget leaves these alone, so they aren't counted. Update them from within the apps, or reinstall them:"
+            };
+            lines.push(painter.layout(note.to_owned(), ui::regular(12.0), p.muted, text_width));
+            list(&mut lines, &skipped, p.muted);
         }
         let content = title.size().y + lines.iter().map(|line| 2.0 + line.size().y).sum::<f32>();
         let height = (content + 2.0 * PAD).max(button.map_or(0.0, |size| size.y + 2.0 * PAD));
