@@ -389,8 +389,9 @@ impl Switch {
     fn note(self) -> &'static str {
         match self {
             Switch::Ads => {
-                "Ads, tips and suggested apps in Start, Settings and File Explorer, and the games Windows installs \
-                 by itself. Turned off for your account."
+                "Ads, tips and suggested apps in Start, Settings and File Explorer, the games Windows installs by \
+                 itself, personalized ads in apps, your language list for websites and your online accounts in \
+                 search. Turned off for your account."
             }
             Switch::Resume => {
                 "Continues on this PC what you had open on your phone. It is part of Windows, so it is turned off for \
@@ -423,33 +424,45 @@ impl Switch {
 const CONTENT_DELIVERY: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
 const EXPLORER_ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 
-/// The account's switches for ads, by key and value: the ones Win11Debloat turns off for suggestions, and the
-/// ones that let Windows install the apps it promotes by itself.
-const ADS: [(&str, &str); 16] = [
+const SEARCH_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\SearchSettings";
+/// What Windows reads the other way round: 1 is off.
+const OPT_OUT: u32 = 1;
+
+/// The account's switches for ads, by key, value and the value that turns it off: the ones Win11Debloat turns
+/// off for suggestions, the ones that let Windows install the apps it promotes by itself, and the ones in
+/// Settings' Privacy & security > General and Search permissions. Settings writes the same values.
+const ADS: [(&str, &str, u32); 20] = [
     // Installing the apps it promotes, such as games in Start, which can bring back the ones removed here.
-    (CONTENT_DELIVERY, "SilentInstalledAppsEnabled"),
-    (CONTENT_DELIVERY, "OemPreInstalledAppsEnabled"),
-    (CONTENT_DELIVERY, "PreInstalledAppsEnabled"),
+    (CONTENT_DELIVERY, "SilentInstalledAppsEnabled", 0),
+    (CONTENT_DELIVERY, "OemPreInstalledAppsEnabled", 0),
+    (CONTENT_DELIVERY, "PreInstalledAppsEnabled", 0),
     // The welcome after updates, with what is new and suggested.
-    (CONTENT_DELIVERY, "SubscribedContent-310093Enabled"),
+    (CONTENT_DELIVERY, "SubscribedContent-310093Enabled", 0),
     // Suggestions in Start, and recommendations for tips and new apps there.
-    (CONTENT_DELIVERY, "SubscribedContent-338388Enabled"),
-    (CONTENT_DELIVERY, "SystemPaneSuggestionsEnabled"),
-    (EXPLORER_ADVANCED, "Start_IrisRecommendations"),
+    (CONTENT_DELIVERY, "SubscribedContent-338388Enabled", 0),
+    (CONTENT_DELIVERY, "SystemPaneSuggestionsEnabled", 0),
+    (EXPLORER_ADVANCED, "Start_IrisRecommendations", 0),
     // Tips, tricks and suggestions while using Windows.
-    (CONTENT_DELIVERY, "SubscribedContent-338389Enabled"),
-    (CONTENT_DELIVERY, "SoftLandingEnabled"),
+    (CONTENT_DELIVERY, "SubscribedContent-338389Enabled", 0),
+    (CONTENT_DELIVERY, "SoftLandingEnabled", 0),
     // Suggested content in Settings.
-    (CONTENT_DELIVERY, "SubscribedContent-338393Enabled"),
-    (CONTENT_DELIVERY, "SubscribedContent-353694Enabled"),
-    (CONTENT_DELIVERY, "SubscribedContent-353696Enabled"),
-    (CONTENT_DELIVERY, "SubscribedContent-353698Enabled"),
+    (CONTENT_DELIVERY, "SubscribedContent-338393Enabled", 0),
+    (CONTENT_DELIVERY, "SubscribedContent-353694Enabled", 0),
+    (CONTENT_DELIVERY, "SubscribedContent-353696Enabled", 0),
+    (CONTENT_DELIVERY, "SubscribedContent-353698Enabled", 0),
     // Ways to finish setting up the PC.
-    (r"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement", "ScoobeSystemSettingEnabled"),
+    (r"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement", "ScoobeSystemSettingEnabled", 0),
     // Ads for OneDrive and other cloud storage in File Explorer.
-    (EXPLORER_ADVANCED, "ShowSyncProviderNotifications"),
+    (EXPLORER_ADVANCED, "ShowSyncProviderNotifications", 0),
     // Notifications that suggest Microsoft's services.
-    (r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested", "Enabled"),
+    (r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested", "Enabled", 0),
+    // The advertising ID, which apps show personalized ads with.
+    (r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0),
+    // The language list websites may read to show locally relevant content.
+    (r"Control Panel\International\User Profile", "HttpAcceptLanguageOptOut", OPT_OUT),
+    // Results from the Microsoft account and the work or school account in Windows' search.
+    (SEARCH_SETTINGS, "IsMSACloudSearchEnabled", 0),
+    (SEARCH_SETTINGS, "IsAADCloudSearchEnabled", 0),
 ];
 
 /// Whether any of the switches is on, as Windows takes a missing one: none where Windows doesn't promote
@@ -458,14 +471,20 @@ fn ads_on() -> Option<bool> {
     if !system::reg_key_exists(Hive::CurrentUser, CONTENT_DELIVERY) {
         return None;
     }
-    Some(ADS.iter().any(|(key, value)| system::reg_dword(Hive::CurrentUser, key, value) != Some(0)))
+    Some(ADS.iter().any(|(key, value, off)| system::reg_dword(Hive::CurrentUser, key, value) != Some(*off)))
 }
 
-/// Sets all of the switches, and goes on past one that fails. The error is the first one.
+/// Sets all of the switches, and goes on past one that fails. The error is the first one. Turning on removes
+/// the values Windows reads the other way round, as Settings does.
 fn set_ads(on: bool) -> io::Result<()> {
     let mut result = Ok(());
-    for (key, value) in ADS {
-        if let Err(error) = system::create_reg_dword(Hive::CurrentUser, key, value, u32::from(on)) {
+    for (key, value, off) in ADS {
+        let done = match (on, off) {
+            (true, OPT_OUT) => system::delete_reg_value(Hive::CurrentUser, key, value),
+            (true, _) => system::create_reg_dword(Hive::CurrentUser, key, value, 1),
+            (false, _) => system::create_reg_dword(Hive::CurrentUser, key, value, off),
+        };
+        if let Err(error) = done {
             applog::warning("apps", format!("Couldn't set {value} in {key}: {error}"));
             if result.is_ok() {
                 result = Err(error);
@@ -1129,10 +1148,11 @@ mod tests {
             assert!(CATALOG.iter().all(|known| known.name != switch.name()), "{switch:?}");
             assert_eq!(Switch::ALL.iter().filter(|other| other.key() == switch.key()).count(), 1);
         }
-        let mut values = ADS.to_vec();
+        let mut values: Vec<(&str, &str)> = ADS.iter().map(|(key, value, _)| (*key, *value)).collect();
         values.sort();
         values.dedup();
         assert_eq!(values.len(), ADS.len());
+        assert!(ADS.iter().all(|(_, _, off)| [0, OPT_OUT].contains(off)));
     }
 
     #[test]

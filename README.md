@@ -81,7 +81,9 @@ so you see at a glance which steps matter this week.
   has every one of them if you want one back.
 - **Windows ads** is part of Windows, so ticking it turns off instead, for your account only: ads, tips and
   suggested apps in Start, Settings and File Explorer, and the games Windows quietly installs, so the removed
-  ones don't come back. It is recommended, and once off it is gone from the list like a removed app.
+  ones don't come back, as well as personalized ads in apps, your language list for websites and results from
+  your Microsoft or work account in search. It is recommended, and once off it is gone from the list like a
+  removed app.
 - **Resume**, which continues on the PC what you had open on your phone, is part of Windows and can't be
   removed. Ticking it turns it off for everyone on the PC, which takes administrator rights, so
   `CrossDeviceResume.exe` no longer runs in the background. **Turn on** at the end of the tab brings it back.
@@ -153,7 +155,10 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   the signed-in user. **Windows ads** sets `SilentInstalledAppsEnabled`, `OemPreInstalledAppsEnabled` and
   `PreInstalledAppsEnabled` in `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager` to `0`,
   and the values Win11Debloat's `Disable_Windows_Suggestions.reg` sets under `HKCU` (listed in `src/apps.rs`)
-  as well. Setting them to `1` undoes it. Turning off Resume sets the policy `Connectivity/DisableCrossDeviceResume` to `1` with
+  as well, plus `Enabled` in `HKCU\...\CurrentVersion\AdvertisingInfo`, `IsMSACloudSearchEnabled` and
+  `IsAADCloudSearchEnabled` in `HKCU\...\CurrentVersion\SearchSettings` to `0` and `HttpAcceptLanguageOptOut`
+  in `HKCU\Control Panel\International\User Profile` to `1`, the values Settings writes. Setting them to `1`
+  and deleting `HttpAcceptLanguageOptOut` undoes it. Turning off Resume sets the policy `Connectivity/DisableCrossDeviceResume` to `1` with
   `reg.exe`, both its current value (`HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\Connectivity`,
   `DisableCrossDeviceResume`) and its default (`...\PolicyManager\default\Connectivity\DisableCrossDeviceResume`,
   `value`). The policy alone doesn't stop Windows from starting it, and renaming the file makes Windows complain
