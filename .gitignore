@@ -11,5 +11,9 @@ __pycache__/
 
 # Private notes, and the separate projects checked out beside this one
 Backlog.txt
+/TODO.txt
+/Repair.txt
+/Line up.txt
+/Windows 11 Upgrade- und Repair-Tool Anforderungsliste.md
 /Windows-Debloater
 /EasyHardwareInfo
