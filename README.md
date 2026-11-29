@@ -30,8 +30,8 @@ so you see at a glance which steps matter this week.
   NVIDIA has a newer one, and opens NVIDIA App, AMD Software or Intel Graphics Software for you.
 - **Removes apps you never use.** Preinstalled apps such as Solitaire, the MSN apps or Clipchamp, removed
   for your account in one go. Apps you want to keep, you set aside with **Ignore**.
-- **Sets up a new PC.** Dark mode and a tidier taskbar in one click each, the usual apps installed with
-  winget (beta), the drivers for your hardware, and what to set in Settings and in your apps, ticked off once.
+- **Sets up a new PC** (beta). The drivers for your hardware, dark mode and a tidier taskbar in one click
+  each, the usual apps installed with winget, and what to set in Settings and in your apps, ticked off once.
 - **Knows your PC.** Maker and model, processor, memory, graphics, drives, Windows version, BIOS, Secure
   Boot and TPM, ready to copy for a support chat or a parts shop, plus everything plugged in.
 - **Fixes Windows.** Checks and repairs Windows' system files, and resets USB sticks and memory cards that
@@ -101,21 +101,23 @@ so you see at a glance which steps matter this week.
 - **Ignore** keeps an app: it is no longer offered or counted, and is listed at the end of the tab with
   **Show again**.
 
-### Set up
+### Set up (beta)
 
-The **Set up** tab is for a new PC, or one just reset, and is done once. What the app can see ticks itself
-off; the rest you tick off yourself.
+The **Set up** tab is in beta and shows once you turn it on under **Beta** in **Settings**. It is for a new
+PC, or one just reset, and is done once, best from the top down. What the app can see ticks itself off; the
+rest you tick off yourself.
 
-- **Windows**: dark mode, search on the taskbar as an icon with its label (Windows 11), and no Task view
-  button. **Turn on**, **Change** and **Hide** set them as Settings does, for your account.
-- **Apps (beta)**: Firefox in your Windows language, Steam, Discord, Spotify and Ubisoft Connect, plus Razer
-  Synapse or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install
-  selected** has winget install them one after another in a window of its own. Installed ones are ticked.
-- **Drivers**: NVIDIA App or AMD Software for your graphics, and AMD's or Intel's chipset driver for your
-  processor. winget doesn't have them, so **Download** opens the maker's page.
-- **In Settings**: night light, Delivery Optimization, the Microsoft Store, sound, network and optional
-  features, each with **Open** and what to set there, and a reminder to back up your folders.
-- **In your apps**: what to set in Steam, NVIDIA App, AMD Software and Firefox once they are installed.
+- **Drivers**: first AMD's or Intel's chipset driver for your processor, then NVIDIA App or AMD Software for
+  your graphics. winget doesn't have them, so **Download** opens the maker's page.
+- **Windows**, in the order Settings lists them: night light, sound, network, dark mode, search on the
+  taskbar as an icon with its label (Windows 11), the Task view button and Delivery Optimization. **Turn
+  on**, **Change** and **Hide** make dark mode and the taskbar changes as Settings does, for your account;
+  **Open** opens the page for the others.
+- **Apps**: Discord, Firefox in your Windows language, Spotify, Steam and Ubisoft Connect, plus Razer Synapse
+  or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install
+  selected** has winget install them one after another in a window of its own.
+- **App settings**: what to set in the Microsoft Store, and in AMD Software, Firefox, NVIDIA App and Steam
+  once they are installed.
 
 ### PC info
 
@@ -204,8 +206,8 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `HKCU\...\CurrentVersion\Explorer\Advanced` to `0`, each followed by the `WM_SETTINGCHANGE` Settings sends.
   **Install selected** runs `winget install --id <package> --exact --source winget
   --accept-package-agreements --accept-source-agreements` for each app in a console, as the signed-in user;
-  installers that need administrator rights ask through UAC. What was ticked off by hand is kept as
-  `setup_done` in the checklist file.
+  installers that need administrator rights ask through UAC. Whether the tab shows is kept as `setup_tab`
+  under `settings` in the checklist file, and what was ticked off by hand as `setup_done`.
 - **Network.** Requests go through WinHTTP with the PC's proxy settings and Windows' certificate store.
 - **Updates.** Each release is built from this repository's code by GitHub Actions. The app installs a new
   version only after checking it against the SHA-256 digest GitHub publishes for the download.

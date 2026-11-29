@@ -1,5 +1,5 @@
-//! Setting up a new PC, once: the Windows settings this app makes itself, the apps it installs with winget, the
-//! drivers to download, and what is left to do by hand in Settings and in the apps.
+//! Setting up a new PC, once: the drivers to download, the Windows settings, some made by this app and the rest
+//! by hand in Settings, the apps winget installs, and what to set in them.
 
 use std::path::PathBuf;
 
@@ -38,16 +38,17 @@ impl Tweak {
     pub fn title(self) -> &'static str {
         match self {
             Tweak::DarkMode => "Dark mode",
-            Tweak::SearchLabel => "Search as an icon with its label",
-            Tweak::TaskView => "No Task view button",
+            Tweak::SearchLabel => "Search on the taskbar",
+            Tweak::TaskView => "Task view button",
         }
     }
 
+    /// How it is once set.
     pub fn note(self) -> &'static str {
         match self {
-            Tweak::DarkMode => "Windows and apps in dark colors, which are easier on the eyes in the evening.",
-            Tweak::SearchLabel => "On the taskbar, instead of the wide search box.",
-            Tweak::TaskView => "On the taskbar. Windows key+Tab still shows every open window.",
+            Tweak::DarkMode => "Windows and apps in dark colors.",
+            Tweak::SearchLabel => "An icon with its label instead of the wide box.",
+            Tweak::TaskView => "Off the taskbar. Windows key+Tab does the same.",
         }
     }
 
@@ -190,12 +191,14 @@ impl Found {
         self.vendor_apps.iter().find(|(other, _)| *other == vendor).map(|(_, exe)| exe)
     }
 
-    /// The apps winget installs, in the order they are offered.
+    /// The apps winget installs, by name.
     pub fn apps(&self) -> Vec<Offer> {
-        self.offers().into_iter().filter(|offer| matches!(offer.source, Source::Winget(_))).collect()
+        let mut apps: Vec<Offer> = self.offers().into_iter().filter(|offer| matches!(offer.source, Source::Winget(_))).collect();
+        apps.sort_by_key(|offer| offer.name.to_lowercase());
+        apps
     }
 
-    /// The drivers and graphics apps to download from their makers.
+    /// The drivers and graphics apps to download from their makers, the chipset driver first as the makers advise.
     pub fn drivers(&self) -> Vec<Offer> {
         self.offers().into_iter().filter(|offer| matches!(offer.source, Source::Page(_))).collect()
     }
@@ -221,70 +224,98 @@ impl Found {
             let note = "Settings and lighting for your Logitech G devices.";
             offer("logitech-g-hub", "Logitech G HUB", note, winget("Logitech.GHUB"), &["Logitech G HUB"], &[]);
         }
-        if self.graphics.contains(&Vendor::Nvidia) {
-            let note = "Installs the driver for your NVIDIA graphics and keeps it up to date.";
-            offer("nvidia-app", "NVIDIA App", note, Source::Page(NVIDIA_APP), &["NVIDIA App"], &[]);
-        }
-        if self.graphics.contains(&Vendor::Amd) {
-            let note = "Installs the driver for your AMD graphics and keeps it up to date.";
-            offer("amd-software", "AMD Software: Adrenalin Edition", note, Source::Page(AMD_DRIVERS), &["AMD Software"], &[]);
-        }
         match self.processor {
             Some(Vendor::Amd) => {
-                let note = "AMD's installer finds it for this PC. Choose the smaller install if it asks, then restart.";
+                let note = "Under Chipsets on AMD's page. Restart after installing.";
                 offer("amd-chipset", "AMD chipset driver", note, Source::Page(AMD_DRIVERS), &["AMD Chipset Software"], &[]);
             }
             Some(Vendor::Intel) => {
-                let note = "Optional, as Windows has one too. Restart the PC once it is installed.";
+                let note = "Optional, as Windows has one. Restart after installing.";
                 // Its uninstall entry calls some versions SetupChipset.
                 let programs = ["Intel(R) Chipset Device Software", "SetupChipset"];
                 offer("intel-chipset", "Intel chipset driver", note, Source::Page(INTEL_CHIPSET), &programs, &[]);
             }
             _ => {}
         }
+        let note = "Installs the graphics driver and keeps it up to date.";
+        if self.graphics.contains(&Vendor::Nvidia) {
+            offer("nvidia-app", "NVIDIA App", note, Source::Page(NVIDIA_APP), &["NVIDIA App"], &[]);
+        }
+        if self.graphics.contains(&Vendor::Amd) {
+            offer("amd-software", "AMD Software: Adrenalin Edition", note, Source::Page(AMD_DRIVERS), &["AMD Software"], &[]);
+        }
         offers
     }
 
-    /// The checklists for what to set in the apps, for those installed.
+    /// What to set in Windows, in the order Settings lists it, so the list goes through Settings once from the top.
+    pub fn windows(&self) -> Vec<Setting> {
+        let tweak = |tweak| self.tweaks.iter().find(|(other, _)| *other == tweak).map(|&(tweak, set)| Setting::Made(tweak, set));
+        let guide = |key, title, text, target: &str| Some(Setting::ByHand(Guide { key, title, text, open: Some(target.to_owned()) }));
+        [
+            // System
+            guide("night-light", "Night light", "Turn on Schedule night light.", "ms-settings:nightlight"),
+            guide("sound", "Sound", "Choose the speakers and the microphone apps use.", "ms-settings:sound"),
+            // Network & internet
+            guide("network", "Network", "Private only at home, to reach a printer or NAS. Public elsewhere.", "ms-settings:network"),
+            // Personalization
+            tweak(Tweak::DarkMode),
+            tweak(Tweak::SearchLabel),
+            tweak(Tweak::TaskView),
+            // Windows Update, Advanced options
+            guide(
+                "delivery-optimization",
+                "Delivery Optimization",
+                "Turn off Allow downloads from other PCs.",
+                "ms-settings:delivery-optimization",
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// What to set in the Microsoft Store and in the apps installed, by name.
     pub fn app_guides(&self) -> Vec<Guide> {
         let mut guides = Vec::new();
-        if self.installed("steam") {
-            guides.push(Guide {
-                key: "steam-settings",
-                title: "Steam",
-                text: "In Settings, Interface: 24-hour clock on, Start up location Library, and Run Steam when my \
-                       computer starts off. Library: Low bandwidth mode, Low performance mode and Disable community \
-                       content on. Remote Play off. Broadcast: Privacy setting Broadcasting disabled.",
-                open: Some(("steam://open/settings".to_owned(), "Open Steam")),
-            });
-        }
-        if let Some(exe) = self.vendor_app(Vendor::Nvidia) {
-            guides.push(Guide {
-                key: "nvidia-app-settings",
-                title: "NVIDIA App",
-                text: "In Settings, Notifications: Driver updates on, Rewards available off. About, Privacy: \
-                       Configuration, performance and usage data off. Then install the newest driver under Drivers \
-                       and restart the PC.",
-                open: Some((exe.display().to_string(), "Open")),
-            });
-        }
         if let Some(exe) = self.vendor_app(Vendor::Amd) {
             guides.push(Guide {
                 key: "amd-software-settings",
                 title: "AMD Software",
-                text: "Notifications: Driver updates on, News and offers off, Game Advisor off. Privacy: User \
-                       Experience Program off, and Send crash reports automatically off if you like. AMD Link and \
-                       streaming off unless you use them. Then install the newest driver and restart the PC.",
-                open: Some((exe.display().to_string(), "Open")),
+                text: "Install the newest driver and restart. Turn off News and offers, Game Advisor and the User \
+                       Experience Program.",
+                open: Some(exe.display().to_string()),
             });
         }
         if self.installed("firefox") {
             guides.push(Guide {
                 key: "firefox-settings",
                 title: "Firefox",
-                text: "Sign in to sync your bookmarks, choose the privacy settings, and add the extensions uBlock \
-                       Origin, Ghostery and ClearURLs.",
+                text: "Sign in to sync, then add uBlock Origin, Ghostery and ClearURLs.",
                 open: None,
+            });
+        }
+        guides.push(Guide {
+            key: "store-settings",
+            title: "Microsoft Store",
+            text: "Turn off Video autoplay and Personalized experiences.",
+            open: Some("ms-windows-store://settings".to_owned()),
+        });
+        if let Some(exe) = self.vendor_app(Vendor::Nvidia) {
+            guides.push(Guide {
+                key: "nvidia-app-settings",
+                title: "NVIDIA App",
+                text: "Install the newest driver under Drivers and restart. Turn off Rewards notifications and, \
+                       under Privacy, usage data.",
+                open: Some(exe.display().to_string()),
+            });
+        }
+        if self.installed("steam") {
+            guides.push(Guide {
+                key: "steam-settings",
+                title: "Steam",
+                text: "Turn off Run Steam when my computer starts, Remote Play and Broadcasting. Under Library, turn \
+                       on Low bandwidth and Low performance mode.",
+                open: Some("steam://open/settings".to_owned()),
             });
         }
         guides
@@ -314,7 +345,7 @@ pub fn has_vendor(devices: &[String], vendor: &str) -> bool {
 
 /// The command a console runs to install the packages one after another.
 pub fn install_command(packages: &[String]) -> String {
-    let mut parts = vec!["title Install apps (beta)".to_owned()];
+    let mut parts = vec!["title Install apps".to_owned()];
     for package in packages {
         parts.push(format!(
             "echo. & echo Installing {package}... & winget install --id {package} --exact --source winget \
@@ -386,55 +417,25 @@ pub struct Guide {
     pub key: &'static str,
     pub title: &'static str,
     pub text: &'static str,
-    /// What its button opens, as a step's Open button would, and the button's label.
-    pub open: Option<(String, &'static str)>,
+    /// What its Open button opens, as a step's would.
+    pub open: Option<String>,
 }
 
-/// What to set in Settings and the Microsoft Store.
-pub fn settings_guides() -> Vec<Guide> {
-    let guide = |key, title, text, target: &str| Guide { key, title, text, open: Some((target.to_owned(), "Open")) };
-    let mut guides = vec![
-        guide(
-            "night-light",
-            "Night light",
-            "Warmer colors in the evening. Turn on Schedule night light, and set the strength you like.",
-            "ms-settings:nightlight",
-        ),
-        guide(
-            "delivery-optimization",
-            "Delivery Optimization",
-            "Turn off Allow downloads from other PCs, so Windows doesn't send updates to other PCs over your connection.",
-            "ms-settings:delivery-optimization",
-        ),
-        guide(
-            "store-settings",
-            "Microsoft Store",
-            "In the Store's settings, turn off Video autoplay and Personalized experiences.",
-            "ms-windows-store://settings",
-        ),
-        guide("sound", "Sound", "Choose the speakers and the microphone that apps use.", "ms-settings:sound"),
-        guide(
-            "network",
-            "Network",
-            "Make your network Private only at home, to reach a NAS or a printer on it. Leave it Public everywhere else.",
-            "ms-settings:network",
-        ),
-        guide(
-            "optional-features",
-            "Optional features",
-            "Remove the features you don't use, then restart the PC.",
-            "ms-settings:optionalfeatures",
-        ),
-    ];
-    if let Some(profile) = std::env::var_os("USERPROFILE").filter(|profile| !profile.is_empty()) {
-        guides.push(Guide {
-            key: "backups",
-            title: "Backups",
-            text: "Copy your Pictures, Videos, Documents and Downloads to a USB drive or a NAS now and then.",
-            open: Some((PathBuf::from(profile).display().to_string(), "Open folder")),
-        });
+/// A row of the Windows list: a setting this app makes, and whether it is made, or one made by hand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Made(Tweak, bool),
+    ByHand(Guide),
+}
+
+#[cfg(test)]
+impl Setting {
+    pub fn key(&self) -> &'static str {
+        match self {
+            Setting::Made(tweak, _) => tweak.key(),
+            Setting::ByHand(guide) => guide.key,
+        }
     }
-    guides
 }
 
 #[cfg(test)]
@@ -491,7 +492,7 @@ mod tests {
         found.packages = vec!["SpotifyAB.SpotifyMusic_zpdnekdrzrea0".into()];
         let installed: Vec<&str> = found.apps().iter().filter(|offer| offer.installed).map(|offer| offer.key).collect();
         // "Discord Helper" begins with Discord and a space, as a program's name may go on with its version.
-        assert_eq!(installed, ["firefox", "steam", "discord", "spotify"]);
+        assert_eq!(installed, ["discord", "firefox", "spotify", "steam"]);
         found.programs = vec!["SteamVR".into()];
         found.packages.clear();
         assert!(found.apps().iter().all(|offer| !offer.installed));
@@ -507,29 +508,39 @@ mod tests {
         found.devices = vec![r"USB\VID_1532&PID_0E03\5".into()];
         found.programs = vec!["SetupChipset".into()];
         let keys = |offers: Vec<Offer>| offers.iter().map(|offer| offer.key).collect::<Vec<_>>();
-        assert_eq!(keys(found.apps()), ["firefox", "steam", "discord", "spotify", "ubisoft-connect", "razer-synapse"]);
-        assert_eq!(keys(found.drivers()), ["nvidia-app", "intel-chipset"]);
-        assert!(found.drivers()[1].installed);
+        assert_eq!(keys(found.apps()), ["discord", "firefox", "razer-synapse", "spotify", "steam", "ubisoft-connect"]);
+        assert_eq!(keys(found.drivers()), ["intel-chipset", "nvidia-app"]);
+        assert!(found.drivers()[0].installed);
         found.graphics = vec![Vendor::Amd];
         found.processor = Some(Vendor::Amd);
-        assert_eq!(keys(found.drivers()), ["amd-software", "amd-chipset"]);
-        assert_eq!(found.apps()[0].source, Source::Winget("Mozilla.Firefox.de".into()));
+        assert_eq!(keys(found.drivers()), ["amd-chipset", "amd-software"]);
+        assert_eq!(found.apps()[1].source, Source::Winget("Mozilla.Firefox.de".into()));
     }
 
     #[test]
     fn app_guides_come_with_the_apps() {
         let mut found = found();
-        assert!(found.app_guides().is_empty());
+        let keys = |found: &Found| found.app_guides().iter().map(|guide| guide.key).collect::<Vec<_>>();
+        assert_eq!(keys(&found), ["store-settings"]);
         found.programs = vec!["Steam".into()];
         found.vendor_apps = vec![(Vendor::Nvidia, PathBuf::from(r"C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe"))];
-        let keys: Vec<&str> = found.app_guides().iter().map(|guide| guide.key).collect();
-        assert_eq!(keys, ["steam-settings", "nvidia-app-settings"]);
+        assert_eq!(keys(&found), ["store-settings", "nvidia-app-settings", "steam-settings"]);
+    }
+
+    #[test]
+    fn windows_settings_go_in_the_order_settings_lists_them() {
+        let mut found = found();
+        found.tweaks = vec![(Tweak::DarkMode, true), (Tweak::TaskView, false)];
+        let keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
+        // Without the search label, which Windows 10 doesn't have.
+        assert_eq!(keys, ["night-light", "sound", "network", "dark-mode", "task-view", "delivery-optimization"]);
+        assert_eq!(found.windows()[3], Setting::Made(Tweak::DarkMode, true));
     }
 
     #[test]
     fn the_install_command_runs_winget_for_each_package() {
         let command = install_command(&["Valve.Steam".into(), "Discord.Discord".into()]);
-        assert!(command.starts_with("title Install apps (beta) & "));
+        assert!(command.starts_with("title Install apps & "));
         assert_eq!(command.matches("winget install --id ").count(), 2);
         assert!(command.contains("--id Valve.Steam --exact --source winget --accept-package-agreements"));
         assert!(command.find("Valve.Steam").unwrap() < command.find("Discord.Discord").unwrap());
@@ -542,8 +553,9 @@ mod tests {
         found.vendor_apps = vec![(Vendor::Nvidia, PathBuf::from("n.exe")), (Vendor::Amd, PathBuf::from("a.exe"))];
         found.graphics = vec![Vendor::Nvidia, Vendor::Amd];
         found.devices = vec![r"USB\VID_1532&PID_0E03".into(), r"USB\VID_046D&PID_C52B".into()];
-        let mut keys: Vec<&str> = settings_guides().iter().chain(&found.app_guides()).map(|guide| guide.key).collect();
-        keys.extend(Tweak::ALL.iter().map(|tweak| tweak.key()));
+        found.tweaks = Tweak::ALL.iter().map(|&tweak| (tweak, false)).collect();
+        let mut keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
+        keys.extend(found.app_guides().iter().map(|guide| guide.key));
         keys.extend(found.apps().iter().chain(&found.drivers()).map(|offer| offer.key));
         let count = keys.len();
         keys.sort_unstable();
@@ -563,6 +575,7 @@ mod tests {
         for offer in found.apps().iter().chain(&found.drivers()) {
             println!("{:<16} installed={} {:?}", offer.key, offer.installed, offer.source);
         }
+        println!("windows: {:?}", found.windows().iter().map(Setting::key).collect::<Vec<_>>());
         println!("guides: {:?}", found.app_guides().iter().map(|guide| guide.key).collect::<Vec<_>>());
     }
 }

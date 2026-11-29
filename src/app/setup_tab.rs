@@ -1,5 +1,6 @@
-//! The Set up tab, for a new PC or one just reset: the Windows settings it makes itself, the apps it installs
-//! with winget, the drivers to download, and what is left to set by hand, each ticked off once done.
+//! The Set up tab, in beta and shown once turned on in Settings, for a new PC or one just reset: the drivers to
+//! download, the Windows settings, the apps winget installs and what to set in them, from the top down in the
+//! order to do them, each ticked off once done.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -8,7 +9,7 @@ use eframe::egui;
 use egui::{Id, Rect, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 
 use super::{Action, App, Console, Page, Tab, Task, finished};
-use crate::setup::{self, Found, Guide, Source, Tweak};
+use crate::setup::{self, Found, Guide, Setting, Source, Tweak};
 use crate::ui::{self, Look};
 use crate::{applog, system};
 
@@ -16,7 +17,7 @@ use crate::{applog, system};
 pub(super) const SETUP: &str = "setup";
 /// A look this recent is still right when the tab is opened again.
 const FRESH_FOR: Duration = Duration::from_secs(5);
-const INSTALL: &str = "Install selected (beta)";
+const INSTALL: &str = "Install selected";
 
 #[derive(Default)]
 pub(super) struct SetupPage {
@@ -92,100 +93,73 @@ impl App {
             });
             return;
         };
-        let settings_guides = setup::settings_guides();
-        let app_guides = found.app_guides();
         let drivers = found.drivers();
-        let guides_done = settings_guides.iter().chain(&app_guides).filter(|guide| self.state.setup_done.contains(guide.key)).count();
-        let done = found.tweaks.iter().filter(|(_, set)| *set).count()
-            + drivers.iter().filter(|offer| offer.installed).count()
-            + guides_done;
-        let total = found.tweaks.len() + drivers.len() + settings_guides.len() + app_guides.len();
+        let windows = found.windows();
+        let apps = found.apps();
+        let app_guides = found.app_guides();
+        let setup_done = &self.state.setup_done;
+        let made = |setting: &Setting| match setting {
+            Setting::Made(_, made) => *made,
+            Setting::ByHand(guide) => setup_done.contains(guide.key),
+        };
+        let done = drivers.iter().filter(|offer| offer.installed).count()
+            + windows.iter().filter(|setting| made(setting)).count()
+            + app_guides.iter().filter(|guide| setup_done.contains(guide.key)).count();
+        let total = drivers.len() + windows.len() + app_guides.len();
 
         ui::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui::text(ui, "Set up this PC", ui::bold(15.0), p.text);
+            let title = if done == total { "All set up".to_owned() } else { format!("{done} of {total} done") };
+            ui::text(ui, title, ui::bold(14.0), p.text);
             ui.add_space(2.0);
-            let text = "For a new PC, or one just reset: what to set once. What the app can see ticks itself off, \
-                        the rest you tick off when it is done.";
-            ui::text(ui, text, ui::regular(12.0), p.muted);
-            ui.add_space(10.0);
-            ui::text(ui, format!("{done} of {total} done"), ui::bold(13.0), p.text);
-            ui.add_space(6.0);
-            let color = if done == total { p.success } else { p.accent };
-            ui::progress(ui, Id::unique("setup-progress"), done as f32 / total.max(1) as f32, color);
+            ui::text(ui, "For a new PC or one just reset. Best done from the top down.", ui::regular(12.0), p.muted);
         });
 
         let mut set = None;
-        ui::section(ui, "Windows", 18.0);
-        ui::card(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let enabled = self.setup.setting.is_none();
-            for (index, (tweak, is_set)) in found.tweaks.iter().enumerate() {
-                if index > 0 {
-                    ui.add_space(8.0);
-                }
-                let id = Id::unique(("tweak", tweak.key()));
-                if status_row(ui, id, *is_set, tweak.title(), tweak.note(), tweak.button(), enabled) {
-                    set = Some(*tweak);
-                }
-            }
-        });
-
-        ui::section(ui, "Apps (beta)", 18.0);
-        ui::text(ui, "Tick the apps you want, then install them with the button below.", ui::regular(12.0), p.muted);
-        ui.add_space(6.0);
-        ui::card(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for (index, offer) in found.apps().iter().enumerate() {
-                if index > 0 {
-                    ui.add_space(8.0);
-                }
-                if offer.installed {
-                    status_row(ui, Id::unique(("app", offer.key)), true, offer.name, "Installed", "", false);
-                    continue;
-                }
-                let mut on = self.setup.selected.contains(offer.key);
-                if ui::check_row(ui, &mut on, offer.name, offer.note).clicked() {
-                    if on {
-                        self.setup.selected.insert(offer.key.to_owned());
-                    } else {
-                        self.setup.selected.remove(offer.key);
-                    }
-                }
-            }
-        });
-
         let mut open = None;
+        let mut toggle = None;
         if !drivers.is_empty() {
             ui::section(ui, "Drivers", 18.0);
-            ui::text(ui, "From their makers' websites, as winget doesn't have them.", ui::regular(12.0), p.muted);
-            ui.add_space(6.0);
-            ui::card(p).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                for (index, offer) in drivers.iter().enumerate() {
-                    if index > 0 {
-                        ui.add_space(8.0);
-                    }
-                    let note = if offer.installed { "Installed" } else { offer.note };
-                    let clicked = status_row(ui, Id::unique(("driver", offer.key)), offer.installed, offer.name, note, "Download", true);
-                    if let (true, Source::Page(page)) = (clicked, &offer.source) {
-                        open = Some((*page).to_owned());
-                    }
+            card_of(ui, &drivers, |ui, offer| {
+                let note = if offer.installed { "Installed" } else { offer.note };
+                if status_row(ui, Id::unique(("driver", offer.key)), offer.installed, offer.name, note, "Download", true)
+                    && let Source::Page(page) = &offer.source
+                {
+                    open = Some((*page).to_owned());
                 }
             });
         }
 
-        let mut toggle = None;
-        ui::section(ui, "In Settings", 18.0);
-        ui::text(ui, "Open each, set it up, then tick it off.", ui::regular(12.0), p.muted);
-        ui.add_space(6.0);
-        self.guide_list(ui, &settings_guides, &mut toggle, &mut open);
-        if !app_guides.is_empty() {
-            ui::section(ui, "In your apps", 18.0);
-            ui::text(ui, "For the apps installed, once each.", ui::regular(12.0), p.muted);
-            ui.add_space(6.0);
-            self.guide_list(ui, &app_guides, &mut toggle, &mut open);
-        }
+        ui::section(ui, "Windows", 18.0);
+        let enabled = self.setup.setting.is_none();
+        card_of(ui, &windows, |ui, setting| match setting {
+            Setting::Made(tweak, made) => {
+                if status_row(ui, Id::unique(("tweak", tweak.key())), *made, tweak.title(), tweak.note(), tweak.button(), enabled) {
+                    set = Some(*tweak);
+                }
+            }
+            Setting::ByHand(guide) => guide_row(ui, guide, setup_done.contains(guide.key), &mut toggle, &mut open),
+        });
+
+        ui::section(ui, "Apps", 18.0);
+        let selected = &mut self.setup.selected;
+        card_of(ui, &apps, |ui, offer| {
+            if offer.installed {
+                status_row(ui, Id::unique(("app", offer.key)), true, offer.name, "Installed", "", false);
+                return;
+            }
+            let mut on = selected.contains(offer.key);
+            if ui::check_row(ui, &mut on, offer.name, offer.note).clicked() {
+                if on {
+                    selected.insert(offer.key.to_owned());
+                } else {
+                    selected.remove(offer.key);
+                }
+            }
+        });
+
+        ui::section(ui, "App settings", 18.0);
+        card_of(ui, &app_guides, |ui, guide| guide_row(ui, guide, setup_done.contains(guide.key), &mut toggle, &mut open));
 
         if let Some(tweak) = set {
             self.setup.setting = Some(Task::spawn(&self.ctx, "setting", move || (tweak, tweak.set())));
@@ -199,34 +173,6 @@ impl App {
             }
             self.save();
         }
-    }
-
-    /// The guides in one card, each a check row to tick off by hand with a button that opens where it is done.
-    fn guide_list(&self, ui: &mut Ui, guides: &[Guide], toggle: &mut Option<&'static str>, open: &mut Option<String>) {
-        let p = ui::palette(ui.ctx());
-        ui::card(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for (index, guide) in guides.iter().enumerate() {
-                if index > 0 {
-                    ui.add_space(8.0);
-                }
-                let mut on = self.state.setup_done.contains(guide.key);
-                let row = match &guide.open {
-                    Some((target, label)) => {
-                        let id = Id::unique(("guide", guide.key));
-                        let (row, button) = ui::check_row_with_button(ui, &mut on, guide.title, guide.text, id, label);
-                        if button.clicked() {
-                            *open = Some(target.clone());
-                        }
-                        row
-                    }
-                    None => ui::check_row(ui, &mut on, guide.title, guide.text),
-                };
-                if row.clicked() {
-                    *toggle = Some(guide.key);
-                }
-            }
-        });
     }
 
     /// The winget packages of the apps ticked and not installed, by name.
@@ -272,6 +218,38 @@ impl App {
                 self.message("Couldn't start winget", error);
             }
         }
+    }
+}
+
+/// A card with a row for each item.
+fn card_of<T>(ui: &mut Ui, items: &[T], mut row: impl FnMut(&mut Ui, &T)) {
+    let p = ui::palette(ui.ctx());
+    ui::card(p).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for (index, item) in items.iter().enumerate() {
+            if index > 0 {
+                ui.add_space(8.0);
+            }
+            row(ui, item);
+        }
+    });
+}
+
+/// A row ticked off by hand, with a button that opens where it is done.
+fn guide_row(ui: &mut Ui, guide: &Guide, done: bool, toggle: &mut Option<&'static str>, open: &mut Option<String>) {
+    let mut on = done;
+    let row = match &guide.open {
+        Some(target) => {
+            let (row, button) = ui::check_row_with_button(ui, &mut on, guide.title, guide.text, Id::unique(("guide", guide.key)), "Open");
+            if button.clicked() {
+                *open = Some(target.clone());
+            }
+            row
+        }
+        None => ui::check_row(ui, &mut on, guide.title, guide.text),
+    };
+    if row.clicked() {
+        *toggle = Some(guide.key);
     }
 }
 

@@ -112,6 +112,7 @@ impl App {
     pub(super) fn settings_page(&mut self, ui: &mut Ui) {
         self.reminder_settings(ui);
         self.appearance_settings(ui);
+        self.beta_settings(ui);
         self.step_settings(ui);
         self.new_step(ui);
         self.app_settings(ui);
@@ -176,6 +177,26 @@ impl App {
         if let Some(index) = ui::segmented(ui, Id::unique("appearance"), &state::APPEARANCES, picked) {
             self.actions.push(Action::Appearance(state::APPEARANCES[index].to_owned()));
         }
+    }
+
+    fn beta_settings(&mut self, ui: &mut Ui) {
+        let p = ui::palette(ui.ctx());
+        let on = self.state.settings.setup_tab;
+        ui::section(ui, "Beta", 18.0);
+        ui::card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if ui::switch(ui, on, "Set up tab").clicked() {
+                    self.actions.push(Action::ShowSetupTab(!on));
+                }
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui::text(ui, "Set up tab", ui::bold(14.0), p.text);
+                    let text = "For a new PC: drivers, Windows settings and apps, set up once.";
+                    ui::text(ui, text, ui::regular(12.0), p.muted);
+                });
+            });
+        });
     }
 
     fn step_settings(&mut self, ui: &mut Ui) {

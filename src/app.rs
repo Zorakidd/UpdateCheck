@@ -183,10 +183,10 @@ enum Tab {
 
 impl Tab {
     const ALL: [Tab; 4] = [Tab::Checklist, Tab::Apps, Tab::Setup, Tab::Info];
-    const NAMES: [&str; 4] = ["Checklist", "Apps", "Set up", "PC info"];
+    const NAMES: [&str; 4] = ["Checklist", "Apps", "Set up (beta)", "PC info"];
 
-    fn index(self) -> usize {
-        Tab::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
+    fn name(self) -> &'static str {
+        Tab::NAMES[Tab::ALL.iter().position(|tab| *tab == self).unwrap_or(0)]
     }
 }
 
@@ -250,6 +250,7 @@ enum Action {
     SetAutostart(bool),
     Schedule { weekday: u32, hour: u32 },
     Appearance(String),
+    ShowSetupTab(bool),
     MoveStep { from: usize, to: usize },
     RemoveStep(usize),
     AddStep(Step),
@@ -399,11 +400,11 @@ impl App {
         if app.apps_shown() {
             app.start_scan();
         }
-        // A test of a debug build opens a tab straight away, by its name, from UPDATE_CHECK_TAB="Set up".
+        // A test of a debug build opens a tab straight away, by its name, from UPDATE_CHECK_TAB="PC info".
         if cfg!(debug_assertions)
-            && let Some(index) = std::env::var("UPDATE_CHECK_TAB").ok().and_then(|name| Tab::NAMES.iter().position(|tab| *tab == name))
+            && let Some(tab) = std::env::var("UPDATE_CHECK_TAB").ok().and_then(|name| app.tabs().into_iter().find(|tab| tab.name() == name))
         {
-            app.show_tab(Tab::ALL[index]);
+            app.show_tab(tab);
         }
         app
     }
@@ -587,6 +588,11 @@ impl App {
         self.save();
     }
 
+    /// The tabs shown, which leave out Set up unless it is turned on in Settings.
+    fn tabs(&self) -> Vec<Tab> {
+        Tab::ALL.into_iter().filter(|tab| *tab != Tab::Setup || self.state.settings.setup_tab).collect()
+    }
+
     fn show_tab(&mut self, tab: Tab) {
         self.page = Page::Main;
         self.tab = tab;
@@ -712,6 +718,13 @@ impl App {
                 self.state.settings.appearance = appearance;
                 self.save();
             }
+            Action::ShowSetupTab(on) => {
+                self.state.settings.setup_tab = on;
+                if !on && self.tab == Tab::Setup {
+                    self.tab = Tab::Checklist;
+                }
+                self.save();
+            }
             Action::MoveStep { from, to } => {
                 if from < self.state.steps.len() && to < self.state.steps.len() {
                     self.undo = None;
@@ -829,8 +842,11 @@ impl App {
         let fraction = if total == 0 { 0.0 } else { self.state.done_count() as f32 / total as f32 };
         ui::progress(ui, Id::unique("progress"), fraction, if complete { p.success } else { p.accent });
         ui.add_space(16.0);
-        if let Some(index) = ui::segmented(ui, Id::unique("tabs"), &Tab::NAMES, self.tab.index()) {
-            self.actions.push(Action::Tab(Tab::ALL[index]));
+        let tabs = self.tabs();
+        let names: Vec<&str> = tabs.iter().map(|tab| tab.name()).collect();
+        let picked = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
+        if let Some(index) = ui::segmented(ui, Id::unique("tabs"), &names, picked) {
+            self.actions.push(Action::Tab(tabs[index]));
         }
     }
 
@@ -1304,7 +1320,7 @@ mod tests {
     fn checklist() -> State {
         let mut state = State::with_steps(
             vec![Step::new("One", "", ""), Step::new("Two", "", "")],
-            state::Settings { weekday: 0, hour: 9, appearance: "System".into(), autostart: None },
+            state::Settings { weekday: 0, hour: 9, appearance: "System".into(), autostart: None, setup_tab: false },
         );
         state.roll_over(&at(2026, 11, 4, 12));
         state
@@ -1344,7 +1360,7 @@ mod tests {
 
     #[test]
     fn the_footer_says_when_the_reminder_comes() {
-        let settings = state::Settings { weekday: 2, hour: 7, appearance: "System".into(), autostart: Some(true) };
+        let settings = state::Settings { weekday: 2, hour: 7, appearance: "System".into(), autostart: Some(true), setup_tab: false };
         assert_eq!(schedule_text(&settings, true), "Wednesdays at 07:00, or at sign-in if missed");
         assert_eq!(schedule_text(&settings, false), "Off \u{b7} turn on to be reminded Wednesdays at 07:00");
     }

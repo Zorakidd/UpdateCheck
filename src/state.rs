@@ -103,11 +103,13 @@ pub struct Settings {
     pub appearance: String,
     /// Whether to start with Windows and remind, or None while the first start hasn't asked yet.
     pub autostart: Option<bool>,
+    /// Whether the Set up tab shows, which is in beta and off unless turned on in Settings.
+    pub setup_tab: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { weekday: 0, hour: 10, appearance: "System".to_owned(), autostart: None }
+        Settings { weekday: 0, hour: 10, appearance: "System".to_owned(), autostart: None, setup_tab: false }
     }
 }
 
@@ -275,6 +277,7 @@ impl State {
                 "hour": self.settings.hour,
                 "appearance": self.settings.appearance,
                 "autostart": self.settings.autostart,
+                "setup_tab": self.settings.setup_tab,
             },
             "cycle_start": date(&self.cycle_start),
             "done": self.done.iter().collect::<Vec<_>>(),
@@ -335,11 +338,13 @@ impl State {
             .unwrap_or(&defaults.appearance)
             .to_owned();
         let autostart = settings.and_then(|settings| settings.get("autostart")).and_then(Value::as_bool);
+        let setup_tab = settings.and_then(|settings| settings.get("setup_tab")).and_then(Value::as_bool).unwrap_or_default();
         let settings = Settings {
             weekday: number("weekday", 7, defaults.weekday),
             hour: number("hour", 24, defaults.hour),
             appearance,
             autostart,
+            setup_tab,
         };
 
         let strings = |name: &str| -> Option<Vec<String>> {
@@ -591,6 +596,7 @@ mod tests {
         let mut state = make_state(4, 18);
         state.settings.appearance = "Dark".to_owned();
         state.settings.autostart = Some(false);
+        state.settings.setup_tab = true;
         state.roll_over(&at(18, 19, 0));
         state.set_done("a", true, &at(18, 19, 0));
         state.last_reminded = Some(date(2026, 9, 18));
@@ -740,7 +746,7 @@ mod tests {
         // The step added since comes after the last of the earlier default steps the checklist kept.
         assert_eq!(ids, ["windows-update", "drivers", "graphics", "store", "winget", APPS_STEP]);
         assert_eq!(state.steps[3].detail, "Open the Library and click “Get updates”.");
-        assert_eq!(state.settings, Settings { weekday: 0, hour: 10, appearance: "System".to_owned(), autostart: Some(true) });
+        assert_eq!(state.settings, Settings { autostart: Some(true), ..Settings::default() });
         assert_eq!(state.cycle_start, Some(date(2026, 11, 2)));
         assert_eq!(state.done.len(), 5);
         assert_eq!(state.last_completed.map(|time| time.to_rfc3339()).as_deref(), Some("2026-11-03T22:20:29.068829+01:00"));
