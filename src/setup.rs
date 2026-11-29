@@ -1,0 +1,568 @@
+//! Setting up a new PC, once: the Windows settings this app makes itself, the apps it installs with winget, the
+//! drivers to download, and what is left to do by hand in Settings and in the apps.
+
+use std::path::PathBuf;
+
+use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE};
+
+use crate::graphics::{self, Vendor};
+use crate::system::{self, Hive};
+use crate::{apps, devices};
+
+// --- Windows settings ---------------------------------------------------------------------------------------
+
+const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\Search";
+const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+
+/// A setting the page makes itself the way Settings does: with the values Settings writes for the user, and the
+/// notice it sends so Windows shows the change at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tweak {
+    DarkMode,
+    SearchLabel,
+    TaskView,
+}
+
+impl Tweak {
+    pub const ALL: [Tweak; 3] = [Tweak::DarkMode, Tweak::SearchLabel, Tweak::TaskView];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Tweak::DarkMode => "dark-mode",
+            Tweak::SearchLabel => "search-label",
+            Tweak::TaskView => "task-view",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Tweak::DarkMode => "Dark mode",
+            Tweak::SearchLabel => "Search as an icon with its label",
+            Tweak::TaskView => "No Task view button",
+        }
+    }
+
+    pub fn note(self) -> &'static str {
+        match self {
+            Tweak::DarkMode => "Windows and apps in dark colors, which are easier on the eyes in the evening.",
+            Tweak::SearchLabel => "On the taskbar, instead of the wide search box.",
+            Tweak::TaskView => "On the taskbar. Windows key+Tab still shows every open window.",
+        }
+    }
+
+    pub fn button(self) -> &'static str {
+        match self {
+            Tweak::DarkMode => "Turn on",
+            Tweak::SearchLabel => "Change",
+            Tweak::TaskView => "Hide",
+        }
+    }
+
+    /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name.
+    fn values(self) -> &'static [(&'static str, &'static str, u32)] {
+        match self {
+            Tweak::DarkMode => &[(PERSONALIZE, "AppsUseLightTheme", 0), (PERSONALIZE, "SystemUsesLightTheme", 0)],
+            // 0 hides search, 1 shows its icon, 2 the box, and 3 the icon with its label.
+            Tweak::SearchLabel => &[(SEARCH, "SearchboxTaskbarMode", 3)],
+            Tweak::TaskView => &[(ADVANCED, "ShowTaskViewButton", 0)],
+        }
+    }
+
+    /// What the notice that a setting changed names, so that Explorer and the apps look again.
+    fn area(self) -> &'static str {
+        match self {
+            Tweak::DarkMode => "ImmersiveColorSet",
+            Tweak::SearchLabel | Tweak::TaskView => "TraySettings",
+        }
+    }
+
+    pub fn is_set(self) -> bool {
+        is_set_under(self.values(), "")
+    }
+
+    pub fn set(self) -> Result<(), String> {
+        set_under(self.values(), "").map_err(|error| error.to_string())?;
+        announce(self.area());
+        Ok(())
+    }
+}
+
+/// `key` inside `root`, which tests use to keep away from the real settings.
+fn under(root: &str, key: &str) -> String {
+    if root.is_empty() { key.to_owned() } else { format!(r"{root}\{key}") }
+}
+
+fn is_set_under(values: &[(&str, &str, u32)], root: &str) -> bool {
+    values.iter().all(|&(key, name, data)| system::reg_dword(Hive::CurrentUser, &under(root, key), name) == Some(data))
+}
+
+fn set_under(values: &[(&str, &str, u32)], root: &str) -> std::io::Result<()> {
+    values.iter().try_for_each(|&(key, name, data)| system::create_reg_dword(Hive::CurrentUser, &under(root, key), name, data))
+}
+
+/// Tells every window that a setting changed, as Settings does. A window that doesn't answer within a second is
+/// left to notice later.
+fn announce(area: &str) {
+    let area = system::wide(area);
+    let mut result = 0usize;
+    unsafe {
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, area.as_ptr() as isize, SMTO_ABORTIFHUNG, 1000, &mut result);
+    }
+}
+
+// --- Apps and drivers ---------------------------------------------------------------------------------------
+
+const NVIDIA_APP: &str = "https://www.nvidia.com/en-us/software/nvidia-app/";
+const AMD_DRIVERS: &str = "https://www.amd.com/en/support/download/drivers.html";
+const INTEL_CHIPSET: &str = "https://www.intel.com/content/www/us/en/download/19347/chipset-inf-utility.html";
+/// The USB vendor IDs of the device makers whose app the page offers.
+const RAZER: &str = "1532";
+const LOGITECH: &str = "046D";
+
+/// The languages Firefox comes in as a winget package of its own, such as Mozilla.Firefox.de. American English
+/// is Mozilla.Firefox itself.
+const FIREFOX_LANGUAGES: &str = "ach af an ar ast az be bg bn br bs ca ca-valencia cak cs cy da de dsb el en-CA en-GB \
+    eo es-AR es-CL es-ES es-MX et eu fa ff fi fr fur fy-NL ga-IE gd gl gn gu-IN he hi-IN hr hsb hu hy-AM ia id is it \
+    ja ka kab kk km kn ko lij lt lv mk mr ms my nb-NO ne-NP nl nn-NO oc pa-IN pl pt-BR pt-PT rm ro ru sc sco si sk sl \
+    son sq sr sv-SE szl ta te tg th tl tr trs uk ur uz vi xh zh-CN zh-TW";
+
+/// Where an offer comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The winget package that installs it.
+    Winget(String),
+    /// The maker's download page, where winget has no package for it.
+    Page(&'static str),
+}
+
+/// An app or driver the page offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub note: &'static str,
+    pub source: Source,
+    pub installed: bool,
+}
+
+/// What the page found on the PC, which decides what it offers and what is done.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Each setting the page can make, and whether it is made.
+    pub tweaks: Vec<(Tweak, bool)>,
+    /// The names of the installed programs, as Installed apps lists them.
+    pub programs: Vec<String>,
+    /// The folder names of the installed Store apps, such as SpotifyAB.SpotifyMusic_zpdnekdrzrea0.
+    pub packages: Vec<String>,
+    pub graphics: Vec<Vendor>,
+    pub processor: Option<Vendor>,
+    /// The instance IDs of the devices present, such as USB\VID_1532&PID_0E03\….
+    pub devices: Vec<String>,
+    /// The language Windows is shown in, such as de-DE.
+    pub language: String,
+    /// The graphics vendors' apps, where installed.
+    pub vendor_apps: Vec<(Vendor, PathBuf)>,
+}
+
+impl Found {
+    /// Whether a program whose name is one of `programs`, or begins with one and a space, is installed, or a
+    /// Store app whose folder begins with one of `packages`.
+    fn has(&self, programs: &[&str], packages: &[&str]) -> bool {
+        let program = |name: &String| {
+            let name = name.to_lowercase();
+            programs.iter().map(|program| program.to_lowercase()).any(|program| {
+                name == program || name.strip_prefix(&program).is_some_and(|rest| rest.starts_with(' '))
+            })
+        };
+        let package = |folder: &String| {
+            let folder = folder.to_lowercase();
+            packages.iter().any(|package| folder.starts_with(&package.to_lowercase()))
+        };
+        self.programs.iter().any(program) || self.packages.iter().any(package)
+    }
+
+    pub fn installed(&self, key: &str) -> bool {
+        self.offers().iter().any(|offer| offer.key == key && offer.installed)
+    }
+
+    pub fn vendor_app(&self, vendor: Vendor) -> Option<&PathBuf> {
+        self.vendor_apps.iter().find(|(other, _)| *other == vendor).map(|(_, exe)| exe)
+    }
+
+    /// The apps winget installs, in the order they are offered.
+    pub fn apps(&self) -> Vec<Offer> {
+        self.offers().into_iter().filter(|offer| matches!(offer.source, Source::Winget(_))).collect()
+    }
+
+    /// The drivers and graphics apps to download from their makers.
+    pub fn drivers(&self) -> Vec<Offer> {
+        self.offers().into_iter().filter(|offer| matches!(offer.source, Source::Page(_))).collect()
+    }
+
+    fn offers(&self) -> Vec<Offer> {
+        let mut offers = Vec::new();
+        let mut offer = |key, name, note, source, programs: &[&str], packages: &[&str]| {
+            let installed = self.has(programs, packages);
+            offers.push(Offer { key, name, note, source, installed });
+        };
+        let winget = |id: &str| Source::Winget(id.to_owned());
+        let firefox = Source::Winget(firefox_package(&self.language));
+        offer("firefox", "Firefox", "A browser to use instead of Edge.", firefox, &["Mozilla Firefox"], &["Mozilla.Firefox_"]);
+        offer("steam", "Steam", "Games, and the store they come from.", winget("Valve.Steam"), &["Steam"], &[]);
+        offer("discord", "Discord", "Chat and voice calls, mostly for games.", winget("Discord.Discord"), &["Discord"], &[]);
+        offer("spotify", "Spotify", "Music and podcasts.", winget("Spotify.Spotify"), &["Spotify"], &["SpotifyAB.SpotifyMusic_"]);
+        offer("ubisoft-connect", "Ubisoft Connect", "Only for games from Ubisoft.", winget("Ubisoft.Connect"), &["Ubisoft Connect"], &[]);
+        if has_vendor(&self.devices, RAZER) {
+            let note = "Settings and lighting for your Razer devices.";
+            offer("razer-synapse", "Razer Synapse", note, winget("RazerInc.RazerInstaller.Synapse4"), &["Razer Synapse"], &[]);
+        }
+        if has_vendor(&self.devices, LOGITECH) {
+            let note = "Settings and lighting for your Logitech G devices.";
+            offer("logitech-g-hub", "Logitech G HUB", note, winget("Logitech.GHUB"), &["Logitech G HUB"], &[]);
+        }
+        if self.graphics.contains(&Vendor::Nvidia) {
+            let note = "Installs the driver for your NVIDIA graphics and keeps it up to date.";
+            offer("nvidia-app", "NVIDIA App", note, Source::Page(NVIDIA_APP), &["NVIDIA App"], &[]);
+        }
+        if self.graphics.contains(&Vendor::Amd) {
+            let note = "Installs the driver for your AMD graphics and keeps it up to date.";
+            offer("amd-software", "AMD Software: Adrenalin Edition", note, Source::Page(AMD_DRIVERS), &["AMD Software"], &[]);
+        }
+        match self.processor {
+            Some(Vendor::Amd) => {
+                let note = "AMD's installer finds it for this PC. Choose the smaller install if it asks, then restart.";
+                offer("amd-chipset", "AMD chipset driver", note, Source::Page(AMD_DRIVERS), &["AMD Chipset Software"], &[]);
+            }
+            Some(Vendor::Intel) => {
+                let note = "Optional, as Windows has one too. Restart the PC once it is installed.";
+                // Its uninstall entry calls some versions SetupChipset.
+                let programs = ["Intel(R) Chipset Device Software", "SetupChipset"];
+                offer("intel-chipset", "Intel chipset driver", note, Source::Page(INTEL_CHIPSET), &programs, &[]);
+            }
+            _ => {}
+        }
+        offers
+    }
+
+    /// The checklists for what to set in the apps, for those installed.
+    pub fn app_guides(&self) -> Vec<Guide> {
+        let mut guides = Vec::new();
+        if self.installed("steam") {
+            guides.push(Guide {
+                key: "steam-settings",
+                title: "Steam",
+                text: "In Settings, Interface: 24-hour clock on, Start up location Library, and Run Steam when my \
+                       computer starts off. Library: Low bandwidth mode, Low performance mode and Disable community \
+                       content on. Remote Play off. Broadcast: Privacy setting Broadcasting disabled.",
+                open: Some(("steam://open/settings".to_owned(), "Open Steam")),
+            });
+        }
+        if let Some(exe) = self.vendor_app(Vendor::Nvidia) {
+            guides.push(Guide {
+                key: "nvidia-app-settings",
+                title: "NVIDIA App",
+                text: "In Settings, Notifications: Driver updates on, Rewards available off. About, Privacy: \
+                       Configuration, performance and usage data off. Then install the newest driver under Drivers \
+                       and restart the PC.",
+                open: Some((exe.display().to_string(), "Open")),
+            });
+        }
+        if let Some(exe) = self.vendor_app(Vendor::Amd) {
+            guides.push(Guide {
+                key: "amd-software-settings",
+                title: "AMD Software",
+                text: "Notifications: Driver updates on, News and offers off, Game Advisor off. Privacy: User \
+                       Experience Program off, and Send crash reports automatically off if you like. AMD Link and \
+                       streaming off unless you use them. Then install the newest driver and restart the PC.",
+                open: Some((exe.display().to_string(), "Open")),
+            });
+        }
+        if self.installed("firefox") {
+            guides.push(Guide {
+                key: "firefox-settings",
+                title: "Firefox",
+                text: "Sign in to sync your bookmarks, choose the privacy settings, and add the extensions uBlock \
+                       Origin, Ghostery and ClearURLs.",
+                open: None,
+            });
+        }
+        guides
+    }
+}
+
+/// The Firefox package in the language Windows is shown in, or else in American English.
+pub fn firefox_package(language: &str) -> String {
+    let find = |tag: &str| FIREFOX_LANGUAGES.split_whitespace().find(|known| known.eq_ignore_ascii_case(tag));
+    let base = language.split('-').next().unwrap_or_default();
+    match find(language).or_else(|| find(base)) {
+        Some(known) => format!("Mozilla.Firefox.{known}"),
+        None => "Mozilla.Firefox".to_owned(),
+    }
+}
+
+/// Whether one of the devices is the USB vendor's, plugged in or over Bluetooth, which gives the vendor ID after
+/// the 0002 that marks it as a USB one. Product 0000 is none of theirs: some controllers of other makers show a
+/// part with Logitech's ID and that product.
+pub fn has_vendor(devices: &[String], vendor: &str) -> bool {
+    let usb = format!("VID_{vendor}&").to_uppercase();
+    let bluetooth = format!("VID&0002{vendor}_").to_uppercase();
+    devices.iter().map(|id| id.to_uppercase()).any(|id| {
+        (id.contains(&usb) || id.contains(&bluetooth)) && !id.contains("PID_0000") && !id.contains("PID&0000")
+    })
+}
+
+/// The command a console runs to install the packages one after another.
+pub fn install_command(packages: &[String]) -> String {
+    let mut parts = vec!["title Install apps (beta)".to_owned()];
+    for package in packages {
+        parts.push(format!(
+            "echo. & echo Installing {package}... & winget install --id {package} --exact --source winget \
+             --accept-package-agreements --accept-source-agreements"
+        ));
+    }
+    parts.push("echo. & echo Finished. You can close this window.".to_owned());
+    parts.join(" & ")
+}
+
+/// Looks at the PC. Takes some milliseconds, and wakes no drive.
+pub fn look() -> Found {
+    // Windows 10 has no label beside the search icon.
+    let windows_11 = system::reg_string(Hive::LocalMachine, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild")
+        .and_then(|build| build.parse::<u32>().ok())
+        .is_some_and(|build| build >= 22000);
+    let tweaks = Tweak::ALL
+        .into_iter()
+        .filter(|tweak| windows_11 || *tweak != Tweak::SearchLabel)
+        .map(|tweak| (tweak, tweak.is_set()))
+        .collect();
+    let mut graphics: Vec<Vendor> = graphics::detect().unwrap_or_default().into_iter().map(|card| card.vendor).collect();
+    graphics.dedup();
+    let vendor_apps = graphics.iter().filter_map(|&vendor| graphics::vendor_app(vendor).map(|app| (vendor, app.exe))).collect();
+    let processor = match system::reg_string(Hive::LocalMachine, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "VendorIdentifier") {
+        Some(id) if id.contains("AMD") => Some(Vendor::Amd),
+        Some(id) if id.contains("Intel") => Some(Vendor::Intel),
+        _ => None,
+    };
+    Found {
+        tweaks,
+        programs: apps::installed_names(),
+        packages: packages(),
+        graphics,
+        processor,
+        devices: devices::present_ids().unwrap_or_default(),
+        language: ui_language(),
+        vendor_apps,
+    }
+}
+
+fn packages() -> Vec<String> {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(PathBuf::from(local).join("Packages")) else { return Vec::new() };
+    entries.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+}
+
+/// The language Windows is shown in for the user, such as de-DE.
+fn ui_language() -> String {
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let mut count = 0u32;
+    let mut length = 0u32;
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, std::ptr::null_mut(), &mut length) } == 0 {
+        return String::new();
+    }
+    let mut buffer = vec![0u16; length as usize];
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buffer.as_mut_ptr(), &mut length) } == 0 {
+        return String::new();
+    }
+    // A list of names, each ended by a zero: the first is the one in use.
+    system::from_wide(&buffer)
+}
+
+// --- What is done by hand -----------------------------------------------------------------------------------
+
+/// Something to do by hand, which the user ticks off.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Guide {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub text: &'static str,
+    /// What its button opens, as a step's Open button would, and the button's label.
+    pub open: Option<(String, &'static str)>,
+}
+
+/// What to set in Settings and the Microsoft Store.
+pub fn settings_guides() -> Vec<Guide> {
+    let guide = |key, title, text, target: &str| Guide { key, title, text, open: Some((target.to_owned(), "Open")) };
+    let mut guides = vec![
+        guide(
+            "night-light",
+            "Night light",
+            "Warmer colors in the evening. Turn on Schedule night light, and set the strength you like.",
+            "ms-settings:nightlight",
+        ),
+        guide(
+            "delivery-optimization",
+            "Delivery Optimization",
+            "Turn off Allow downloads from other PCs, so Windows doesn't send updates to other PCs over your connection.",
+            "ms-settings:delivery-optimization",
+        ),
+        guide(
+            "store-settings",
+            "Microsoft Store",
+            "In the Store's settings, turn off Video autoplay and Personalized experiences.",
+            "ms-windows-store://settings",
+        ),
+        guide("sound", "Sound", "Choose the speakers and the microphone that apps use.", "ms-settings:sound"),
+        guide(
+            "network",
+            "Network",
+            "Make your network Private only at home, to reach a NAS or a printer on it. Leave it Public everywhere else.",
+            "ms-settings:network",
+        ),
+        guide(
+            "optional-features",
+            "Optional features",
+            "Remove the features you don't use, then restart the PC.",
+            "ms-settings:optionalfeatures",
+        ),
+    ];
+    if let Some(profile) = std::env::var_os("USERPROFILE").filter(|profile| !profile.is_empty()) {
+        guides.push(Guide {
+            key: "backups",
+            title: "Backups",
+            text: "Copy your Pictures, Videos, Documents and Downloads to a USB drive or a NAS now and then.",
+            open: Some((PathBuf::from(profile).display().to_string(), "Open folder")),
+        });
+    }
+    guides
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_ROOT: &str = r"Software\UpdateCheck-test\setup";
+
+    #[test]
+    fn settings_are_written_and_read_back_as_settings_writes_them() {
+        let _ = system::delete_reg_tree(Hive::CurrentUser, TEST_ROOT);
+        for tweak in Tweak::ALL {
+            assert!(!is_set_under(tweak.values(), TEST_ROOT), "{tweak:?} counted as set before it was");
+            set_under(tweak.values(), TEST_ROOT).unwrap();
+            assert!(is_set_under(tweak.values(), TEST_ROOT), "{tweak:?} not set after setting it");
+        }
+        // One value of two is not enough for dark mode.
+        system::create_reg_dword(Hive::CurrentUser, &under(TEST_ROOT, PERSONALIZE), "SystemUsesLightTheme", 1).unwrap();
+        assert!(!is_set_under(Tweak::DarkMode.values(), TEST_ROOT));
+        system::delete_reg_tree(Hive::CurrentUser, TEST_ROOT).unwrap();
+    }
+
+    #[test]
+    fn firefox_comes_in_the_language_of_windows() {
+        assert_eq!(firefox_package("de-DE"), "Mozilla.Firefox.de");
+        assert_eq!(firefox_package("de-AT"), "Mozilla.Firefox.de");
+        assert_eq!(firefox_package("en-GB"), "Mozilla.Firefox.en-GB");
+        assert_eq!(firefox_package("pt-br"), "Mozilla.Firefox.pt-BR");
+        assert_eq!(firefox_package("sv-SE"), "Mozilla.Firefox.sv-SE");
+        assert_eq!(firefox_package("en-US"), "Mozilla.Firefox");
+        assert_eq!(firefox_package("en-AU"), "Mozilla.Firefox");
+        assert_eq!(firefox_package(""), "Mozilla.Firefox");
+    }
+
+    #[test]
+    fn device_makers_are_told_by_their_usb_vendor_id() {
+        let devices = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert!(has_vendor(&devices(&[r"USB\VID_1532&PID_0E03\5&2A6EC909&0&6"]), RAZER));
+        assert!(has_vendor(&devices(&[r"HID\{00001124-0000-1000-8000-00805f9b34fb}_VID&0002046d_PID&b023\9&1"]), LOGITECH));
+        assert!(!has_vendor(&devices(&[r"USB\VID_046E&PID_0001\1", r"PCI\VEN_1532&DEV_0001\3"]), RAZER));
+        assert!(!has_vendor(&devices(&[r"USB\VID_046DA&PID_0001\1"]), LOGITECH));
+        // What a Razer controller shows besides its own parts.
+        assert!(!has_vendor(&devices(&[r"USB\VID_046D&PID_0000&IG_01\8&1DA76468&0&01"]), LOGITECH));
+    }
+
+    fn found() -> Found {
+        Found { language: "de-DE".into(), ..Found::default() }
+    }
+
+    #[test]
+    fn installed_apps_are_found_by_name_or_store_package() {
+        let mut found = found();
+        found.programs = vec!["Mozilla Firefox (x64 de)".into(), "Steam".into(), "Discord Helper".into(), "SteamVR".into()];
+        found.packages = vec!["SpotifyAB.SpotifyMusic_zpdnekdrzrea0".into()];
+        let installed: Vec<&str> = found.apps().iter().filter(|offer| offer.installed).map(|offer| offer.key).collect();
+        // "Discord Helper" begins with Discord and a space, as a program's name may go on with its version.
+        assert_eq!(installed, ["firefox", "steam", "discord", "spotify"]);
+        found.programs = vec!["SteamVR".into()];
+        found.packages.clear();
+        assert!(found.apps().iter().all(|offer| !offer.installed));
+    }
+
+    #[test]
+    fn drivers_and_device_apps_follow_the_hardware() {
+        let mut found = found();
+        assert_eq!(found.apps().len(), 5);
+        assert!(found.drivers().is_empty());
+        found.graphics = vec![Vendor::Nvidia];
+        found.processor = Some(Vendor::Intel);
+        found.devices = vec![r"USB\VID_1532&PID_0E03\5".into()];
+        found.programs = vec!["SetupChipset".into()];
+        let keys = |offers: Vec<Offer>| offers.iter().map(|offer| offer.key).collect::<Vec<_>>();
+        assert_eq!(keys(found.apps()), ["firefox", "steam", "discord", "spotify", "ubisoft-connect", "razer-synapse"]);
+        assert_eq!(keys(found.drivers()), ["nvidia-app", "intel-chipset"]);
+        assert!(found.drivers()[1].installed);
+        found.graphics = vec![Vendor::Amd];
+        found.processor = Some(Vendor::Amd);
+        assert_eq!(keys(found.drivers()), ["amd-software", "amd-chipset"]);
+        assert_eq!(found.apps()[0].source, Source::Winget("Mozilla.Firefox.de".into()));
+    }
+
+    #[test]
+    fn app_guides_come_with_the_apps() {
+        let mut found = found();
+        assert!(found.app_guides().is_empty());
+        found.programs = vec!["Steam".into()];
+        found.vendor_apps = vec![(Vendor::Nvidia, PathBuf::from(r"C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe"))];
+        let keys: Vec<&str> = found.app_guides().iter().map(|guide| guide.key).collect();
+        assert_eq!(keys, ["steam-settings", "nvidia-app-settings"]);
+    }
+
+    #[test]
+    fn the_install_command_runs_winget_for_each_package() {
+        let command = install_command(&["Valve.Steam".into(), "Discord.Discord".into()]);
+        assert!(command.starts_with("title Install apps (beta) & "));
+        assert_eq!(command.matches("winget install --id ").count(), 2);
+        assert!(command.contains("--id Valve.Steam --exact --source winget --accept-package-agreements"));
+        assert!(command.find("Valve.Steam").unwrap() < command.find("Discord.Discord").unwrap());
+    }
+
+    #[test]
+    fn guide_keys_are_unique() {
+        let mut found = found();
+        found.programs = vec!["Steam".into(), "Mozilla Firefox".into()];
+        found.vendor_apps = vec![(Vendor::Nvidia, PathBuf::from("n.exe")), (Vendor::Amd, PathBuf::from("a.exe"))];
+        found.graphics = vec![Vendor::Nvidia, Vendor::Amd];
+        found.devices = vec![r"USB\VID_1532&PID_0E03".into(), r"USB\VID_046D&PID_C52B".into()];
+        let mut keys: Vec<&str> = settings_guides().iter().chain(&found.app_guides()).map(|guide| guide.key).collect();
+        keys.extend(Tweak::ALL.iter().map(|tweak| tweak.key()));
+        keys.extend(found.apps().iter().chain(&found.drivers()).map(|offer| offer.key));
+        let count = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), count);
+    }
+
+    /// Looks at the real PC and prints what it found: cargo nextest run --run-ignored only look_at_this_pc --no-capture
+    #[test]
+    #[ignore]
+    fn look_at_this_pc() {
+        let started = std::time::Instant::now();
+        let found = look();
+        println!("looked in {:?}", started.elapsed());
+        println!("tweaks: {:?}", found.tweaks);
+        println!("language: {} graphics: {:?} processor: {:?}", found.language, found.graphics, found.processor);
+        for offer in found.apps().iter().chain(&found.drivers()) {
+            println!("{:<16} installed={} {:?}", offer.key, offer.installed, offer.source);
+        }
+        println!("guides: {:?}", found.app_guides().iter().map(|guide| guide.key).collect::<Vec<_>>());
+    }
+}

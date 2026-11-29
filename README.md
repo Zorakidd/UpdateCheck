@@ -30,6 +30,8 @@ so you see at a glance which steps matter this week.
   NVIDIA has a newer one, and opens NVIDIA App, AMD Software or Intel Graphics Software for you.
 - **Removes apps you never use.** Preinstalled apps such as Solitaire, the MSN apps or Clipchamp, removed
   for your account in one go. Apps you want to keep, you set aside with **Ignore**.
+- **Sets up a new PC.** Dark mode and a tidier taskbar in one click each, the usual apps installed with
+  winget (beta), the drivers for your hardware, and what to set in Settings and in your apps, ticked off once.
 - **Knows your PC.** Maker and model, processor, memory, graphics, drives, Windows version, BIOS, Secure
   Boot and TPM, ready to copy for a support chat or a parts shop, plus everything plugged in.
 - **Fixes Windows.** Checks and repairs Windows' system files, and resets USB sticks and memory cards that
@@ -98,6 +100,22 @@ so you see at a glance which steps matter this week.
   tells you step by step how.
 - **Ignore** keeps an app: it is no longer offered or counted, and is listed at the end of the tab with
   **Show again**.
+
+### Set up
+
+The **Set up** tab is for a new PC, or one just reset, and is done once. What the app can see ticks itself
+off; the rest you tick off yourself.
+
+- **Windows**: dark mode, search on the taskbar as an icon with its label (Windows 11), and no Task view
+  button. **Turn on**, **Change** and **Hide** set them as Settings does, for your account.
+- **Apps (beta)**: Firefox in your Windows language, Steam, Discord, Spotify and Ubisoft Connect, plus Razer
+  Synapse or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install
+  selected** has winget install them one after another in a window of its own. Installed ones are ticked.
+- **Drivers**: NVIDIA App or AMD Software for your graphics, and AMD's or Intel's chipset driver for your
+  processor. winget doesn't have them, so **Download** opens the maker's page.
+- **In Settings**: night light, Delivery Optimization, the Microsoft Store, sound, network and optional
+  features, each with **Open** and what to set there, and a reminder to back up your folders.
+- **In your apps**: what to set in Steam, NVIDIA App, AMD Software and Firefox once they are installed.
 
 ### PC info
 
@@ -180,6 +198,14 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   update or `sfc /scannow` may restore the original file. **Clean up** under Free up space deletes the files in
   `%TEMP%` created, changed and last opened more than a day ago, and the folders that leaves empty. It doesn't
   follow links, and leaves `%TEMP%` alone unless it is a folder named `Temp` or `Tmp`, or one inside it.
+  On **Set up**, dark mode sets `AppsUseLightTheme` and `SystemUsesLightTheme` in
+  `HKCU\...\CurrentVersion\Themes\Personalize` to `0`, the search label `SearchboxTaskbarMode` in
+  `HKCU\...\CurrentVersion\Search` to `3`, and Task view `ShowTaskViewButton` in
+  `HKCU\...\CurrentVersion\Explorer\Advanced` to `0`, each followed by the `WM_SETTINGCHANGE` Settings sends.
+  **Install selected** runs `winget install --id <package> --exact --source winget
+  --accept-package-agreements --accept-source-agreements` for each app in a console, as the signed-in user;
+  installers that need administrator rights ask through UAC. What was ticked off by hand is kept as
+  `setup_done` in the checklist file.
 - **Network.** Requests go through WinHTTP with the PC's proxy settings and Windows' certificate store.
 - **Updates.** Each release is built from this repository's code by GitHub Actions. The app installs a new
   version only after checking it against the SHA-256 digest GitHub publishes for the download.

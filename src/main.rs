@@ -13,6 +13,7 @@ mod hardware;
 mod http;
 mod pcinfo;
 mod pending;
+mod setup;
 mod startup;
 mod startup_apps;
 mod state;

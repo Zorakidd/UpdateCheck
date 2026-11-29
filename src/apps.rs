@@ -948,6 +948,18 @@ fn installed(display_names: &mut Vec<String>, hive: Hive, key: &str) {
     }
 }
 
+/// The names of the programs Installed apps lists, the desktop ones and those installed for the user alone,
+/// sorted.
+pub fn installed_names() -> Vec<String> {
+    let mut display_names = Vec::new();
+    installed(&mut display_names, Hive::LocalMachine, UNINSTALL);
+    installed(&mut display_names, Hive::LocalMachine, UNINSTALL_32);
+    installed(&mut display_names, Hive::CurrentUser, UNINSTALL);
+    display_names.sort_by_key(|name| name.to_lowercase());
+    display_names.dedup();
+    display_names
+}
+
 /// The apps on the PC that only Settings can remove: Edge where Windows allows it, OneDrive and trials.
 pub fn guides() -> Vec<Guide> {
     let mut guides = Vec::new();
@@ -971,13 +983,7 @@ pub fn guides() -> Vec<Guide> {
             note: "Files that are only online then aren't on this PC, but they stay safe on onedrive.com.",
         });
     }
-    let mut display_names = Vec::new();
-    installed(&mut display_names, Hive::LocalMachine, UNINSTALL);
-    installed(&mut display_names, Hive::LocalMachine, UNINSTALL_32);
-    installed(&mut display_names, Hive::CurrentUser, UNINSTALL);
-    display_names.sort_by_key(|name| name.to_lowercase());
-    display_names.dedup();
-    for name in display_names {
+    for name in installed_names() {
         if let Some((_, note)) = TRIALS.iter().find(|(start, _)| name.starts_with(start)) {
             guides.push(Guide { steps: steps(&name), name, note });
         }

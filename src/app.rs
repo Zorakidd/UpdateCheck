@@ -1,4 +1,4 @@
-//! The window: the weekly checklist with its Apps and PC info tabs, Settings, the page of connected devices and
+//! The window: the weekly checklist with its Apps, Set up and PC info tabs, Settings, the page of connected devices and
 //! the page that resets a USB drive. Everything slow, such as asking Windows Update, runs on a thread of its own, so the window never
 //! waits and draws only when something changed.
 
@@ -7,6 +7,7 @@ mod checklist;
 mod devices_page;
 mod info_tab;
 mod settings;
+mod setup_tab;
 mod usb_page;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -35,6 +36,7 @@ use apps_tab::AppsPage;
 use devices_page::DevicesPage;
 use info_tab::InfoPage;
 use settings::SettingsPage;
+use setup_tab::SetupPage;
 use usb_page::UsbPage;
 
 const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/window-icon.png"));
@@ -175,12 +177,13 @@ fn finished<T>(slot: &mut Option<Task<T>>) -> Option<Option<T>> {
 enum Tab {
     Checklist,
     Apps,
+    Setup,
     Info,
 }
 
 impl Tab {
-    const ALL: [Tab; 3] = [Tab::Checklist, Tab::Apps, Tab::Info];
-    const NAMES: [&str; 3] = ["Checklist", "Apps", "PC info"];
+    const ALL: [Tab; 4] = [Tab::Checklist, Tab::Apps, Tab::Setup, Tab::Info];
+    const NAMES: [&str; 4] = ["Checklist", "Apps", "Set up", "PC info"];
 
     fn index(self) -> usize {
         Tab::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
@@ -328,6 +331,7 @@ pub struct App {
     front_until: Option<Instant>,
     ask_at: Option<Instant>,
     apps: AppsPage,
+    setup: SetupPage,
     info: InfoPage,
     settings: SettingsPage,
     usb: UsbPage,
@@ -357,6 +361,7 @@ impl App {
         let mut app = App {
             settings: SettingsPage::new(),
             apps: AppsPage::default(),
+            setup: SetupPage::default(),
             info: InfoPage::default(),
             usb: UsbPage::new(),
             devices: DevicesPage::new(),
@@ -394,6 +399,12 @@ impl App {
         if app.apps_shown() {
             app.start_scan();
         }
+        // A test of a debug build opens a tab straight away, by its name, from UPDATE_CHECK_TAB="Set up".
+        if cfg!(debug_assertions)
+            && let Some(index) = std::env::var("UPDATE_CHECK_TAB").ok().and_then(|name| Tab::NAMES.iter().position(|tab| *tab == name))
+        {
+            app.show_tab(Tab::ALL[index]);
+        }
         app
     }
 
@@ -430,6 +441,7 @@ impl App {
                 self.drivers.refresh(true);
             }
             state::APPS_STEP => self.start_scan(),
+            setup_tab::SETUP => self.look_at_pc(),
             state::STORAGE_STEP => {
                 self.storage = system::system_drive_space();
                 self.measure_temp_files();
@@ -475,6 +487,7 @@ impl App {
             self.recheck_step(&id);
         }
         self.apps_focus_gained();
+        self.setup_focus_gained();
         self.usb_focus_gained();
         self.devices_focus_gained();
     }
@@ -580,6 +593,7 @@ impl App {
         match tab {
             Tab::Checklist => {}
             Tab::Apps => self.apps_visited(),
+            Tab::Setup => self.setup_visited(),
             Tab::Info => {
                 self.info_visited();
                 self.pending.refresh([pending::WINDOWS_UPDATE], false);
@@ -836,7 +850,11 @@ impl App {
             .frame(frame)
             .resizable(false)
             .show_separator_line(false)
-            .show(ui, |ui| if self.tab == Tab::Apps { self.apps_footer(ui) } else { self.footer_content(ui) });
+            .show(ui, |ui| match self.tab {
+                Tab::Apps => self.apps_footer(ui),
+                Tab::Setup => self.setup_footer(ui),
+                Tab::Checklist | Tab::Info => self.footer_content(ui),
+            });
         let rect = panel.response.rect;
         ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, p.border));
     }
@@ -900,6 +918,7 @@ impl App {
                     match (self.page, self.tab) {
                         (Page::Main, Tab::Checklist) => self.checklist(ui),
                         (Page::Main, Tab::Apps) => self.apps_tab(ui),
+                        (Page::Main, Tab::Setup) => self.setup_tab(ui),
                         (Page::Main, Tab::Info) => self.info_tab(ui),
                         (Page::Settings, _) => self.settings_page(ui),
                         (Page::Usb, _) => self.usb_page(ui),
@@ -1012,6 +1031,7 @@ impl eframe::App for App {
         self.tick_steps_with_nothing_waiting();
         self.drivers.collect();
         self.collect_apps();
+        self.collect_setup();
         self.collect_temp_files();
         self.collect_info();
         self.collect_settings();

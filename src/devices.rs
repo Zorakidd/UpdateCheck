@@ -139,6 +139,11 @@ pub fn connected() -> Result<Vec<Device>, String> {
     Ok(devices(&containers, &parts))
 }
 
+/// The instance IDs of the devices present, such as USB\VID_1532&PID_0E03\5&2A6EC909&0&6.
+pub fn present_ids() -> Result<Vec<String>, String> {
+    Ok(parts()?.into_iter().map(|part| part.id).collect())
+}
+
 /// Changes when a device is plugged in or out, cheaply enough to ask every second: the length of the list of
 /// devices Windows has.
 pub fn signal() -> u32 {
