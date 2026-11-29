@@ -122,6 +122,24 @@ const SUPPORT_SITES: [(&str, &str); 5] = [
     // Surface firmware comes through Windows Update, as does a Hyper-V virtual machine's.
     ("MICROSOFT", "ms-settings:windowsupdate"),
 ];
+/// Makers of mainboards sold on their own, by the start of the name their firmware gives, with one name for
+/// the spellings of each, such as "MSI" and "Micro-Star International Co., Ltd.".
+const BOARD_MAKERS: [(&str, &str); 12] = [
+    ("ASROCK", "ASRock"),
+    ("ASUS", "ASUS"),
+    ("BIOSTAR", "Biostar"),
+    ("COLORFUL", "Colorful"),
+    ("EVGA", "EVGA"),
+    ("GIGABYTE", "Gigabyte"),
+    ("MAXSUN", "Maxsun"),
+    ("MICRO-STAR", "MSI"),
+    ("MSI", "MSI"),
+    ("NZXT", "NZXT"),
+    ("SUPER MICRO", "Supermicro"),
+    ("SUPERMICRO", "Supermicro"),
+];
+/// PC makers that build on such mainboards with firmware of their own, besides those with a support site.
+const PC_MAKERS: [&str; 3] = ["ACER", "FUJITSU", "MEDION"];
 const TPM_NOT_FOUND: u32 = 0x8028_400F;
 
 /// Text values of a key by name; a value that can't be read is left out.
@@ -241,10 +259,25 @@ pub fn model(bios: &Values) -> String {
             product = version;
         }
     }
-    if product.is_empty() {
-        (maker, product) = (named(bios, "BaseBoardManufacturer"), named(bios, "BaseBoardProduct"));
+    let (board_maker, board) = (named(bios, "BaseBoardManufacturer"), named(bios, "BaseBoardProduct"));
+    if product.is_empty() || (!board.is_empty() && entered_by_builder(&maker, &board_maker)) {
+        (maker, product) = (board_maker, board);
     }
     join_maker(&maker, &product)
+}
+
+/// Whether the maker in the firmware is whatever the PC's builder entered, such as their company, on a
+/// mainboard sold on its own. Its firmware comes from the board's maker, so the board is what to go by.
+fn entered_by_builder(maker: &str, board_maker: &str) -> bool {
+    let Some(board) = board_maker_name(board_maker) else { return false };
+    let upper = maker.to_uppercase();
+    let pc_maker = PC_MAKERS.iter().chain(SUPPORT_SITES.iter().map(|(name, _)| name)).any(|name| upper.starts_with(name));
+    board_maker_name(maker) != Some(board) && !pc_maker
+}
+
+fn board_maker_name(maker: &str) -> Option<&'static str> {
+    let upper = maker.to_uppercase();
+    BOARD_MAKERS.iter().find(|(start, _)| upper.starts_with(start)).map(|(_, name)| *name)
 }
 
 /// The mainboard, where it isn't what the model names already.
@@ -734,6 +767,53 @@ mod tests {
                 ],
                 "ASUSTeK COMPUTER INC. ROG STRIX B550-F GAMING",
             ),
+            // Whoever built the PC entered their company, or only a name for the PC.
+            (
+                vec![
+                    ("SystemManufacturer", "Musterfirma GmbH"),
+                    ("SystemProductName", "Büro-PC 3"),
+                    ("BaseBoardManufacturer", "ASRock"),
+                    ("BaseBoardProduct", "Z690 PG Velocita"),
+                ],
+                "ASRock Z690 PG Velocita",
+            ),
+            (
+                vec![
+                    ("SystemManufacturer", "To Be Filled By O.E.M."),
+                    ("SystemProductName", "Gaming PC"),
+                    ("BaseBoardManufacturer", "Micro-Star International Co., Ltd."),
+                    ("BaseBoardProduct", "MAG B650 TOMAHAWK WIFI (MS-7D75)"),
+                ],
+                "Micro-Star International Co., Ltd. MAG B650 TOMAHAWK WIFI (MS-7D75)",
+            ),
+            // A board maker's own PCs, under another spelling of its name, and a PC maker's on such a board.
+            (
+                vec![
+                    ("SystemManufacturer", "ASUS"),
+                    ("SystemProductName", "ROG Strix G16"),
+                    ("BaseBoardManufacturer", "ASUSTeK COMPUTER INC."),
+                    ("BaseBoardProduct", "G614JV"),
+                ],
+                "ASUS ROG Strix G16",
+            ),
+            (
+                vec![
+                    ("SystemManufacturer", "MSI"),
+                    ("SystemProductName", "Katana 15 B13VFK"),
+                    ("BaseBoardManufacturer", "Micro-Star International Co., Ltd."),
+                    ("BaseBoardProduct", "MS-1585"),
+                ],
+                "MSI Katana 15 B13VFK",
+            ),
+            (
+                vec![
+                    ("SystemManufacturer", "MEDION"),
+                    ("SystemProductName", "ERAZER Hunter X20"),
+                    ("BaseBoardManufacturer", "Micro-Star International Co., Ltd."),
+                    ("BaseBoardProduct", "MS-7E06"),
+                ],
+                "MEDION ERAZER Hunter X20",
+            ),
             (vec![], ""),
         ] {
             assert_eq!(model(&bios(&entries)), expected);
@@ -785,6 +865,13 @@ mod tests {
             bios_page(&bios(&[("SystemManufacturer", "ASRock"), ("SystemProductName", "Z690 PG Velocita")])),
             "https://duckduckgo.com/?q=ASRock+Z690+PG+Velocita+BIOS+update"
         );
+        let entered = bios(&[
+            ("SystemManufacturer", "Musterfirma GmbH"),
+            ("SystemProductName", "Büro-PC 3"),
+            ("BaseBoardManufacturer", "ASRock"),
+            ("BaseBoardProduct", "Z690 PG Velocita"),
+        ]);
+        assert_eq!(bios_page(&entered), "https://duckduckgo.com/?q=ASRock+Z690+PG+Velocita+BIOS+update");
         assert_eq!(quote_plus("a&b/c ä"), "a%26b%2Fc+%C3%A4");
     }
 
