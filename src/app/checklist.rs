@@ -12,11 +12,12 @@ use egui::{
     Vec2, WidgetInfo, pos2, vec2,
 };
 
-use super::{Action, App};
+use super::{Action, App, Task, finished};
 use crate::graphics::{Card, DriverStatus, Vendor};
 use crate::pending::{self, Status};
 use crate::state::{self, State, Step};
-use crate::system;
+use crate::temp_files::{self, Tally};
+use crate::{applog, system};
 use crate::ui::{self, Look, Palette};
 
 /// Where a card's text begins, right of its check box.
@@ -44,6 +45,30 @@ const TICKED_WHEN_NOTHING_WAITS: &[&str] = &[
 ];
 /// Protection updates this old or newer leave nothing for the Defender step to do.
 const DEFENDER_FRESH: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+/// Fewer temporary files than this aren't worth a button.
+const TEMP_WORTH_DELETING: u64 = 100 * 1024 * 1024;
+const CLEAN_UP_HINT: &str =
+    "Deletes the temporary files nothing has used for a day. Files an app still has open are left.";
+
+/// The temporary files Free up space offers to delete.
+#[derive(Default)]
+pub(super) struct TempFiles {
+    /// The size of those old enough to delete, once measured.
+    size: Option<u64>,
+    measuring: Option<Task<u64>>,
+    /// Whether to measure again once the measuring running ends, since files may have come or gone since.
+    again: bool,
+    deleting: Option<Task<Tally>>,
+    /// What deleting them last did. What it had to leave isn't offered again.
+    deleted: Option<Tally>,
+}
+
+impl TempFiles {
+    /// Whether they have been measured or are being measured.
+    pub(super) fn looked_at(&self) -> bool {
+        self.size.is_some() || self.measuring.is_some() || self.deleting.is_some()
+    }
+}
 
 /// How a part of a card's line under its title reads: as a plain fact, as something to do, or as good news.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +125,56 @@ fn steps_to_tick(
 }
 
 impl App {
+    /// Measures the temporary files again, unless they are being deleted, which measures them once done.
+    pub(super) fn measure_temp_files(&mut self) {
+        let temp = &mut self.temp;
+        if temp.deleting.is_some() {
+            return;
+        }
+        if temp.measuring.is_some() {
+            temp.again = true;
+            return;
+        }
+        temp.measuring = Some(Task::spawn(&self.ctx, "temp-files", temp_files::size));
+    }
+
+    pub(super) fn delete_temp_files(&mut self) {
+        if self.temp.deleting.is_none() {
+            self.temp.deleting = Some(Task::spawn(&self.ctx, "delete-temp-files", temp_files::delete));
+        }
+    }
+
+    pub(super) fn collect_temp_files(&mut self) {
+        if let Some(size) = finished(&mut self.temp.measuring) {
+            self.temp.size = size.or(self.temp.size);
+            if std::mem::take(&mut self.temp.again) {
+                self.measure_temp_files();
+            }
+        }
+        if let Some(tally) = finished(&mut self.temp.deleting) {
+            match tally {
+                Some(tally) => {
+                    applog::info(
+                        "window",
+                        format!("Deleted {} bytes of temporary files, {} left", tally.deleted, tally.left()),
+                    );
+                    self.temp.size = Some(tally.left());
+                    self.temp.deleted = Some(tally);
+                }
+                None => self.message("Couldn't delete the temporary files", "Deleting them stopped with an error."),
+            }
+            self.storage = system::system_drive_space();
+            self.measure_temp_files();
+        }
+    }
+
+    /// The size of the temporary files to offer to delete: more than the last deleting had to leave.
+    fn temp_files_to_delete(&self) -> Option<u64> {
+        let left = self.temp.deleted.map_or(0, Tally::left);
+        let size = self.temp.size?;
+        (self.temp.deleting.is_none() && size >= left + TEMP_WORTH_DELETING).then_some(size)
+    }
+
     /// Ticks off a step whose lookup found nothing waiting, such as Desktop apps when winget has no upgrades.
     pub(super) fn tick_steps_with_nothing_waiting(&mut self) {
         let ids = steps_to_tick(&self.state, &self.unticked, |id| self.step_status(id));
@@ -173,7 +248,10 @@ impl App {
         let width = ui.available_width();
         let has_button = !step.action.trim().is_empty() || step.id == state::APPS_STEP;
         let button = has_button.then(|| ui::button_size(ui, "Open", Look::Secondary));
-        let text_width = (width - LEFT - 16.0 - button.map_or(0.0, |size| size.x + 16.0)).max(80.0);
+        let clean_up = (step.id == state::STORAGE_STEP && self.temp_files_to_delete().is_some())
+            .then(|| ui::button_size(ui, "Clean up", Look::Secondary));
+        let buttons = [button, clean_up].iter().flatten().map(|size| size.x + 16.0).sum::<f32>();
+        let text_width = (width - LEFT - 16.0 - buttons).max(80.0);
         let painter = ui.painter().clone();
 
         let title = painter.layout(step.title.clone(), ui::bold(15.0), if done { p.muted } else { p.text }, text_width);
@@ -208,7 +286,8 @@ impl App {
             list(&mut lines, &skipped, p.muted);
         }
         let content = title.size().y + lines.iter().map(|line| 2.0 + line.size().y).sum::<f32>();
-        let height = (content + 2.0 * PAD).max(button.map_or(0.0, |size| size.y + 2.0 * PAD));
+        let tallest = [button, clean_up].iter().flatten().map(|size| size.y).fold(0.0, f32::max);
+        let height = (content + 2.0 * PAD).max(tallest + 2.0 * PAD);
 
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
         let response = self.tick_on_click(ui, response, step, done);
@@ -225,11 +304,20 @@ impl App {
             painter.galley(pos2(x, y), line, p.text);
             y += line_height;
         }
+        let mut right = rect.right() - 16.0;
         if let Some(size) = button {
-            let place = Rect::from_min_size(pos2(rect.right() - 16.0 - size.x, rect.center().y - size.y / 2.0), size);
+            let place = Rect::from_min_size(pos2(right - size.x, rect.center().y - size.y / 2.0), size);
+            right = place.left() - 8.0;
             let id = ui.scope_id().with(("open", &step.id));
             if ui::button_at(ui, place, id, "Open", Look::Secondary, true).clicked() {
                 self.actions.push(Action::OpenStep(step.id.clone()));
+            }
+        }
+        if let Some(size) = clean_up {
+            let place = Rect::from_min_size(pos2(right - size.x, rect.center().y - size.y / 2.0), size);
+            let id = ui.scope_id().with(("clean-up", &step.id));
+            if ui::button_at(ui, place, id, "Clean up", Look::Secondary, true).on_hover_text(CLEAN_UP_HINT).clicked() {
+                self.actions.push(Action::DeleteTempFiles);
             }
         }
     }
@@ -255,6 +343,13 @@ impl App {
                 let low = *free < LOW_SPACE;
                 let text = format!("{}{} free on {drive}", if low { "only " } else { "" }, system::size(*free));
                 parts.push((text, if low { Tone::ToDo } else { Tone::Plain }));
+            }
+            if self.temp.deleting.is_some() {
+                parts.push(("deleting temporary files\u{2026}".to_owned(), Tone::Plain));
+            } else if let Some(size) = self.temp_files_to_delete() {
+                parts.push((format!("{} in temporary files", system::size(size)), Tone::ToDo));
+            } else if let Some(tally) = self.temp.deleted.filter(|tally| tally.deleted > 0) {
+                parts.push((format!("deleted {} of temporary files", system::size(tally.deleted)), Tone::Good));
             }
         } else if id == state::APPS_STEP
             && let Some(part) = self.apps_meta()

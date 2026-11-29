@@ -258,6 +258,7 @@ enum Action {
     /// the window is back in use.
     OpenForStep { target: String, step: &'static str },
     AskRemoveApps(Vec<apps::App>),
+    DeleteTempFiles,
 }
 
 /// A console a step's Open button started, such as the one running `winget upgrade --all`.
@@ -300,6 +301,7 @@ pub struct App {
     /// When the steps were last looked into.
     checked_at: Option<Instant>,
     storage: Option<(String, u64, u64)>,
+    temp: checklist::TempFiles,
     autostart: bool,
     /// Whether each vendor's graphics app is installed, found out once until the window gets the focus back.
     vendor_apps: BTreeMap<Vendor, Option<VendorApp>>,
@@ -368,6 +370,7 @@ impl App {
             drivers,
             checked_at: None,
             storage: system::system_drive_space(),
+            temp: checklist::TempFiles::default(),
             autostart: system::autostart_enabled(),
             vendor_apps: BTreeMap::new(),
             stale: Vec::new(),
@@ -413,6 +416,10 @@ impl App {
         if ids.iter().any(|id| id == state::GRAPHICS_STEP) {
             self.drivers.refresh(recheck);
         }
+        // Walking the temp folder takes a while, so only when the other lookups run again too.
+        if ids.iter().any(|id| id == state::STORAGE_STEP) && (recheck || !self.temp.looked_at()) {
+            self.measure_temp_files();
+        }
         self.pending.refresh(ids.iter().map(String::as_str), recheck);
     }
 
@@ -423,7 +430,10 @@ impl App {
                 self.drivers.refresh(true);
             }
             state::APPS_STEP => self.start_scan(),
-            state::STORAGE_STEP => self.storage = system::system_drive_space(),
+            state::STORAGE_STEP => {
+                self.storage = system::system_drive_space();
+                self.measure_temp_files();
+            }
             pending::WINDOWS_UPDATE | pending::DRIVERS => {
                 // Both are counted from one search, which installing either may have changed.
                 self.search.forget();
@@ -662,6 +672,7 @@ impl App {
                 self.save();
             }
             Action::OpenStep(id) => self.open_step(&id),
+            Action::DeleteTempFiles => self.delete_temp_files(),
             Action::OpenDriver { vendor, url } => self.open_driver(vendor, &url),
             Action::Tab(tab) => self.show_tab(tab),
             Action::Page(page) => self.show_page(page),
@@ -1001,6 +1012,7 @@ impl eframe::App for App {
         self.tick_steps_with_nothing_waiting();
         self.drivers.collect();
         self.collect_apps();
+        self.collect_temp_files();
         self.collect_info();
         self.collect_settings();
         self.collect_usb();

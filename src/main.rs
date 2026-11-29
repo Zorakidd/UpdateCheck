@@ -17,6 +17,7 @@ mod startup;
 mod startup_apps;
 mod state;
 mod system;
+mod temp_files;
 mod ui;
 mod updater;
 mod usb;

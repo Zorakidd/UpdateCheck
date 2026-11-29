@@ -61,7 +61,8 @@ so you see at a glance which steps matter this week.
   for a restart to finish installing them. Driver updates include firmware, which on many brand PCs means
   the BIOS. If Windows gives no clear answer, a step says nothing rather than guess.
 - **Free up space** says how much room is left on the drive Windows is on, and stands out below 20 GB, about
-  what Windows needs to install a new version of itself.
+  what Windows needs to install a new version of itself. It also counts the temporary files nothing has used
+  for a day, and **Clean up** deletes them. Files an app still has open are left.
 - The counts are looked up again when you come back to the window after installing something. Desktop
   apps counts again as soon as winget is through, even while its window stays open.
 - winget lists some upgrades that `winget upgrade --all` then skips, such as one whose new version comes
@@ -176,13 +177,15 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\CrossDeviceResume.exe` with a program that
   does nothing (`tools/noop.rs`), after taking the file over from TrustedInstaller and keeping the original in
   `%ProgramData%\UpdateCheck`. **Turn on** sets both policy values to `0` and copies the original back. A Windows
-  update or `sfc /scannow` may restore the original file.
+  update or `sfc /scannow` may restore the original file. **Clean up** under Free up space deletes the files in
+  `%TEMP%` created, changed and last opened more than a day ago, and the folders that leaves empty. It doesn't
+  follow links, and leaves `%TEMP%` alone unless it is a folder named `Temp` or `Tmp`, or one inside it.
 - **Network.** Requests go through WinHTTP with the PC's proxy settings and Windows' certificate store.
 - **Updates.** Each release is built from this repository's code by GitHub Actions. The app installs a new
   version only after checking it against the SHA-256 digest GitHub publishes for the download.
 - **Files.** `UpdateCheck` in the user's Downloads folder (the known folder, wherever it was moved) holds
-  `state.json` (the checklist), `update-check.log` (warnings and errors) and `removed-apps.log` (what the
-  Apps tab removed). The logs are kept to about 1 MB and 256 KB, with the previous log beside each as
+  `state.json` (the checklist), `update-check.log` (warnings and errors), `removed-apps.log` (what the
+  Apps tab removed) and `startup-apps.txt` (the startup apps it turned off). The logs are kept to about 1 MB and 256 KB, with the previous log beside each as
   `.log.1`. Versions before this one used `%APPDATA%\UpdateCheck`; its contents move over on the first start.
 
 ## Build it yourself
