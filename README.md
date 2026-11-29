@@ -87,6 +87,11 @@ so you see at a glance which steps matter this week.
 - **Resume**, which continues on the PC what you had open on your phone, is part of Windows and can't be
   removed. Ticking it turns it off for everyone on the PC, which takes administrator rights, so
   `CrossDeviceResume.exe` no longer runs in the background. **Turn on** at the end of the tab brings it back.
+- **Startup apps** lists which of Discord, Steam, Spotify, Ubisoft Connect, OneDrive, Microsoft Teams and
+  Microsoft Edge start with Windows, which makes signing in slower. Ticking it turns them off at startup, as
+  Task Manager does: they stay installed and still open when you start them. OneDrive is left alone while
+  you are signed in to it, since only it can open your files that are online only. **Turn on** at the end
+  of the tab brings back the ones turned off here.
 - Microsoft Edge (where Windows allows it, in the European Economic Area), OneDrive, trial software and
   what Windows leaves behind, such as PC Health Check, can only be removed in Windows' Settings, so the tab
   tells you step by step how.
@@ -158,7 +163,12 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   as well, plus `Enabled` in `HKCU\...\CurrentVersion\AdvertisingInfo`, `IsMSACloudSearchEnabled` and
   `IsAADCloudSearchEnabled` in `HKCU\...\CurrentVersion\SearchSettings` to `0` and `HttpAcceptLanguageOptOut`
   in `HKCU\Control Panel\International\User Profile` to `1`, the values Settings writes. Setting them to `1`
-  and deleting `HttpAcceptLanguageOptOut` undoes it. Turning off Resume sets the policy `Connectivity/DisableCrossDeviceResume` to `1` with
+  and deleting `HttpAcceptLanguageOptOut` undoes it. **Startup apps** writes what Task Manager does: for a
+  sign-in entry in `HKCU\...\CurrentVersion\Run`, the binary value of the same name in
+  `HKCU\...\CurrentVersion\Explorer\StartupApproved\Run` (`03 00 00 00` and the time, `02` and zeros to turn
+  it on); for a Store app's startup task, `State` under `HKCU\Software\Classes\Local Settings\...\AppModel\
+  SystemAppData\<package family>\<task>` (`1` off, `2` on). The entries it turned off are listed in
+  `startup-apps.txt` beside the checklist. Turning off Resume sets the policy `Connectivity/DisableCrossDeviceResume` to `1` with
   `reg.exe`, both its current value (`HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\Connectivity`,
   `DisableCrossDeviceResume`) and its default (`...\PolicyManager\default\Connectivity\DisableCrossDeviceResume`,
   `value`). The policy alone doesn't stop Windows from starting it, and renaming the file makes Windows complain

@@ -1194,6 +1194,13 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             if switches.contains(&apps::Switch::Ads) {
                 notes.push("Windows ads are turned off for your account only.".to_owned());
             }
+            if switches.contains(&apps::Switch::Startup) {
+                notes.push(
+                    "Startup apps stay installed and still open when you start them. The end of the Apps tab turns \
+                     them on again."
+                        .to_owned(),
+                );
+            }
             if switches.contains(&apps::Switch::Resume) {
                 notes.push(
                     "Resume is turned off for everyone on this PC, so Windows asks for administrator rights. The end of \

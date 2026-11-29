@@ -1,7 +1,8 @@
 //! Preinstalled apps: the ones that come with Windows or a new PC and that hardly anyone uses. Most can be
 //! removed for this account without administrator rights. A few, such as Microsoft Edge, only Settings can
 //! remove, so for those the app explains where. Windows' ads and Resume are part of Windows, so they are turned
-//! off instead. Without Game Bar, its links open nothing, so Windows doesn't ask for an app to open them.
+//! off instead, as are the apps that start with Windows, at startup only. Without Game Bar, its links open
+//! nothing, so Windows doesn't ask for an app to open them.
 //!
 //! Only apps on the list below are ever offered. Everything else, including what Windows itself needs and the
 //! everyday apps such as Calculator, Photos or Notepad, is left alone.
@@ -16,8 +17,8 @@ use windows::ApplicationModel::PackageSignatureKind;
 use windows::Management::Deployment::{PackageManager, PackageTypes};
 use windows::core::{HRESULT, HSTRING};
 
-use crate::applog;
 use crate::system::{self, Hive};
+use crate::{applog, startup_apps};
 
 /// An app on the list, by the name of its package.
 pub struct Known {
@@ -184,7 +185,7 @@ pub fn known(package: &str) -> Option<&'static Known> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct App {
     pub name: String,
-    pub note: &'static str,
+    pub note: String,
     pub recommended: bool,
     /// The package's name, which the log records.
     pub package: String,
@@ -230,6 +231,8 @@ pub struct Scan {
     pub guides: Vec<Guide>,
     /// Whether Resume is turned off, so the tab can offer to turn it on again.
     pub resume_off: bool,
+    /// The startup apps turned off here that are still off, likewise.
+    pub startup_off: Vec<&'static str>,
 }
 
 impl Scan {
@@ -275,6 +278,7 @@ impl Scan {
             apps: self.apps.iter().filter(|app| !ignored.contains(&app.package)).cloned().collect(),
             guides: self.guides.iter().filter(|guide| !ignored.contains(&guide.name)).cloned().collect(),
             resume_off: self.resume_off,
+            startup_off: self.startup_off.clone(),
         }
     }
 
@@ -321,7 +325,7 @@ pub fn scan() -> Result<Scan, String> {
         };
         apps.push(App {
             name: display,
-            note: known.note,
+            note: known.note.to_owned(),
             recommended: known.recommended,
             package: name,
             removal: Removal::Packages(vec![full_name]),
@@ -333,7 +337,7 @@ pub fn scan() -> Result<Scan, String> {
             Some(true) => apps.push(App {
                 name: switch.name().to_owned(),
                 note: switch.note(),
-                recommended: switch == Switch::Ads,
+                recommended: switch != Switch::Resume,
                 package: switch.key().to_owned(),
                 removal: Removal::TurnOff(switch),
             }),
@@ -353,12 +357,12 @@ pub fn scan() -> Result<Scan, String> {
         }
         same
     });
-    Ok(Scan { apps, guides: guides(), resume_off })
+    Ok(Scan { apps, guides: guides(), resume_off, startup_off: startup_apps::turned_off() })
 }
 
 // What is turned off instead of removed.
 
-/// A part of Windows that can't be removed, only turned off.
+/// What can't be removed, only turned off: parts of Windows, and apps at startup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Switch {
     /// Windows' ads and the apps it quietly installs to promote them, for this account. Once off, it is gone
@@ -366,15 +370,19 @@ pub enum Switch {
     Ads,
     /// Resume, for everyone on the PC, which takes administrator rights. The end of the tab turns it on again.
     Resume,
+    /// The apps on [`crate::startup_apps`]' list that start with Windows, for this account. The end of the tab
+    /// turns them on again.
+    Startup,
 }
 
 impl Switch {
-    const ALL: [Switch; 2] = [Switch::Ads, Switch::Resume];
+    const ALL: [Switch; 3] = [Switch::Ads, Switch::Resume, Switch::Startup];
 
     pub fn name(self) -> &'static str {
         match self {
             Switch::Ads => "Windows ads",
             Switch::Resume => "Resume",
+            Switch::Startup => "Startup apps",
         }
     }
 
@@ -383,37 +391,41 @@ impl Switch {
         match self {
             Switch::Ads => "WindowsAds",
             Switch::Resume => RESUME,
+            Switch::Startup => "StartupApps",
         }
     }
 
-    fn note(self) -> &'static str {
+    fn note(self) -> String {
         match self {
-            Switch::Ads => {
-                "Ads, tips and suggested apps in Start, Settings and File Explorer, the games Windows installs by \
-                 itself, personalized ads in apps, your language list for websites and your online accounts in \
-                 search. Turned off for your account."
-            }
-            Switch::Resume => {
-                "Continues on this PC what you had open on your phone. It is part of Windows, so it is turned off for \
-                 everyone on this PC instead of removed."
-            }
+            Switch::Ads => "Ads, tips and suggested apps in Start, Settings and File Explorer, the games Windows \
+                            installs by itself, personalized ads in apps, your language list for websites and your \
+                            online accounts in search. Turned off for your account."
+                .to_owned(),
+            Switch::Resume => "Continues on this PC what you had open on your phone. It is part of Windows, so it is \
+                               turned off for everyone on this PC instead of removed."
+                .to_owned(),
+            Switch::Startup => startup_apps::note(&startup_apps::on()),
         }
     }
 
-    /// Whether it is on: none where Windows doesn't have it.
+    /// Whether it is on: none where Windows doesn't have it. Startup apps are none unless one is on, as the
+    /// tab tells which ones were turned off here.
     fn is_on(self) -> Option<bool> {
         match self {
             Switch::Ads => ads_on(),
             Switch::Resume => resume_on(),
+            Switch::Startup => (!startup_apps::on().is_empty()).then_some(true),
         }
     }
 
     /// Turns it on or off. Resume takes administrator rights, which Windows asks for unless the app already has
     /// them; [`declined`] tells whether the user said no.
     pub fn set(self, on: bool) -> io::Result<()> {
-        match self {
-            Switch::Ads => set_ads(on),
-            Switch::Resume => set_resume(on),
+        match (self, on) {
+            (Switch::Ads, _) => set_ads(on),
+            (Switch::Resume, _) => set_resume(on),
+            (Switch::Startup, true) => startup_apps::turn_on(),
+            (Switch::Startup, false) => startup_apps::turn_off(),
         }
     }
 }
@@ -985,7 +997,7 @@ mod tests {
     fn app(name: &str, package: &str) -> App {
         App {
             name: name.to_owned(),
-            note: "",
+            note: String::new(),
             recommended: true,
             package: package.to_owned(),
             removal: Removal::Packages(Vec::new()),
@@ -1176,6 +1188,7 @@ mod tests {
             apps: vec![app("Tips", "Microsoft.Getstarted"), App { recommended: false, ..app("Clock", "Microsoft.WindowsAlarms") }],
             guides: vec![Guide { name: "Microsoft OneDrive".to_owned(), steps: String::new(), note: "" }],
             resume_off: true,
+            startup_off: vec!["Steam"],
         };
         let ignored: BTreeSet<String> = ["Microsoft.WindowsAlarms", "Microsoft OneDrive", "Microsoft.BingWeather"].map(str::to_owned).into();
         let offered = scan.without(&ignored);

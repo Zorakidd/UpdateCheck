@@ -16,10 +16,10 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_DWORD, REG_SZ,
-    RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_QWORD, RRF_RT_REG_SZ,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_BINARY, REG_DWORD,
+    REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_QWORD, RRF_RT_REG_SZ,
     REG_OPTION_NON_VOLATILE, RRF_SUBKEY_WOW6464KEY, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW,
-    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -324,6 +324,34 @@ pub fn reg_subkeys(hive: Hive, key: &str) -> Vec<String> {
     names
 }
 
+/// The names of a key's values.
+pub fn reg_value_names(hive: Hive, key: &str) -> Vec<String> {
+    let Ok(key) = open_key(hive, key, KEY_READ) else { return Vec::new() };
+    let mut names = Vec::new();
+    for index in 0.. {
+        // Value names can be up to 16,383 characters long.
+        let mut name = vec![0u16; 16_384];
+        let mut length = name.len() as u32;
+        let status = unsafe {
+            RegEnumValueW(
+                key.0,
+                index,
+                name.as_mut_ptr(),
+                &mut length,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if status != 0 {
+            break;
+        }
+        names.push(String::from_utf16_lossy(&name[..length as usize]));
+    }
+    names
+}
+
 fn set_reg_string(hive: Hive, key: &str, value: &str, data: &str) -> io::Result<()> {
     write_string(&open_key(hive, key, KEY_SET_VALUE).map_err(os_error)?, value, data)
 }
@@ -380,6 +408,13 @@ pub fn delete_reg_tree(hive: Hive, key: &str) -> io::Result<()> {
 fn write_dword(key: &Key, value: &str, data: u32) -> io::Result<()> {
     let data = data.to_le_bytes();
     let status = unsafe { RegSetValueExW(key.0, wide(value).as_ptr(), 0, REG_DWORD, data.as_ptr(), data.len() as u32) };
+    if status == 0 { Ok(()) } else { Err(os_error(status)) }
+}
+
+/// Sets a binary value, and creates the key first if it doesn't exist yet.
+pub fn create_reg_binary(hive: Hive, key: &str, value: &str, data: &[u8]) -> io::Result<()> {
+    let key = create_key(hive, key)?;
+    let status = unsafe { RegSetValueExW(key.0, wide(value).as_ptr(), 0, REG_BINARY, data.as_ptr(), data.len() as u32) };
     if status == 0 { Ok(()) } else { Err(os_error(status)) }
 }
 

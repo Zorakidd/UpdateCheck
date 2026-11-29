@@ -14,6 +14,7 @@ mod http;
 mod pcinfo;
 mod pending;
 mod startup;
+mod startup_apps;
 mod state;
 mod system;
 mod ui;
