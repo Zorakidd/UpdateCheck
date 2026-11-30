@@ -656,6 +656,9 @@ pub fn open_action(action: &str) -> Result<Option<Child>, String> {
     }
     Command::new(system32("cmd.exe"))
         .raw_arg(format!("/k {action}"))
+        // The console starts in the folder this app is in, often Downloads. Without this, cmd would run a
+        // winget.exe or winget.cmd put there instead of the real one.
+        .env("NoDefaultCurrentDirectoryInExePath", "1")
         .creation_flags(CREATE_NEW_CONSOLE)
         .spawn()
         .map(Some)

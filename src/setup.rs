@@ -382,12 +382,14 @@ pub fn has_vendor(devices: &[String], vendor: &str) -> bool {
     })
 }
 
-/// The command a console runs to install the packages one after another.
+/// The command a console runs to install the packages one after another, with winget by its full path.
 pub fn install_command(packages: &[String]) -> String {
+    let winget = system::winget();
+    let winget = winget.display();
     let mut parts = vec!["title Install apps".to_owned()];
     for package in packages {
         parts.push(format!(
-            "echo. & echo Installing {package}... & winget install --id {package} --exact --source winget \
+            "echo. & echo Installing {package}... & \"{winget}\" install --id {package} --exact --source winget \
              --accept-package-agreements --accept-source-agreements"
         ));
     }
@@ -590,7 +592,8 @@ mod tests {
     fn the_install_command_runs_winget_for_each_package() {
         let command = install_command(&["Valve.Steam".into(), "Discord.Discord".into()]);
         assert!(command.starts_with("title Install apps & "));
-        assert_eq!(command.matches("winget install --id ").count(), 2);
+        let winget = format!("\"{}\" install --id ", system::winget().display());
+        assert_eq!(command.matches(&winget).count(), 2);
         assert!(command.contains("--id Valve.Steam --exact --source winget --accept-package-agreements"));
         assert!(command.find("Valve.Steam").unwrap() < command.find("Discord.Discord").unwrap());
     }
