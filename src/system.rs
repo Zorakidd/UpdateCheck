@@ -328,9 +328,9 @@ pub fn reg_subkeys(hive: Hive, key: &str) -> Vec<String> {
 pub fn reg_value_names(hive: Hive, key: &str) -> Vec<String> {
     let Ok(key) = open_key(hive, key, KEY_READ) else { return Vec::new() };
     let mut names = Vec::new();
+    // Value names can be up to 16,383 characters long.
+    let mut name = vec![0u16; 16_384];
     for index in 0.. {
-        // Value names can be up to 16,383 characters long.
-        let mut name = vec![0u16; 16_384];
         let mut length = name.len() as u32;
         let status = unsafe {
             RegEnumValueW(
