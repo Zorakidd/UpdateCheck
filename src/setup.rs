@@ -2,7 +2,9 @@
 //! by hand in Settings, the apps winget installs, and what to set in them.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
+use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE};
 
 use crate::graphics::{self, Vendor};
@@ -14,22 +16,28 @@ use crate::{apps, devices};
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\Search";
 const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+/// Where Explorer takes the icons it draws from in place of its own, for every account.
+const SHELL_ICONS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons";
+/// The number of the arrow Explorer draws over the icons of shortcuts.
+const SHORTCUT_ARROW: &str = "29";
 
 /// A setting the page makes itself the way Settings does: with the values Settings writes for the user, and the
 /// notice it sends so Windows shows the change at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tweak {
     DarkMode,
+    ShortcutArrows,
     SearchLabel,
     TaskView,
 }
 
 impl Tweak {
-    pub const ALL: [Tweak; 3] = [Tweak::DarkMode, Tweak::SearchLabel, Tweak::TaskView];
+    pub const ALL: [Tweak; 4] = [Tweak::DarkMode, Tweak::ShortcutArrows, Tweak::SearchLabel, Tweak::TaskView];
 
     pub fn key(self) -> &'static str {
         match self {
             Tweak::DarkMode => "dark-mode",
+            Tweak::ShortcutArrows => "shortcut-arrows",
             Tweak::SearchLabel => "search-label",
             Tweak::TaskView => "task-view",
         }
@@ -38,6 +46,7 @@ impl Tweak {
     pub fn title(self) -> &'static str {
         match self {
             Tweak::DarkMode => "Dark mode",
+            Tweak::ShortcutArrows => "Shortcut arrows",
             Tweak::SearchLabel => "Search on the taskbar",
             Tweak::TaskView => "Task view button",
         }
@@ -47,6 +56,7 @@ impl Tweak {
     pub fn note(self) -> &'static str {
         match self {
             Tweak::DarkMode => "Windows and apps in dark colors.",
+            Tweak::ShortcutArrows => "Off shortcut icons for every account, after signing in again.",
             Tweak::SearchLabel => "An icon with its label instead of the wide box.",
             Tweak::TaskView => "Off the taskbar. Windows key+Tab does the same.",
         }
@@ -56,37 +66,63 @@ impl Tweak {
         match self {
             Tweak::DarkMode => "Turn on",
             Tweak::SearchLabel => "Change",
-            Tweak::TaskView => "Hide",
+            Tweak::ShortcutArrows | Tweak::TaskView => "Hide",
         }
     }
 
-    /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name.
+    /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name. None for the shortcut arrows,
+    /// which are the PC's.
     fn values(self) -> &'static [(&'static str, &'static str, u32)] {
         match self {
             Tweak::DarkMode => &[(PERSONALIZE, "AppsUseLightTheme", 0), (PERSONALIZE, "SystemUsesLightTheme", 0)],
+            Tweak::ShortcutArrows => &[],
             // 0 hides search, 1 shows its icon, 2 the box, and 3 the icon with its label.
             Tweak::SearchLabel => &[(SEARCH, "SearchboxTaskbarMode", 3)],
             Tweak::TaskView => &[(ADVANCED, "ShowTaskViewButton", 0)],
         }
     }
 
-    /// What the notice that a setting changed names, so that Explorer and the apps look again.
-    fn area(self) -> &'static str {
+    pub fn is_set(self) -> bool {
         match self {
-            Tweak::DarkMode => "ImmersiveColorSet",
-            Tweak::SearchLabel | Tweak::TaskView => "TraySettings",
+            Tweak::ShortcutArrows => system::reg_string(Hive::LocalMachine, SHELL_ICONS, SHORTCUT_ARROW).is_some(),
+            _ => is_set_under(self.values(), ""),
         }
     }
 
-    pub fn is_set(self) -> bool {
-        is_set_under(self.values(), "")
-    }
-
     pub fn set(self) -> Result<(), String> {
+        // What the notice that a setting changed names, so that Explorer and the apps look again.
+        let area = match self {
+            Tweak::DarkMode => "ImmersiveColorSet",
+            Tweak::SearchLabel | Tweak::TaskView => "TraySettings",
+            Tweak::ShortcutArrows => return hide_shortcut_arrows(),
+        };
         set_under(self.values(), "").map_err(|error| error.to_string())?;
-        announce(self.area());
+        announce(area);
         Ok(())
     }
+}
+
+/// Has Explorer draw an empty icon in place of the arrow on shortcuts. That is set for the whole PC, so reg.exe
+/// sets it as administrator. Explorer keeps the arrows it has drawn until the next sign-in; the notice that file
+/// types changed has it draw what it can again at once.
+fn hide_shortcut_arrows() -> Result<(), String> {
+    match system::run_elevated(&system::system32("reg.exe"), &shortcut_arrows_command(), Duration::from_secs(30)) {
+        Ok(Some(0)) => {
+            unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
+            Ok(())
+        }
+        Ok(Some(code)) => Err(format!("reg.exe stopped with code {code}.")),
+        Ok(None) => Err("reg.exe didn't finish within 30 seconds.".to_owned()),
+        Err(system::ERROR_CANCELLED) => Err("Nothing changed: Windows didn't get administrator rights.".to_owned()),
+        Err(code) => Err(system::error_text(code)),
+    }
+}
+
+/// What reg.exe gets. Icon 50 of shell32.dll is empty at every size, and stays that number from one Windows to the
+/// next, while the 197th icon of imageres.dll that many guides give leaves a shadow on Windows 11.
+fn shortcut_arrows_command() -> String {
+    let blank = format!("{},-50", system::system32("shell32.dll").display());
+    format!(r#"add "HKLM\{SHELL_ICONS}" /v {SHORTCUT_ARROW} /t REG_SZ /d "{blank}" /f"#)
 }
 
 /// `key` inside `root`, which tests use to keep away from the real settings.
@@ -259,6 +295,9 @@ impl Found {
             guide("network", "Network", "Private only at home, to reach a printer or NAS. Public elsewhere.", "ms-settings:network"),
             // Personalization
             tweak(Tweak::DarkMode),
+            // Themes, Desktop icon settings
+            tweak(Tweak::ShortcutArrows),
+            // Taskbar
             tweak(Tweak::SearchLabel),
             tweak(Tweak::TaskView),
             // Windows Update, Advanced options
@@ -447,7 +486,7 @@ mod tests {
     #[test]
     fn settings_are_written_and_read_back_as_settings_writes_them() {
         let _ = system::delete_reg_tree(Hive::CurrentUser, TEST_ROOT);
-        for tweak in Tweak::ALL {
+        for tweak in Tweak::ALL.into_iter().filter(|tweak| *tweak != Tweak::ShortcutArrows) {
             assert!(!is_set_under(tweak.values(), TEST_ROOT), "{tweak:?} counted as set before it was");
             set_under(tweak.values(), TEST_ROOT).unwrap();
             assert!(is_set_under(tweak.values(), TEST_ROOT), "{tweak:?} not set after setting it");
@@ -456,6 +495,15 @@ mod tests {
         system::create_reg_dword(Hive::CurrentUser, &under(TEST_ROOT, PERSONALIZE), "SystemUsesLightTheme", 1).unwrap();
         assert!(!is_set_under(Tweak::DarkMode.values(), TEST_ROOT));
         system::delete_reg_tree(Hive::CurrentUser, TEST_ROOT).unwrap();
+    }
+
+    #[test]
+    fn shortcut_arrows_are_hidden_with_an_empty_icon_of_windows() {
+        let command = shortcut_arrows_command();
+        assert!(command.starts_with(r#"add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons" /v 29 "#));
+        assert!(command.contains(" /t REG_SZ /d "));
+        // ",-50" is the icon numbered 50, where ",50" would be the 51st icon in the file.
+        assert!(command.ends_with(r#"\System32\shell32.dll,-50" /f"#), "{command}");
     }
 
     #[test]
@@ -530,10 +578,10 @@ mod tests {
     #[test]
     fn windows_settings_go_in_the_order_settings_lists_them() {
         let mut found = found();
-        found.tweaks = vec![(Tweak::DarkMode, true), (Tweak::TaskView, false)];
+        found.tweaks = vec![(Tweak::DarkMode, true), (Tweak::ShortcutArrows, false), (Tweak::TaskView, false)];
         let keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
         // Without the search label, which Windows 10 doesn't have.
-        assert_eq!(keys, ["night-light", "sound", "network", "dark-mode", "task-view", "delivery-optimization"]);
+        assert_eq!(keys, ["night-light", "sound", "network", "dark-mode", "shortcut-arrows", "task-view", "delivery-optimization"]);
         assert_eq!(found.windows()[3], Setting::Made(Tweak::DarkMode, true));
     }
 

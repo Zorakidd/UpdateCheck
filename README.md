@@ -109,10 +109,11 @@ rest you tick off yourself.
 
 - **Drivers**: first AMD's or Intel's chipset driver for your processor, then NVIDIA App or AMD Software for
   your graphics. winget doesn't have them, so **Download** opens the maker's page.
-- **Windows**, in the order Settings lists them: night light, sound, network, dark mode, search on the
-  taskbar as an icon with its label (Windows 11), the Task view button and Delivery Optimization. **Turn
-  on**, **Change** and **Hide** make dark mode and the taskbar changes as Settings does, for your account;
-  **Open** opens the page for the others.
+- **Windows**, in the order Settings lists them: night light, sound, network, dark mode, the arrows on
+  shortcuts, search on the taskbar as an icon with its label (Windows 11), the Task view button and Delivery
+  Optimization. **Turn on**, **Change** and **Hide** make dark mode and the taskbar changes as Settings does,
+  for your account; **Open** opens the page for the others. Hiding the shortcut arrows takes administrator
+  rights, is for every account, and shows fully after you sign in again.
 - **Apps**: Discord, Firefox in your Windows language, Spotify, Steam and Ubisoft Connect, plus Razer Synapse
   or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install
   selected** has winget install them one after another in a window of its own.
@@ -204,6 +205,9 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `HKCU\...\CurrentVersion\Themes\Personalize` to `0`, the search label `SearchboxTaskbarMode` in
   `HKCU\...\CurrentVersion\Search` to `3`, and Task view `ShowTaskViewButton` in
   `HKCU\...\CurrentVersion\Explorer\Advanced` to `0`, each followed by the `WM_SETTINGCHANGE` Settings sends.
+  The shortcut arrows get `29` in `HKLM\...\CurrentVersion\Explorer\Shell Icons` set to
+  `%SystemRoot%\System32\shell32.dll,-50`, an empty icon, by `reg.exe` as administrator, followed by
+  `SHChangeNotify(SHCNE_ASSOCCHANGED)`. Deleting the value brings them back at the next sign-in.
   **Install selected** runs `winget install --id <package> --exact --source winget
   --accept-package-agreements --accept-source-agreements` for each app in a console, as the signed-in user;
   installers that need administrator rights ask through UAC. Whether the tab shows is kept as `setup_tab`
