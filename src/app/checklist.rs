@@ -140,6 +140,10 @@ impl App {
 
     pub(super) fn delete_temp_files(&mut self) {
         if self.temp.deleting.is_none() {
+            // A measuring still running would end with the size from before, after deleting set the one left.
+            // Deleting measures again once done.
+            self.temp.measuring = None;
+            self.temp.again = false;
             self.temp.deleting = Some(Task::spawn(&self.ctx, "delete-temp-files", temp_files::delete));
         }
     }
