@@ -495,6 +495,7 @@ mod tests {
         system::create_reg_dword(Hive::CurrentUser, &under(TEST_ROOT, PERSONALIZE), "SystemUsesLightTheme", 1).unwrap();
         assert!(!is_set_under(Tweak::DarkMode.values(), TEST_ROOT));
         system::delete_reg_tree(Hive::CurrentUser, TEST_ROOT).unwrap();
+        system::delete_empty_reg_key(r"Software\UpdateCheck-test");
     }
 
     #[test]

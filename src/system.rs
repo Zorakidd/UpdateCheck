@@ -405,6 +405,13 @@ pub fn delete_reg_tree(hive: Hive, key: &str) -> io::Result<()> {
     }
 }
 
+/// Deletes `key` under HKEY_CURRENT_USER unless a key is still inside it, as the key tests running side by
+/// side share is left to the last one.
+#[cfg(test)]
+pub fn delete_empty_reg_key(key: &str) {
+    unsafe { windows_sys::Win32::System::Registry::RegDeleteKeyW(HKEY_CURRENT_USER, wide(key).as_ptr()) };
+}
+
 fn write_dword(key: &Key, value: &str, data: u32) -> io::Result<()> {
     let data = data.to_le_bytes();
     let status = unsafe { RegSetValueExW(key.0, wide(value).as_ptr(), 0, REG_DWORD, data.as_ptr(), data.len() as u32) };

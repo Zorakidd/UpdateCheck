@@ -364,7 +364,9 @@ mod tests {
         assert_eq!(system::reg_dword(user, &never, "State"), Some(0));
         assert!(!places.record.exists());
 
-        system::delete_reg_tree(user, r"Software\UpdateCheck-test").unwrap();
+        // Only its own keys, as other tests may be using theirs beside it.
+        system::delete_reg_tree(user, root).unwrap();
+        system::delete_empty_reg_key(r"Software\UpdateCheck-test");
     }
 
     /// What starts with Windows here, read only.
