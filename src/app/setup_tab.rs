@@ -9,7 +9,7 @@ use eframe::egui;
 use egui::{Id, Rect, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 
 use super::{Action, App, Console, Page, Tab, Task, finished};
-use crate::setup::{self, Found, Guide, Setting, Source, Tweak};
+use crate::setup::{self, Found, Guide, Offer, Setting, Source, Tweak};
 use crate::ui::{self, Look};
 use crate::{applog, system};
 
@@ -21,7 +21,7 @@ const INSTALL: &str = "Install selected";
 
 #[derive(Default)]
 pub(super) struct SetupPage {
-    found: Option<Found>,
+    lists: Option<Lists>,
     looking: Option<Task<Found>>,
     looked_at: Option<Instant>,
     /// Whether to look again once the look running ends, since what it finds may be out of date by then.
@@ -30,6 +30,14 @@ pub(super) struct SetupPage {
     selected: BTreeSet<String>,
     /// A Windows setting being made, which tells every window and may wait a moment for each.
     setting: Option<Task<(Tweak, Result<(), String>)>>,
+}
+
+/// What the tab lists, made once from a look rather than for each frame.
+struct Lists {
+    drivers: Vec<Offer>,
+    windows: Vec<Setting>,
+    apps: Vec<Offer>,
+    app_guides: Vec<Guide>,
 }
 
 impl App {
@@ -58,11 +66,15 @@ impl App {
         if let Some(result) = finished(&mut self.setup.looking) {
             match result {
                 Some(found) => {
+                    let apps = found.apps();
                     // What got installed is no longer to install.
-                    let installed: Vec<String> =
-                        found.apps().into_iter().filter(|offer| offer.installed).map(|offer| offer.key.to_owned()).collect();
-                    self.setup.selected.retain(|key| !installed.contains(key));
-                    self.setup.found = Some(found);
+                    self.setup.selected.retain(|key| !apps.iter().any(|offer| offer.installed && offer.key == key));
+                    self.setup.lists = Some(Lists {
+                        drivers: found.drivers(),
+                        windows: found.windows(),
+                        apps,
+                        app_guides: found.app_guides(),
+                    });
                 }
                 None => applog::error("setup", "Looking at the PC stopped unexpectedly."),
             }
@@ -86,17 +98,13 @@ impl App {
 
     pub(super) fn setup_tab(&mut self, ui: &mut Ui) {
         let p = ui::palette(ui.ctx());
-        let Some(found) = self.setup.found.clone() else {
+        let Some(Lists { drivers, windows, apps, app_guides }) = &self.setup.lists else {
             ui::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui::text(ui, "Looking at this PC\u{2026}", ui::bold(15.0), p.text);
             });
             return;
         };
-        let drivers = found.drivers();
-        let windows = found.windows();
-        let apps = found.apps();
-        let app_guides = found.app_guides();
         let setup_done = &self.state.setup_done;
         let made = |setting: &Setting| match setting {
             Setting::Made(_, made) => *made,
@@ -120,7 +128,7 @@ impl App {
         let mut toggle = None;
         if !drivers.is_empty() {
             ui::section(ui, "Drivers", 18.0);
-            card_of(ui, &drivers, |ui, offer| {
+            card_of(ui, drivers, |ui, offer| {
                 let note = if offer.installed { "Installed" } else { offer.note };
                 if status_row(ui, Id::unique(("driver", offer.key)), offer.installed, offer.name, note, "Download", true)
                     && let Source::Page(page) = &offer.source
@@ -132,7 +140,7 @@ impl App {
 
         ui::section(ui, "Windows", 18.0);
         let enabled = self.setup.setting.is_none();
-        card_of(ui, &windows, |ui, setting| match setting {
+        card_of(ui, windows, |ui, setting| match setting {
             Setting::Made(tweak, made) => {
                 if status_row(ui, Id::unique(("tweak", tweak.key())), *made, tweak.title(), tweak.note(), tweak.button(), enabled) {
                     set = Some(*tweak);
@@ -143,7 +151,7 @@ impl App {
 
         ui::section(ui, "Apps", 18.0);
         let selected = &mut self.setup.selected;
-        card_of(ui, &apps, |ui, offer| {
+        card_of(ui, apps, |ui, offer| {
             if offer.installed {
                 status_row(ui, Id::unique(("app", offer.key)), true, offer.name, "Installed", "", false);
                 return;
@@ -159,7 +167,7 @@ impl App {
         });
 
         ui::section(ui, "App settings", 18.0);
-        card_of(ui, &app_guides, |ui, guide| guide_row(ui, guide, setup_done.contains(guide.key), &mut toggle, &mut open));
+        card_of(ui, app_guides, |ui, guide| guide_row(ui, guide, setup_done.contains(guide.key), &mut toggle, &mut open));
 
         if let Some(tweak) = set {
             self.setup.setting = Some(Task::spawn(&self.ctx, "setting", move || (tweak, tweak.set())));
@@ -177,13 +185,13 @@ impl App {
 
     /// The winget packages of the apps ticked and not installed, by name.
     fn chosen_setup_apps(&self) -> Vec<(&'static str, String)> {
-        let Some(found) = &self.setup.found else { return Vec::new() };
-        found
-            .apps()
-            .into_iter()
+        let Some(lists) = &self.setup.lists else { return Vec::new() };
+        lists
+            .apps
+            .iter()
             .filter(|offer| !offer.installed && self.setup.selected.contains(offer.key))
-            .filter_map(|offer| match offer.source {
-                Source::Winget(package) => Some((offer.name, package)),
+            .filter_map(|offer| match &offer.source {
+                Source::Winget(package) => Some((offer.name, package.clone())),
                 Source::Page(_) => None,
             })
             .collect()
