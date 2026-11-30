@@ -206,21 +206,19 @@ impl Found {
     /// Whether a program whose name is one of `programs`, or begins with one and a space, is installed, or a
     /// Store app whose folder begins with one of `packages`.
     fn has(&self, programs: &[&str], packages: &[&str]) -> bool {
+        let programs: Vec<String> = programs.iter().map(|program| program.to_lowercase()).collect();
+        let packages: Vec<String> = packages.iter().map(|package| package.to_lowercase()).collect();
         let program = |name: &String| {
             let name = name.to_lowercase();
-            programs.iter().map(|program| program.to_lowercase()).any(|program| {
-                name == program || name.strip_prefix(&program).is_some_and(|rest| rest.starts_with(' '))
+            programs.iter().any(|program| {
+                name == *program || name.strip_prefix(program.as_str()).is_some_and(|rest| rest.starts_with(' '))
             })
         };
         let package = |folder: &String| {
             let folder = folder.to_lowercase();
-            packages.iter().any(|package| folder.starts_with(&package.to_lowercase()))
+            packages.iter().any(|package| folder.starts_with(package.as_str()))
         };
         self.programs.iter().any(program) || self.packages.iter().any(package)
-    }
-
-    pub fn installed(&self, key: &str) -> bool {
-        self.offers().iter().any(|offer| offer.key == key && offer.installed)
     }
 
     pub fn vendor_app(&self, vendor: Vendor) -> Option<&PathBuf> {
@@ -315,6 +313,8 @@ impl Found {
 
     /// What to set in the Microsoft Store and in the apps installed, by name.
     pub fn app_guides(&self) -> Vec<Guide> {
+        let offers = self.offers();
+        let installed = |key: &str| offers.iter().any(|offer| offer.key == key && offer.installed);
         let mut guides = Vec::new();
         if let Some(exe) = self.vendor_app(Vendor::Amd) {
             guides.push(Guide {
@@ -325,7 +325,7 @@ impl Found {
                 open: Some(exe.display().to_string()),
             });
         }
-        if self.installed("firefox") {
+        if installed("firefox") {
             guides.push(Guide {
                 key: "firefox-settings",
                 title: "Firefox",
@@ -348,7 +348,7 @@ impl Found {
                 open: Some(exe.display().to_string()),
             });
         }
-        if self.installed("steam") {
+        if installed("steam") {
             guides.push(Guide {
                 key: "steam-settings",
                 title: "Steam",

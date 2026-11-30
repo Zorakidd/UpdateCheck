@@ -333,16 +333,16 @@ pub fn scan() -> Result<Scan, String> {
     }
     let mut resume_off = false;
     for switch in Switch::ALL {
-        match switch.is_on() {
-            Some(true) => apps.push(App {
+        match switch.state() {
+            Some((true, note)) => apps.push(App {
                 name: switch.name().to_owned(),
-                note: switch.note(),
+                note,
                 recommended: switch != Switch::Resume,
                 package: switch.key().to_owned(),
                 removal: Removal::TurnOff(switch),
             }),
             // Windows ads, once off, are gone like a removed app.
-            Some(false) => resume_off |= switch == Switch::Resume,
+            Some((false, _)) => resume_off |= switch == Switch::Resume,
             None => {}
         }
     }
@@ -395,26 +395,26 @@ impl Switch {
         }
     }
 
-    fn note(self) -> String {
+    /// Whether it is on, and what the tab says about it: none where Windows doesn't have it. Startup apps are
+    /// none unless one is on, as the tab tells which ones were turned off here.
+    fn state(self) -> Option<(bool, String)> {
         match self {
-            Switch::Ads => "Ads, tips and suggested apps in Start, Settings and File Explorer, the games Windows \
+            Switch::Ads => ads_on().map(|on| {
+                let note = "Ads, tips and suggested apps in Start, Settings and File Explorer, the games Windows \
                             installs by itself, personalized ads in apps, your language list for websites and your \
-                            online accounts in search. Turned off for your account."
-                .to_owned(),
-            Switch::Resume => "Continues on this PC what you had open on your phone. It is part of Windows, so it is \
-                               turned off for everyone on this PC instead of removed."
-                .to_owned(),
-            Switch::Startup => startup_apps::note(&startup_apps::on()),
-        }
-    }
-
-    /// Whether it is on: none where Windows doesn't have it. Startup apps are none unless one is on, as the
-    /// tab tells which ones were turned off here.
-    fn is_on(self) -> Option<bool> {
-        match self {
-            Switch::Ads => ads_on(),
-            Switch::Resume => resume_on(),
-            Switch::Startup => (!startup_apps::on().is_empty()).then_some(true),
+                            online accounts in search. Turned off for your account.";
+                (on, note.to_owned())
+            }),
+            Switch::Resume => resume_on().map(|on| {
+                let note = "Continues on this PC what you had open on your phone. It is part of Windows, so it is \
+                            turned off for everyone on this PC instead of removed.";
+                (on, note.to_owned())
+            }),
+            // The apps on once, for whether any is and which.
+            Switch::Startup => {
+                let on = startup_apps::on();
+                (!on.is_empty()).then(|| (true, startup_apps::note(&on)))
+            }
         }
     }
 
