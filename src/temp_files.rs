@@ -102,15 +102,19 @@ fn before(time: &io::Result<SystemTime>, cutoff: SystemTime) -> bool {
     time.as_ref().is_ok_and(|time| *time < cutoff)
 }
 
-/// Deletes a file, read-only too, as Storage Sense does.
+/// Deletes a file, read-only too, as Storage Sense does. One that can't be deleted stays read-only.
 fn remove_file(path: &Path, meta: &Metadata) -> io::Result<()> {
-    let mut permissions = meta.permissions();
-    if permissions.readonly() {
-        #[allow(clippy::permissions_set_readonly_false, reason = "Windows has no other permission bits to widen")]
-        permissions.set_readonly(false);
-        fs::set_permissions(path, permissions)?;
+    let read_only = meta.permissions();
+    if !read_only.readonly() {
+        return fs::remove_file(path);
     }
-    fs::remove_file(path)
+    let mut writable = read_only.clone();
+    #[allow(clippy::permissions_set_readonly_false, reason = "Windows has no other permission bits to widen")]
+    writable.set_readonly(false);
+    fs::set_permissions(path, writable)?;
+    fs::remove_file(path).inspect_err(|_| {
+        let _ = fs::set_permissions(path, read_only);
+    })
 }
 
 #[cfg(test)]
@@ -125,6 +129,13 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, vec![b'x'; len]).unwrap();
         set_age(path, age);
+    }
+
+    fn set_read_only(path: &Path, read_only: bool) {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false, reason = "Windows has no other permission bits to widen")]
+        permissions.set_readonly(read_only);
+        fs::set_permissions(path, permissions).unwrap();
     }
 
     fn set_age(path: &Path, age: Duration) {
@@ -151,13 +162,13 @@ mod tests {
         file(&root.join("setup").join("old.cab"), 1000, 3 * day);
         file(&root.join("running").join("old.dll"), 5, 3 * day);
         file(&root.join("running").join("new.log"), 1, Duration::ZERO);
+        // Read-only too, which it must stay as it can't be deleted.
         let open = root.join("open.tmp");
         file(&open, 20, 3 * day);
+        set_read_only(&open, true);
         let read_only = root.join("read-only.tmp");
         file(&read_only, 3, 3 * day);
-        let mut permissions = fs::metadata(&read_only).unwrap().permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(&read_only, permissions).unwrap();
+        set_read_only(&read_only, true);
         // A link to a folder outside, whose file must stay.
         let outside = root.with_extension("outside");
         file(&outside.join("keep.txt"), 7, 3 * day);
@@ -186,7 +197,10 @@ mod tests {
         assert!(root.join("running").join("new.log").exists());
         assert!(!root.join("running").join("old.dll").exists());
         assert!(outside.join("keep.txt").exists());
+        assert!(fs::metadata(&open).unwrap().permissions().readonly());
         assert!(root.exists());
+
+        set_read_only(&open, false);
 
         fs::remove_dir(root.join("link")).unwrap();
         fs::remove_dir_all(&root).unwrap();
