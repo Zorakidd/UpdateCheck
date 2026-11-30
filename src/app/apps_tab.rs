@@ -68,8 +68,9 @@ impl App {
         self.apps.scanning = Some(Task::spawn(&self.ctx, "app scan", apps::scan));
     }
 
+    /// A scan running, as one an Open just started on coming back to the window, is as fresh as needed.
     pub(super) fn apps_visited(&mut self) {
-        if self.apps.scanned_at.is_none_or(|at| at.elapsed() > FRESH_FOR) {
+        if self.apps.scanning.is_none() && self.apps.scanned_at.is_none_or(|at| at.elapsed() > FRESH_FOR) {
             self.start_scan();
         }
     }
@@ -77,7 +78,7 @@ impl App {
     pub(super) fn apps_focus_gained(&mut self) {
         let on_tab = self.page == Page::Main && self.tab == Tab::Apps;
         let fresh = if on_tab { FRESH_FOR } else { FOCUS_RESCAN };
-        if self.apps_shown() && self.apps.scanned_at.is_none_or(|at| at.elapsed() > fresh) {
+        if self.apps_shown() && self.apps.scanning.is_none() && self.apps.scanned_at.is_none_or(|at| at.elapsed() > fresh) {
             self.start_scan();
         }
     }
