@@ -5,11 +5,13 @@
 //! A sign-in entry stays in `Run`, which the app may write again at any time; Task Manager and Settings keep
 //! whether it may run beside it, in `StartupApproved`. Store apps have a startup task instead, whose state
 //! Windows keeps per account. The entries turned off here are written down, so turning on brings back only
-//! those, not the ones turned off in Task Manager.
+//! those, not the ones turned off in Task Manager. One found on again is forgotten, as it may be turned off
+//! there next.
 
 use std::collections::BTreeSet;
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::applog;
@@ -34,12 +36,13 @@ const KNOWN: [Known; 7] = [
     Known { name: "Microsoft Edge", files: &["msedge.exe"], families: &[] },
 ];
 
-/// Where Windows keeps the entries, under HKEY_CURRENT_USER, and the file with the ones turned off here. The
-/// tests use places of their own.
+/// Where Windows keeps the entries and OneDrive its accounts, under HKEY_CURRENT_USER, and the file with the
+/// entries turned off here. The tests use places of their own.
 struct Places {
     run: String,
     approved: String,
     tasks: String,
+    accounts: String,
     record: PathBuf,
 }
 
@@ -49,8 +52,17 @@ fn windows() -> Places {
         approved: r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run".to_owned(),
         tasks: r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData"
             .to_owned(),
+        accounts: r"Software\Microsoft\OneDrive\Accounts".to_owned(),
         record: crate::state::data_file().with_file_name("startup-apps.txt"),
     }
+}
+
+/// Held while the file of entries turned off here is read and written, as a scan writes it too and may run
+/// while the entries are turned off or on.
+static RECORD: Mutex<()> = Mutex::new(());
+
+fn hold_record() -> MutexGuard<'static, ()> {
+    RECORD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A startup task's states, as Windows keeps them. The ones a policy set can't be changed.
@@ -110,8 +122,8 @@ fn approval(on: bool, now: SystemTime) -> [u8; 12] {
 }
 
 /// Whether OneDrive is signed in, so files may be in it that only it can open. Then it stays as it is.
-fn onedrive_in_use() -> bool {
-    let accounts = r"Software\Microsoft\OneDrive\Accounts";
+fn onedrive_in_use(places: &Places) -> bool {
+    let accounts = &places.accounts;
     system::reg_subkeys(Hive::CurrentUser, accounts)
         .iter()
         .any(|account| system::reg_string(Hive::CurrentUser, &format!(r"{accounts}\{account}"), "UserFolder").is_some())
@@ -125,9 +137,6 @@ fn entries(places: &Places) -> Vec<Entry> {
         let Some(known) = KNOWN.iter().find(|known| known.files.iter().any(|file| launches(&command, file))) else {
             continue;
         };
-        if known.name == ONEDRIVE && onedrive_in_use() {
-            continue;
-        }
         let on = approved(system::reg_binary(Hive::CurrentUser, &places.approved, &value).as_deref());
         found.push(Entry { name: known.name, launch: Launch::Run(value), on });
     }
@@ -186,30 +195,59 @@ fn set(places: &Places, entry: &Entry, on: bool) -> io::Result<()> {
 }
 
 /// The names of the apps, each once, in the list's order.
-fn names(entries: &[Entry]) -> Vec<&'static str> {
-    let mut names: Vec<&'static str> = entries.iter().map(|entry| entry.name).collect();
+fn names<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = entries.into_iter().map(|entry| entry.name).collect();
     names.dedup();
     names
 }
 
-fn on_in(places: &Places) -> Vec<&'static str> {
-    let on: Vec<Entry> = entries(places).into_iter().filter(|entry| entry.on).collect();
-    names(&on)
+/// The entries, and the keys of those turned off here. One that is on again, as turned on in Task Manager, is
+/// forgotten, so that turned off there later it counts as turned off there; the file is written again then.
+fn read(places: &Places) -> (Vec<Entry>, BTreeSet<String>) {
+    let entries = entries(places);
+    let mut record = record(places);
+    let before = record.len();
+    for entry in entries.iter().filter(|entry| entry.on) {
+        record.remove(&entry.key());
+    }
+    if record.len() != before
+        && let Err(error) = write_record(places, &record)
+    {
+        applog::warning("apps", format!("Couldn't write down the apps turned off at startup: {error}"));
+    }
+    (entries, record)
 }
 
-fn turned_off_in(places: &Places) -> Vec<&'static str> {
-    let record = record(places);
-    let off: Vec<Entry> = entries(places).into_iter().filter(|entry| !entry.on && record.contains(&entry.key())).collect();
-    names(&off)
+/// The entries that are on and may be turned off. OneDrive's stays on while it is signed in, as files may be in
+/// it that only it can open. Turned off here before, it can still be turned on.
+fn to_turn_off<'a>(places: &Places, entries: &'a [Entry]) -> Vec<&'a Entry> {
+    let onedrive_kept = entries.iter().any(|entry| entry.on && entry.name == ONEDRIVE) && onedrive_in_use(places);
+    entries.iter().filter(|entry| entry.on && !(onedrive_kept && entry.name == ONEDRIVE)).collect()
+}
+
+/// The apps on the list that start with Windows and may be turned off, such as ["Discord", "Steam"], and those
+/// turned off here that are still off.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    pub on: Vec<&'static str>,
+    pub turned_off: Vec<&'static str>,
+}
+
+fn status_in(places: &Places) -> Status {
+    let _record = hold_record();
+    let (entries, record) = read(places);
+    let turned_off = entries.iter().filter(|entry| !entry.on && record.contains(&entry.key()));
+    Status { on: names(to_turn_off(places, &entries)), turned_off: names(turned_off) }
 }
 
 /// Turns off the entries that are on, writes them down, and goes on past one that fails. The error is the
 /// first one.
 fn turn_off_in(places: &Places) -> io::Result<()> {
-    let mut record = record(places);
+    let _record = hold_record();
+    let (entries, mut record) = read(places);
     let mut result = Ok(());
-    for entry in entries(places).into_iter().filter(|entry| entry.on) {
-        match set(places, &entry, false) {
+    for entry in to_turn_off(places, &entries) {
+        match set(places, entry, false) {
             Ok(()) => {
                 applog::info("apps", format!("Turned off {} at startup ({})", entry.name, entry.key()));
                 record.insert(entry.key());
@@ -223,17 +261,14 @@ fn turn_off_in(places: &Places) -> io::Result<()> {
     result.and(write_record(places, &record))
 }
 
-/// Turns on the entries turned off here that are still off, and forgets the ones that are on again.
+/// Turns on the entries turned off here that are still off, and forgets the ones that are gone.
 fn turn_on_in(places: &Places) -> io::Result<()> {
-    let mut record = record(places);
+    let _record = hold_record();
+    let (entries, mut record) = read(places);
     let mut result = Ok(());
-    let recorded: Vec<Entry> = entries(places).into_iter().filter(|entry| record.contains(&entry.key())).collect();
+    let recorded: Vec<&Entry> = entries.iter().filter(|entry| !entry.on && record.contains(&entry.key())).collect();
     for entry in recorded {
-        if entry.on {
-            record.remove(&entry.key());
-            continue;
-        }
-        match set(places, &entry, true) {
+        match set(places, entry, true) {
             Ok(()) => {
                 applog::info("apps", format!("Turned on {} at startup ({})", entry.name, entry.key()));
                 record.remove(&entry.key());
@@ -244,20 +279,14 @@ fn turn_on_in(places: &Places) -> io::Result<()> {
             }
         }
     }
-    // What is gone, as when the app was uninstalled, is forgotten too.
-    let left: BTreeSet<String> = entries(places).iter().map(Entry::key).collect();
+    // What is gone, as when the app was uninstalled, is forgotten too. Turning on adds and removes no entry.
+    let left: BTreeSet<String> = entries.iter().map(Entry::key).collect();
     record.retain(|key| left.contains(key));
     result.and(write_record(places, &record))
 }
 
-/// The apps on the list that start with Windows, such as ["Discord", "Steam"].
-pub fn on() -> Vec<&'static str> {
-    on_in(&windows())
-}
-
-/// The apps turned off here that are still off.
-pub fn turned_off() -> Vec<&'static str> {
-    turned_off_in(&windows())
+pub fn status() -> Status {
+    status_in(&windows())
 }
 
 pub fn turn_off() -> io::Result<()> {
@@ -323,50 +352,118 @@ mod tests {
         assert!(note(&["Discord", "Steam"]).starts_with("Discord and Steam start with Windows and make"));
     }
 
-    /// Turns entries off and on in keys of its own, never in the real ones.
-    #[test]
-    fn entries_turn_off_and_on_again() {
-        let root = r"Software\UpdateCheck-test\startup-apps";
+    const USER: Hive = Hive::CurrentUser;
+    const DISCORD: &str = r"C:\Discord\Update.exe --processStart Discord.exe";
+
+    /// Keys and a file of the test's own, never the real ones, and empty.
+    fn places(name: &str) -> (String, Places) {
+        let root = format!(r"Software\UpdateCheck-test\{name}");
         let places = Places {
             run: format!(r"{root}\Run"),
             approved: format!(r"{root}\Approved"),
             tasks: format!(r"{root}\Tasks"),
-            record: std::env::temp_dir().join(format!("update-check-startup-apps-{}.txt", std::process::id())),
+            accounts: format!(r"{root}\Accounts"),
+            record: std::env::temp_dir().join(format!("update-check-{name}-{}.txt", std::process::id())),
         };
-        let user = Hive::CurrentUser;
-        system::delete_reg_tree(user, root).unwrap();
+        system::delete_reg_tree(USER, &root).unwrap();
         let _ = std::fs::remove_file(&places.record);
-        system::create_reg_string(user, &places.run, "Discord", r"C:\Discord\Update.exe --processStart Discord.exe").unwrap();
+        (root, places)
+    }
+
+    /// Only its own keys, as other tests may be using theirs beside it.
+    fn clean_up(root: &str, places: &Places) {
+        system::delete_reg_tree(USER, root).unwrap();
+        let _ = std::fs::remove_file(&places.record);
+        system::delete_empty_reg_key(r"Software\UpdateCheck-test");
+    }
+
+    fn status(on: &[&'static str], turned_off: &[&'static str]) -> Status {
+        Status { on: on.to_vec(), turned_off: turned_off.to_vec() }
+    }
+
+    fn set_approved(places: &Places, value: &str, on: bool) {
+        system::create_reg_binary(USER, &places.approved, value, &approval(on, SystemTime::now())).unwrap();
+    }
+
+    #[test]
+    fn entries_turn_off_and_on_again() {
+        let (root, places) = places("startup-apps");
+        let user = USER;
+        system::create_reg_string(user, &places.run, "Discord", DISCORD).unwrap();
         system::create_reg_string(user, &places.run, "Steam", r#""C:\Steam\steam.exe" -silent"#).unwrap();
         system::create_reg_string(user, &places.run, "Other", r"C:\Other\other.exe").unwrap();
         // Steam was turned off in Task Manager already, so turning on leaves it off.
-        system::create_reg_binary(user, &places.approved, "Steam", &approval(false, SystemTime::now())).unwrap();
+        set_approved(&places, "Steam", false);
         let spotify = format!(r"{}\SpotifyAB.SpotifyMusic_zpdnekdrzrea0\Spotify", places.tasks);
         system::create_reg_dword(user, &spotify, "State", TASK_ON).unwrap();
         let never = format!(r"{}\MSTeams_8wekyb3d8bbwe\TeamsTfwStartupTask", places.tasks);
         system::create_reg_dword(user, &never, "State", 0).unwrap();
 
-        assert_eq!(on_in(&places), ["Discord", "Spotify"]);
-        assert!(turned_off_in(&places).is_empty());
+        assert_eq!(status_in(&places), status(&["Discord", "Spotify"], &[]));
 
         turn_off_in(&places).unwrap();
-        assert!(on_in(&places).is_empty());
-        assert_eq!(turned_off_in(&places), ["Discord", "Spotify"]);
+        assert_eq!(status_in(&places), status(&[], &["Discord", "Spotify"]));
         assert!(!approved(system::reg_binary(user, &places.approved, "Discord").as_deref()));
         assert_eq!(system::reg_dword(user, &spotify, "State"), Some(TASK_OFF_BY_USER));
         assert_eq!(system::reg_binary(user, &places.approved, "Other"), None);
 
         turn_on_in(&places).unwrap();
-        assert_eq!(on_in(&places), ["Discord", "Spotify"]);
-        assert!(turned_off_in(&places).is_empty());
+        assert_eq!(status_in(&places), status(&["Discord", "Spotify"], &[]));
         assert_eq!(system::reg_binary(user, &places.approved, "Discord"), Some(approval(true, SystemTime::now()).to_vec()));
         assert_eq!(system::reg_dword(user, &spotify, "State"), Some(TASK_ON));
         assert_eq!(system::reg_dword(user, &never, "State"), Some(0));
         assert!(!places.record.exists());
 
-        // Only its own keys, as other tests may be using theirs beside it.
-        system::delete_reg_tree(user, root).unwrap();
-        system::delete_empty_reg_key(r"Software\UpdateCheck-test");
+        clean_up(&root, &places);
+    }
+
+    /// One turned on in Task Manager and off there again was turned off there, and one gone is forgotten.
+    #[test]
+    fn entries_changed_elsewhere_are_forgotten() {
+        let (root, places) = places("startup-apps-elsewhere");
+        system::create_reg_string(USER, &places.run, "Discord", DISCORD).unwrap();
+        let family = format!(r"{}\SpotifyAB.SpotifyMusic_zpdnekdrzrea0", places.tasks);
+        system::create_reg_dword(USER, &format!(r"{family}\Spotify"), "State", TASK_ON).unwrap();
+        turn_off_in(&places).unwrap();
+
+        set_approved(&places, "Discord", true);
+        assert_eq!(status_in(&places), status(&["Discord"], &["Spotify"]));
+        set_approved(&places, "Discord", false);
+        assert_eq!(status_in(&places), status(&[], &["Spotify"]));
+
+        // Spotify uninstalled.
+        system::delete_reg_tree(USER, &family).unwrap();
+        turn_on_in(&places).unwrap();
+        assert!(!approved(system::reg_binary(USER, &places.approved, "Discord").as_deref()));
+        assert_eq!(status_in(&places), status(&[], &[]));
+        assert!(!places.record.exists());
+
+        clean_up(&root, &places);
+    }
+
+    /// OneDrive stays on while signed in, but once turned off here it can be turned on again after signing in.
+    #[test]
+    fn onedrive_signed_in_stays_on() {
+        let (root, places) = places("startup-apps-onedrive");
+        let onedrive = r#""C:\Users\Someone\AppData\Local\Microsoft\OneDrive\OneDrive.exe" /background"#;
+        system::create_reg_string(USER, &places.run, "OneDrive", onedrive).unwrap();
+        system::create_reg_string(USER, &places.run, "Discord", DISCORD).unwrap();
+        assert_eq!(status_in(&places), status(&["Discord", "OneDrive"], &[]));
+        turn_off_in(&places).unwrap();
+        assert_eq!(status_in(&places), status(&[], &["Discord", "OneDrive"]));
+
+        let account = format!(r"{}\Personal", places.accounts);
+        system::create_reg_string(USER, &account, "UserFolder", r"C:\Users\Someone\OneDrive").unwrap();
+        assert_eq!(status_in(&places), status(&[], &["Discord", "OneDrive"]));
+        turn_on_in(&places).unwrap();
+        assert_eq!(status_in(&places), status(&["Discord"], &[]));
+        assert!(approved(system::reg_binary(USER, &places.approved, "OneDrive").as_deref()));
+
+        turn_off_in(&places).unwrap();
+        assert_eq!(status_in(&places), status(&[], &["Discord"]));
+        assert!(approved(system::reg_binary(USER, &places.approved, "OneDrive").as_deref()));
+
+        clean_up(&root, &places);
     }
 
     /// What starts with Windows here, read only.

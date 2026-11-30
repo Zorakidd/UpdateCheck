@@ -332,8 +332,9 @@ pub fn scan() -> Result<Scan, String> {
         });
     }
     let mut resume_off = false;
+    let startup = startup_apps::status();
     for switch in Switch::ALL {
-        match switch.state() {
+        match switch.state(&startup.on) {
             Some((true, note)) => apps.push(App {
                 name: switch.name().to_owned(),
                 note,
@@ -357,7 +358,7 @@ pub fn scan() -> Result<Scan, String> {
         }
         same
     });
-    Ok(Scan { apps, guides: guides(), resume_off, startup_off: startup_apps::turned_off() })
+    Ok(Scan { apps, guides: guides(), resume_off, startup_off: startup.turned_off })
 }
 
 // What is turned off instead of removed.
@@ -395,9 +396,9 @@ impl Switch {
         }
     }
 
-    /// Whether it is on, and what the tab says about it: none where Windows doesn't have it. Startup apps are
-    /// none unless one is on, as the tab tells which ones were turned off here.
-    fn state(self) -> Option<(bool, String)> {
+    /// Whether it is on, and what the tab says about it: none where Windows doesn't have it. Startup apps, of
+    /// which `startup_on` are on, are none unless one is, as the tab tells which ones were turned off here.
+    fn state(self, startup_on: &[&str]) -> Option<(bool, String)> {
         match self {
             Switch::Ads => ads_on().map(|on| {
                 let note = "Ads, tips and suggested apps in Start, Settings and File Explorer, the games Windows \
@@ -410,11 +411,7 @@ impl Switch {
                             turned off for everyone on this PC instead of removed.";
                 (on, note.to_owned())
             }),
-            // The apps on once, for whether any is and which.
-            Switch::Startup => {
-                let on = startup_apps::on();
-                (!on.is_empty()).then(|| (true, startup_apps::note(&on)))
-            }
+            Switch::Startup => (!startup_on.is_empty()).then(|| (true, startup_apps::note(startup_on))),
         }
     }
 
