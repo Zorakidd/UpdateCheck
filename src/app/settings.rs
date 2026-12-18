@@ -338,7 +338,7 @@ impl App {
             let title = format!("Version {}", system::VERSION);
             let (text, allowed) = if !system::is_release() {
                 ("Only the installed app updates itself, not a development build.", false)
-            } else if !system::self_update_allowed() {
+            } else if !self.registry.self_update_allowed {
                 ("Your organization keeps this app up to date.", false)
             } else {
                 ("Looks for a new version once a day, when it starts.", true)

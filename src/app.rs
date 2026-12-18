@@ -346,6 +346,19 @@ struct Stale {
     checked: Instant,
 }
 
+/// What the window shows from the registry. Read with each tick and when the window gets the focus back, not
+/// with every frame.
+struct Registry {
+    defender_updated: Option<std::time::SystemTime>,
+    self_update_allowed: bool,
+}
+
+impl Registry {
+    fn read() -> Registry {
+        Registry { defender_updated: system::defender_updated(), self_update_allowed: system::self_update_allowed() }
+    }
+}
+
 /// The checklist as it was before a step was removed or the default steps restored.
 struct Undo {
     text: String,
@@ -367,6 +380,7 @@ pub struct App {
     /// When the steps were last looked into.
     checked_at: Option<Instant>,
     storage: Option<(String, u64, u64)>,
+    registry: Registry,
     temp: checklist::TempFiles,
     autostart: bool,
     /// Whether each vendor's graphics app is installed, found out once until the window gets the focus back.
@@ -438,6 +452,7 @@ impl App {
             drivers,
             checked_at: None,
             storage: system::system_drive_space(),
+            registry: Registry::read(),
             temp: checklist::TempFiles::default(),
             autostart: system::autostart_enabled(),
             vendor_apps: BTreeMap::new(),
@@ -536,8 +551,10 @@ impl App {
     }
 
     fn focus_gained(&mut self) {
-        // Coming back after freeing up space or installing a graphics app: both take microseconds to see.
+        // Coming back after freeing up space, installing a graphics app or updating Defender's protection: each
+        // takes microseconds to see.
         self.storage = system::system_drive_space();
+        self.registry = Registry::read();
         self.vendor_apps.clear();
         if self.checked_at.is_none_or(|at| at.elapsed() > FOCUS_RECHECK) {
             self.refresh_checks(false);
@@ -606,8 +623,10 @@ impl App {
             return;
         }
         self.next_tick = now + TICK;
-        // Space fills up while the window waits in the background, as when a game downloads.
+        // Space fills up while the window waits in the background, as when a game downloads, and Defender
+        // updates its protection by itself.
         self.storage = system::system_drive_space();
+        self.registry = Registry::read();
         if self.new_week_if_due() {
             self.save();
         }

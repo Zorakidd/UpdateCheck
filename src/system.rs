@@ -201,15 +201,14 @@ pub fn runs_a_program(process_id: u32) -> bool {
     found
 }
 
-/// How long ago Microsoft Defender last updated its protection, from the registry, which anyone may read.
-pub fn defender_updated_ago() -> Option<std::time::Duration> {
+/// When Microsoft Defender last updated its protection, from the registry, which anyone may read.
+pub fn defender_updated() -> Option<std::time::SystemTime> {
     let key = r"SOFTWARE\Microsoft\Windows Defender\Signature Updates";
     let bytes = reg_binary(Hive::LocalMachine, key, "SignaturesLastUpdated")?;
     let ticks = u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?);
     // A FILETIME counts 100 nanoseconds since 1601.
     let since_1970 = std::time::Duration::from_nanos(ticks.checked_sub(116_444_736_000_000_000)?.checked_mul(100)?);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some(now.saturating_sub(since_1970))
+    std::time::UNIX_EPOCH.checked_add(since_1970)
 }
 
 pub fn powershell() -> PathBuf {
@@ -1077,6 +1076,15 @@ mod tests {
         assert_eq!(output.code, Some(0));
         assert!(String::from_utf8_lossy(&output.stdout).starts_with("done"));
         assert!(took >= Duration::from_millis(1900) && took < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[test]
+    fn defenders_last_update_if_there_is_one_is_a_date_of_this_century() {
+        if let Some(updated) = defender_updated() {
+            let since_1970 = updated.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            // 2001 to 2100.
+            assert!((1_000_000_000..4_102_444_800).contains(&since_1970), "{since_1970}");
+        }
     }
 
     #[test]

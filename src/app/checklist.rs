@@ -215,8 +215,9 @@ impl App {
                 Some((_, tone)) => found(tone == Tone::Good),
                 None => Status::Checking,
             },
-            state::DEFENDER_STEP => match system::defender_updated_ago() {
-                Some(age) => found(age <= DEFENDER_FRESH),
+            // A time still to come counts as just now.
+            state::DEFENDER_STEP => match self.registry.defender_updated {
+                Some(updated) => found(updated.elapsed().unwrap_or_default() <= DEFENDER_FRESH),
                 None => Status::CheckFailed,
             },
             _ => self.pending.status(id),
