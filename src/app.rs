@@ -608,13 +608,21 @@ impl App {
         self.next_tick = now + TICK;
         // Space fills up while the window waits in the background, as when a game downloads.
         self.storage = system::system_drive_space();
-        if self.state.roll_over(&state::local_now()) {
+        if self.new_week_if_due() {
             self.save();
-            if self.checked_at.is_some() {
-                // A week on, there may be new drivers, packages and Windows updates.
-                self.refresh_checks(true);
-            }
         }
+    }
+
+    /// Starts a new week if one has begun, which the caller saves. Returns whether it did.
+    fn new_week_if_due(&mut self) -> bool {
+        if !self.state.roll_over(&state::local_now()) {
+            return false;
+        }
+        if self.checked_at.is_some() {
+            // A week on, there may be new drivers, packages and Windows updates.
+            self.refresh_checks(true);
+        }
+        true
     }
 
     // --- Changes ----------------------------------------------------------------------------------------
@@ -779,7 +787,8 @@ impl App {
                 }
                 settings.weekday = weekday;
                 settings.hour = hour;
-                self.state.roll_over(&state::local_now());
+                // An earlier day or hour can mean a new week has already begun.
+                self.new_week_if_due();
                 if system::is_release() && self.autostart {
                     // The daily check moves to the new hour. This saves, too.
                     self.set_autostart(true);
