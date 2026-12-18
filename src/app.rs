@@ -87,6 +87,13 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool) -> Result<(), St
     // would cost a laptop's battery for nothing.
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     setup.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+    // wgpu's default sets aside memory in blocks of 64 MB in RAM and 128 MB on the GPU, sized for games. A
+    // list of cards needs a few MB, so blocks of 4 and 8 MB save some 60 MB of RAM.
+    let device = Arc::clone(&setup.device_descriptor);
+    setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        ..device(adapter)
+    });
     // Windows reports every step of dragging the window, and egui draws the window again for each. Waiting for
     // the screen's next refresh before each step held the window back from the mouse; Mailbox shows a frame at
     // the next refresh without waiting for it, and doesn't tear. Direct3D 12 always offers it.
