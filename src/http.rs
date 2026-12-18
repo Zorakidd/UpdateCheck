@@ -69,16 +69,18 @@ pub fn get(
     parts.dwUrlPathLength = u32::MAX;
     parts.dwExtraInfoLength = u32::MAX;
     // SAFETY: The address ends with a zero, a length of 0 says so, and the struct's size is set. The pointers it
-    // returns point into `url_text`, which lives to the end of the function.
+    // returns aren't read through: `slice` works out from them where the parts lie in `url_text`.
     check(unsafe { WinHttpCrackUrl(url_text.as_ptr(), 0, 0, &mut parts) })?;
-    let slice = |start: *mut u16, length: u32| {
-        if start.is_null() {
-            String::new()
-        } else {
-            // SAFETY: Only called with what WinHttpCrackUrl put in `parts`: a start inside `url_text`, which is
-            // still alive, and a length in UTF-16 units that ends inside it.
-            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(start, length as usize) })
-        }
+    // A part of the address, by where it starts and how many UTF-16 units it has. One that isn't there, or that
+    // doesn't lie inside `url_text`, is empty.
+    let slice = |start: *const u16, length: u32| -> String {
+        let Some(offset) = start.addr().checked_sub(url_text.as_ptr().addr()) else { return String::new() };
+        let offset = offset / size_of::<u16>();
+        offset
+            .checked_add(length as usize)
+            .and_then(|end| url_text.get(offset..end))
+            .map(String::from_utf16_lossy)
+            .unwrap_or_default()
     };
     let host = slice(parts.lpszHostName, parts.dwHostNameLength);
     let mut path = slice(parts.lpszUrlPath, parts.dwUrlPathLength);
@@ -108,18 +110,20 @@ pub fn get(
     // SAFETY: `session` is an open session handle, and the rest are plain numbers.
     check(unsafe { WinHttpSetTimeouts(session.0, milliseconds, milliseconds, milliseconds, milliseconds) })?;
 
-    // SAFETY: The host name ends with a zero and lives until the call has returned, and `session` is open.
-    let connection = Handle(unsafe { WinHttpConnect(session.0, wide(&host).as_ptr(), parts.nPort, 0) });
+    let host = wide(&host);
+    // SAFETY: The host name ends with a zero and lives as long as the connection, and `session` is open.
+    let connection = Handle(unsafe { WinHttpConnect(session.0, host.as_ptr(), parts.nPort, 0) });
     if connection.0.is_null() {
         return Err(describe(last_error()));
     }
-    // SAFETY: Verb and path end with a zero and live until the call has returned; the null pointers are WinHTTP's
-    // values for the default version, no referrer and the default types.
+    let (verb, path) = (wide("GET"), wide(&path));
+    // SAFETY: Verb and path end with a zero and live as long as the request; the null pointers are WinHTTP's values
+    // for the default version, no referrer and the default types.
     let request = Handle(unsafe {
         WinHttpOpenRequest(
             connection.0,
-            wide("GET").as_ptr(),
-            wide(&path).as_ptr(),
+            verb.as_ptr(),
+            path.as_ptr(),
             std::ptr::null(),
             std::ptr::null(),
             std::ptr::null(),
@@ -223,6 +227,24 @@ pub mod tests {
         let url = serve(b"hello".to_vec(), Duration::ZERO);
         let response = get(&url, &[], Duration::from_secs(5), Duration::from_secs(30), 1024).unwrap();
         assert_eq!((response.status, response.body.as_slice()), (200, b"hello".as_slice()));
+    }
+
+    #[test]
+    fn the_path_and_query_of_the_address_are_asked_for() {
+        // A server that answers with the request's first line.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let line = request[..read].split(|byte| *byte == b'\r').next().unwrap_or_default().to_vec();
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", line.len());
+            let _ = stream.write_all(&line);
+        });
+        let url = format!("http://127.0.0.1:{port}/repos/releases?per_page=1");
+        let response = get(&url, &[], Duration::from_secs(5), Duration::from_secs(30), 1024).unwrap();
+        assert_eq!(String::from_utf8_lossy(&response.body), "GET /repos/releases?per_page=1 HTTP/1.1");
     }
 
     #[test]
