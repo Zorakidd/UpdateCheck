@@ -565,8 +565,9 @@ pub struct Output {
 }
 
 /// Run a program without a console window, wait for it at most `timeout`, and collect what it printed.
-/// A program that runs too long is ended and gives a `TimedOut` error.
+/// A program that runs too long is ended, together with whatever it started, and gives a `TimedOut` error.
 pub fn run_hidden(program: &Path, args: &[&str], timeout: Duration) -> io::Result<Output> {
+    let deadline = Instant::now() + timeout;
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -574,35 +575,95 @@ pub fn run_hidden(program: &Path, args: &[&str], timeout: Duration) -> io::Resul
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
-    let reader = |stream: Option<Box<dyn Read + Send>>| {
+    // Straight after the start, long before the program gets to start another one.
+    let job = Job::holding(&child);
+    let (sender, received) = std::sync::mpsc::channel();
+    let streams = [
+        child.stdout.take().map(|stream| Box::new(stream) as Box<dyn Read + Send>),
+        child.stderr.take().map(|stream| Box::new(stream) as Box<dyn Read + Send>),
+    ];
+    for (index, stream) in streams.into_iter().enumerate() {
+        let sender = sender.clone();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut stream) = stream {
                 let _ = stream.read_to_end(&mut bytes);
             }
-            bytes
-        })
-    };
-    let stdout = reader(child.stdout.take().map(|stream| Box::new(stream) as Box<dyn Read + Send>));
-    let stderr = reader(child.stderr.take().map(|stream| Box::new(stream) as Box<dyn Read + Send>));
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+            let _ = sender.send((index, bytes));
+        });
+    }
+    if let Err(error) = wait_for(&child, deadline) {
+        if let Some(job) = &job {
+            job.end();
         }
-        if started.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            // The readers end once whatever the program started lets go of its output too.
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "the program didn't finish in time"));
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    let status = child.wait()?;
+    // The output ends once everything that holds it has let go, and a program it started and left running holds it
+    // too. That one gets until the deadline.
+    let mut output = [Vec::new(), Vec::new()];
+    let mut ended = false;
+    for _ in 0..output.len() {
+        let mut next = received.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        if next.is_err() && !ended {
+            if let Some(job) = &job {
+                job.end();
+            }
+            ended = true;
+            next = received.recv_timeout(Duration::from_secs(1));
         }
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    Ok(Output {
-        code: status.code(),
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
-    })
+        if let Ok((index, bytes)) = next {
+            output[index] = bytes;
+        }
+    }
+    let [stdout, stderr] = output;
+    Ok(Output { code: status.code(), stdout, stderr })
+}
+
+/// Wait for `child` to end, but not past `deadline`.
+fn wait_for(child: &Child, deadline: Instant) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+    let left = deadline.saturating_duration_since(Instant::now()).as_millis();
+    // u32::MAX would be INFINITE.
+    let millis = u32::try_from(left).unwrap_or(u32::MAX).min(u32::MAX - 1);
+    match unsafe { WaitForSingleObject(child.as_raw_handle(), millis) } {
+        WAIT_OBJECT_0 => Ok(()),
+        WAIT_TIMEOUT => Err(io::Error::new(io::ErrorKind::TimedOut, "the program didn't finish in time")),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// A program `run_hidden` started, together with whatever it starts from then on.
+struct Job(HANDLE);
+
+impl Job {
+    /// None where Windows didn't make one.
+    fn holding(child: &Child) -> Option<Job> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return None;
+        }
+        let job = Job(handle);
+        (unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) } != 0).then_some(job)
+    }
+
+    /// End every program in the job.
+    fn end(&self) {
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        unsafe { TerminateJobObject(self.0, 1) };
+    }
+}
+
+impl Drop for Job {
+    /// The programs keep running: only `end` ends them.
+    fn drop(&mut self) {
+        close_handle(self.0);
+    }
 }
 
 /// Text a console program printed in the console's code page, as schtasks does.
@@ -984,6 +1045,38 @@ mod tests {
         let running = runs_a_program(console.id());
         console.wait().unwrap();
         assert!(running, "cmd.exe ran ping.exe");
+    }
+
+    #[test]
+    fn a_hidden_program_gives_its_output_and_exit_code() {
+        let args = ["/c", "echo", "out&", "echo", "err", "1>&2&", "exit", "3"];
+        let output = run_hidden(&system32("cmd.exe"), &args, Duration::from_secs(10)).unwrap();
+        assert_eq!(output.code, Some(3));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "out");
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "err");
+    }
+
+    #[test]
+    fn a_program_that_runs_too_long_is_ended() {
+        let ping = system32("ping.exe");
+        let args = ["/c", ping.to_str().unwrap(), "-n", "30", "127.0.0.1"];
+        let started = Instant::now();
+        let error = run_hidden(&system32("cmd.exe"), &args, Duration::from_millis(500)).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_program_left_running_holds_up_the_output_only_until_the_deadline() {
+        // cmd.exe ends at once, and ping.exe goes on for half a minute with cmd.exe's output.
+        let ping = system32("ping.exe");
+        let args = ["/c", "echo", "done&", "start", "", "/b", ping.to_str().unwrap(), "-n", "30", "127.0.0.1"];
+        let started = Instant::now();
+        let output = run_hidden(&system32("cmd.exe"), &args, Duration::from_secs(2)).unwrap();
+        let took = started.elapsed();
+        assert_eq!(output.code, Some(0));
+        assert!(String::from_utf8_lossy(&output.stdout).starts_with("done"));
+        assert!(took >= Duration::from_millis(1900) && took < Duration::from_secs(5), "{took:?}");
     }
 
     #[test]
