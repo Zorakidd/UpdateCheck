@@ -382,7 +382,13 @@ pub struct App {
     storage: Option<(String, u64, u64)>,
     registry: Registry,
     temp: checklist::TempFiles,
+    /// Whether the app starts with Windows, or is about to while a change is made.
     autostart: bool,
+    /// The change to starting with Windows being made, and whether it turns it on. Task Scheduler can take a
+    /// while to answer.
+    autostart_change: Option<Task<(bool, Result<(), String>)>>,
+    /// The change asked for while another was being made, which is made next.
+    autostart_next: Option<bool>,
     /// Whether each vendor's graphics app is installed, found out once until the window gets the focus back.
     vendor_apps: BTreeMap<Vendor, Option<VendorApp>>,
     stale: Vec<Stale>,
@@ -455,6 +461,8 @@ impl App {
             registry: Registry::read(),
             temp: checklist::TempFiles::default(),
             autostart: system::autostart_enabled(),
+            autostart_change: None,
+            autostart_next: None,
             vendor_apps: BTreeMap::new(),
             stale: Vec::new(),
             consoles: Vec::new(),
@@ -670,18 +678,51 @@ impl App {
         self.push_dialog(Dialog::Message { title: title.into(), body: body.into() });
     }
 
+    /// Turns starting with Windows on or off, or moves the daily check to the hour set, on a thread of its own.
+    /// The switch moves at once.
     fn set_autostart(&mut self, enabled: bool) {
+        self.autostart = enabled;
+        if self.autostart_change.is_some() {
+            self.autostart_next = Some(enabled);
+            return;
+        }
         let hour = self.state.settings.hour;
-        let result = if enabled { system::enable_autostart(hour) } else { system::sync_autostart(false, hour) };
-        if let Err(error) = result {
-            let what = if enabled { "on" } else { "off" };
-            applog::error("autostart", format!("Couldn't turn the automatic reminder {what}: {error}"));
+        self.autostart_change = Some(Task::spawn(&self.ctx, "autostart", move || {
+            let result = if enabled { system::enable_autostart(hour) } else { system::sync_autostart(false, hour) };
+            (enabled, result)
+        }));
+    }
+
+    fn collect_autostart(&mut self) {
+        if let Some(result) = finished(&mut self.autostart_change) {
+            self.autostart_changed(result);
+        }
+    }
+
+    /// Takes in how a change to starting with Windows went, and makes the one asked for meanwhile.
+    fn autostart_changed(&mut self, result: Option<(bool, Result<(), String>)>) {
+        let error = match result {
+            Some((_, Ok(()))) => None,
+            Some((enabled, Err(error))) => {
+                let what = if enabled { "on" } else { "off" };
+                applog::error("autostart", format!("Couldn't turn the automatic reminder {what}: {error}"));
+                Some(error)
+            }
+            None => {
+                applog::error("autostart", "Changing the automatic reminder stopped unexpectedly");
+                Some("It stopped unexpectedly. The log has the details.".to_owned())
+            }
+        };
+        if let Some(error) = error {
             self.message("Couldn't change the automatic reminder", error);
         }
         self.autostart = system::autostart_enabled();
         // Remembered so the app doesn't ask again on its next start.
         self.state.settings.autostart = Some(self.autostart);
         self.save();
+        if let Some(enabled) = self.autostart_next.take() {
+            self.set_autostart(enabled);
+        }
     }
 
     /// The tabs shown, which leave out Set up unless it is turned on in Settings.
@@ -808,11 +849,10 @@ impl App {
                 settings.hour = hour;
                 // An earlier day or hour can mean a new week has already begun.
                 self.new_week_if_due();
+                self.save();
                 if system::is_release() && self.autostart {
-                    // The daily check moves to the new hour. This saves, too.
+                    // The daily check moves to the new hour.
                     self.set_autostart(true);
-                } else {
-                    self.save();
                 }
             }
             Action::Appearance(appearance) => {
@@ -1162,6 +1202,7 @@ impl eframe::App for App {
         self.collect_temp_files();
         self.collect_info();
         self.collect_settings();
+        self.collect_autostart();
         self.collect_usb();
         self.collect_devices();
         self.poll_consoles();
@@ -1237,6 +1278,15 @@ impl eframe::App for App {
         self.typing = ctx.egui_wants_keyboard_input();
         self.popup_open = ctx.any_popup_open();
         self.schedule_repaint(&ctx);
+    }
+
+    fn on_exit(&mut self) {
+        // A change to starting with Windows isn't cut off halfway, with the daily task made but no sign-in entry
+        // that would remove it again.
+        while let Some(task) = self.autostart_change.take() {
+            let result = task.receiver.recv().ok();
+            self.autostart_changed(result);
+        }
     }
 }
 
