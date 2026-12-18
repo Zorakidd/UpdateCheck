@@ -296,7 +296,8 @@ pub fn end_processes(name: &str) -> io::Result<usize> {
             0 => failed = Some(io::Error::last_os_error()),
             _ => ended += 1,
         }
-        close_handle(process);
+        // SAFETY: `process` was opened above and isn't used after this.
+        unsafe { close_handle(process) };
         false
     });
     failed.map_or(Ok(ended), Err)
@@ -819,7 +820,8 @@ impl Job {
 impl Drop for Job {
     /// The programs keep running: only `end` ends them.
     fn drop(&mut self) {
-        close_handle(self.0);
+        // SAFETY: A job is only made from an open handle, and only this closes it, once.
+        unsafe { close_handle(self.0) };
     }
 }
 
@@ -901,8 +903,11 @@ pub fn shell_execute(verb: &str, file: &str, parameters: Option<&str>) -> Result
     Ok(())
 }
 
-pub fn close_handle(handle: HANDLE) {
-    // SAFETY: Each caller passes a handle it owns and no longer uses, and closes it only this once.
+/// # Safety
+///
+/// `handle` is open and the caller's own, and nothing uses or closes it afterwards.
+unsafe fn close_handle(handle: HANDLE) {
+    // SAFETY: The caller vouches for the handle.
     unsafe { CloseHandle(handle) };
 }
 
@@ -1013,7 +1018,8 @@ pub fn run_elevated(program: &Path, parameters: &str, timeout: Duration) -> Resu
     let mut code = 0u32;
     // SAFETY: The process handle is still open, and `code` is a local out-parameter.
     let finished = waited == WAIT_OBJECT_0 && unsafe { GetExitCodeProcess(info.hProcess, &mut code) } != 0;
-    close_handle(info.hProcess);
+    // SAFETY: The process handle is ours, as above, and isn't used after this.
+    unsafe { close_handle(info.hProcess) };
     Ok(finished.then_some(code))
 }
 
@@ -1098,7 +1104,8 @@ unsafe impl Send for InstanceLock {}
 impl Drop for InstanceLock {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            close_handle(self.0);
+            // SAFETY: The handle is the lock's own, from CreateMutexW, and only this closes it, once.
+            unsafe { close_handle(self.0) };
         }
     }
 }
@@ -1117,7 +1124,8 @@ fn claim(name: &str) -> Option<InstanceLock> {
     // A copy started as administrator holds a lock that this one may not open.
     if error == ERROR_ALREADY_EXISTS || (handle.is_null() && error == ERROR_ACCESS_DENIED) {
         if !handle.is_null() {
-            close_handle(handle);
+            // SAFETY: CreateMutexW gave this handle to this function, and no lock is made from it.
+            unsafe { close_handle(handle) };
         }
         return None;
     }
@@ -1135,7 +1143,8 @@ fn process_image(process_id: u32) -> Option<PathBuf> {
     let mut length = path.len() as u32;
     // SAFETY: `process` is open with the right this needs, and `length` is the buffer's size in u16s.
     let ok = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length) };
-    close_handle(process);
+    // SAFETY: `process` was opened above and isn't used after this.
+    unsafe { close_handle(process) };
     (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&path[..length as usize])))
 }
 
