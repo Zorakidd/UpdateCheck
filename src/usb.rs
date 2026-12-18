@@ -89,29 +89,53 @@ fn drive_of(path: &Path) -> Option<String> {
 
 /// The drives that must never be erased: the one Windows runs from, the one this app runs from and the one
 /// that holds its checklist.
-pub fn protected_letters() -> Vec<String> {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Protected {
+    /// Their drive letters, which the script checks again.
+    pub letters: Vec<String>,
+    /// The disks they are on, by number, found through links, mounted folders and substituted drive letters,
+    /// which the letters alone would miss.
+    pub disks: Vec<u32>,
+}
+
+/// None when it can't be told which disk one of them is on. Then no drive is offered, as any could be it.
+pub fn protected() -> Option<Protected> {
+    let places = [system::windows_dir(), system::exe_path(), crate::state::data_file()];
     let mut letters = vec![system::system_drive().to_ascii_uppercase()];
-    letters.extend(drive_of(&system::exe_path()));
-    letters.extend(drive_of(&crate::state::data_file()));
+    let mut disks = Vec::new();
+    for place in &places {
+        letters.extend(drive_of(place));
+        let Some(holding) = hardware::disks_holding(place) else {
+            applog::warning("usb", format!("Couldn't tell which disk {} is on", place.display()));
+            return None;
+        };
+        disks.extend(holding);
+    }
     letters.sort();
     letters.dedup();
-    letters
+    disks.sort_unstable();
+    disks.dedup();
+    Some(Protected { letters, disks })
 }
 
 /// Whether the drive may be offered for a reset: a USB drive or a memory card that neither Windows nor this app
 /// runs from. A memory chip soldered into the PC, as small laptops and tablets have instead of an SSD, is on the
 /// same bus as a card but can't be taken out, and is left.
-pub fn is_candidate(disk: &Disk, protected: &[String]) -> bool {
+pub fn is_candidate(disk: &Disk, protected: &Protected) -> bool {
     let card = matches!(disk.bus, BUS_SD | BUS_MMC) && disk.removable_media;
     (disk.bus == BUS_USB || card)
         && disk.size > 0
-        && !disk.letters().iter().any(|letter| protected.iter().any(|other| other.eq_ignore_ascii_case(letter)))
+        && !protected.disks.contains(&disk.number)
+        && !disk.letters().iter().any(|letter| protected.letters.iter().any(|other| other.eq_ignore_ascii_case(letter)))
 }
 
-/// The USB drives and memory cards that can be reset.
-pub fn candidates() -> Vec<Disk> {
-    let protected = protected_letters();
-    hardware::disks().into_iter().filter(|disk| is_candidate(disk, &protected)).collect()
+/// Why no drive is offered when it can't be told which ones to keep.
+const UNSURE: &str = "Update Check couldn't tell which drive Windows or this app is on";
+
+/// The USB drives and memory cards that can be reset, or why none can.
+pub fn candidates() -> Result<Vec<Disk>, String> {
+    let protected = protected().ok_or_else(|| format!("{UNSURE}, so it offers none to be erased."))?;
+    Ok(hardware::disks().into_iter().filter(|disk| is_candidate(disk, &protected)).collect())
 }
 
 /// Whether two listings are of the same drive, as after its files changed: the same number, size, name, bus and
@@ -226,7 +250,9 @@ fn failure(code: u32, message: &str) -> String {
 /// was swapped for another one since it was picked is never erased. Returns the new drive letter, if Windows
 /// has given it one yet, or that the user said no to administrator rights; `Err` is for failures.
 pub fn reset(picked: &Disk, file_system: FileSystem, label: &str) -> Result<ResetOutcome, String> {
-    let protected = protected_letters();
+    let Some(protected) = protected() else {
+        return Err(format!("{UNSURE}. {NOTHING_CHANGED}"));
+    };
     let still_there = hardware::disks().into_iter().find(|disk| same_disk(disk, picked));
     let Some(disk) = still_there.filter(|disk| is_candidate(disk, &protected)) else {
         return Err(format!("The drive isn't there anymore, or it changed. {NOTHING_CHANGED}"));
@@ -236,7 +262,7 @@ pub fn reset(picked: &Disk, file_system: FileSystem, label: &str) -> Result<Rese
     }
     let message_file = message_file();
     let _ = std::fs::remove_file(&message_file);
-    let script = script(&disk, file_system, label, &protected, &message_file);
+    let script = script(&disk, file_system, label, &protected.letters, &message_file);
     let parameters = format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command {script}");
     applog::info("usb", format!("Resetting disk {} ({}) as {}", disk.number, describe(&disk), file_system.name()));
     let result = system::run_elevated(&system::powershell(), &parameters, Duration::from_secs(600));
@@ -308,7 +334,7 @@ mod tests {
 
     #[test]
     fn only_usb_drives_and_cards_windows_does_not_run_from_are_offered() {
-        let protected = ["C:".to_owned(), "D:".to_owned()];
+        let protected = Protected { letters: vec!["C:".to_owned(), "D:".to_owned()], disks: vec![0, 1] };
         assert!(is_candidate(&stick("E:"), &protected));
         assert!(is_candidate(&Disk { bus: BUS_SD, ..stick("F:") }, &protected));
         assert!(is_candidate(&Disk { bus: BUS_MMC, ..stick("F:") }, &protected));
@@ -317,11 +343,25 @@ mod tests {
         assert!(!is_candidate(&Disk { bus: BUS_NVME, ..stick("E:") }, &protected));
         // A card reader without a card in it.
         assert!(!is_candidate(&Disk { size: 0, volumes: Vec::new(), ..stick("E:") }, &protected));
+        // Windows, or this app, on the stick through a folder it is mounted in, or a letter given with subst.
+        assert!(!is_candidate(&Disk { number: 1, ..stick("E:") }, &protected));
+        assert!(!is_candidate(&Disk { number: 1, volumes: Vec::new(), ..stick("E:") }, &protected));
         // The memory soldered into a small laptop, on the bus cards use.
         assert!(!is_candidate(&Disk { bus: BUS_SD, removable_media: false, ..stick("F:") }, &protected));
         assert!(!is_candidate(&Disk { bus: BUS_MMC, removable_media: false, ..stick("F:") }, &protected));
         // A USB disk whose medium can't be taken out is still a USB disk.
         assert!(is_candidate(&Disk { removable_media: false, ..stick("E:") }, &protected));
+    }
+
+    #[test]
+    fn the_drives_of_windows_and_this_app_are_known() {
+        let protected = protected().expect("the drives Windows and this app are on");
+        let system = system::system_drive().to_ascii_uppercase();
+        assert!(protected.letters.contains(&system), "{protected:?}");
+        let windows = hardware::disks_holding(&system::windows_dir()).unwrap();
+        assert!(!windows.is_empty() && windows.iter().all(|disk| protected.disks.contains(disk)), "{protected:?}");
+        let candidates = candidates().unwrap();
+        assert!(candidates.iter().all(|disk| !protected.disks.contains(&disk.number)), "{candidates:?}");
     }
 
     #[test]

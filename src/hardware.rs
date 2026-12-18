@@ -588,14 +588,56 @@ fn volumes_by_disk() -> HashMap<u32, Vec<Volume>> {
 
 /// The disk a volume is on, unless it spreads over several.
 fn volume_disk(path: &str) -> Option<u32> {
-    let device = open_device(path.trim_end_matches('\\'))?;
-    // VOLUME_DISK_EXTENTS: the number of extents, then the first one, which starts with its disk's number.
-    let mut extents = [0u8; 32];
-    let returned = control(&device, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], &mut extents)?;
-    if returned < 32 || extents[..4] != 1u32.to_le_bytes() {
+    match volume_disks(&open_device(path.trim_end_matches('\\'))?)?.as_slice() {
+        [disk] => Some(*disk),
+        _ => None,
+    }
+}
+
+/// The disks a volume lies on, by number, each once.
+fn volume_disks(volume: &Device) -> Option<Vec<u32>> {
+    // VOLUME_DISK_EXTENTS: the number of extents, then from the eighth byte on the extents, 24 bytes each, which
+    // begin with their disk's number. Room for 32; a volume over more gives none.
+    let mut extents = [0u8; 8 + 24 * 32];
+    let returned = control(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], &mut extents)?;
+    let count = u32::from_le_bytes(extents[..4].try_into().ok()?) as usize;
+    if count == 0 || 8 + count * 24 > returned.min(extents.len()) {
         return None;
     }
-    Some(u32::from_le_bytes(extents[8..12].try_into().ok()?))
+    let mut disks: Vec<u32> = (0..count)
+        .map(|index| 8 + index * 24)
+        .map(|at| u32::from_le_bytes([extents[at], extents[at + 1], extents[at + 2], extents[at + 3]]))
+        .collect();
+    disks.sort_unstable();
+    disks.dedup();
+    Some(disks)
+}
+
+/// The disks that hold `path`, by number, with links, mounted folders and substituted drive letters on the way
+/// followed: none for a network share. A path that doesn't exist yet is where its folder is. None where that
+/// can't be told.
+pub fn disks_holding(path: &std::path::Path) -> Option<Vec<u32>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, VOLUME_NAME_GUID, VOLUME_NAME_NT,
+    };
+    let place = path.ancestors().find(|place| !place.as_os_str().is_empty() && place.exists())?;
+    let file = std::fs::File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        // A folder as well as a file.
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(place)
+        .ok()?;
+    let Ok(real) = system::final_path(&file, VOLUME_NAME_GUID) else {
+        // A share has no volume on this PC, and its device is the redirector's: \Device\Mup\server\share\….
+        let device = system::final_path(&file, VOLUME_NAME_NT).ok()?;
+        return device.to_string_lossy().to_lowercase().starts_with(r"\device\mup\").then(Vec::new);
+    };
+    // \\?\Volume{…}\Users\…, of which the volume is the part up to the brace.
+    let real = real.to_string_lossy();
+    let volume = real.strip_prefix(r"\\?\Volume{").and_then(|rest| rest.find('}')).map(|end| &real[..12 + end])?;
+    volume_disks(&open_device(volume)?)
 }
 
 fn volume(path: &str) -> Volume {
@@ -863,5 +905,48 @@ mod tests {
             disks.iter().any(|disk| disk.letters().iter().any(|letter| letter.eq_ignore_ascii_case(&system))),
             "no disk holds {system}: {disks:?}"
         );
+    }
+
+    #[test]
+    fn the_disks_a_path_is_on_are_found_through_links() {
+        let disks = disks();
+        let on = |letter: &str| -> Vec<u32> {
+            let mut on: Vec<u32> = disks
+                .iter()
+                .filter(|disk| disk.letters().iter().any(|own| own.eq_ignore_ascii_case(letter)))
+                .map(|disk| disk.number)
+                .collect();
+            on.sort_unstable();
+            on
+        };
+        let windows = disks_holding(&system::windows_dir()).expect("the Windows folder's disk");
+        assert_eq!(windows, on(&system::system_drive()));
+
+        let temp = std::env::temp_dir();
+        let held = disks_holding(&temp).expect("the temp folder's disk");
+        assert!(!held.is_empty());
+        // What isn't there yet is where its folder is.
+        assert_eq!(disks_holding(&temp.join("not-there").join("nor-here.txt")), Some(held.clone()));
+
+        // A junction leads to another disk, where there is one this PC keeps its own files on.
+        let Some((letter, number)) = disks
+            .iter()
+            .filter(|disk| !held.contains(&disk.number) && ![BUS_USB, BUS_SD, BUS_MMC].contains(&disk.bus))
+            .find_map(|disk| disk.letters().first().map(|letter| (letter.clone(), disk.number)))
+        else {
+            return;
+        };
+        let link = temp.join(format!("update-check-test-disk-{}", crate::state::new_id()));
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/j"])
+            .arg(&link)
+            .arg(format!("{letter}\\"))
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("cmd");
+        assert!(made.success(), "mklink /j to {letter}");
+        let through = disks_holding(&link.join("not-there"));
+        std::fs::remove_dir(&link).unwrap();
+        assert_eq!(through, Some(vec![number]));
     }
 }

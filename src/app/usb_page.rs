@@ -25,7 +25,9 @@ const LEFT: f32 = 52.0;
 
 pub(super) struct UsbPage {
     drives: Option<Vec<Disk>>,
-    loading: Option<Task<Vec<Disk>>>,
+    /// Why no drive is offered, when that isn't for want of one plugged in.
+    unsure: Option<String>,
+    loading: Option<Task<Result<Vec<Disk>, String>>>,
     /// Whether a drive was plugged in or out, while the page is open: see `drive_signal`.
     watch: Option<Watch<(u32, u32)>>,
     picked: Option<Disk>,
@@ -42,6 +44,7 @@ impl UsbPage {
     pub(super) fn new() -> UsbPage {
         UsbPage {
             drives: None,
+            unsure: None,
             loading: None,
             watch: None,
             picked: None,
@@ -158,9 +161,11 @@ impl App {
         if let Some(drives) = finished(&mut self.usb.loading) {
             let drives = drives.unwrap_or_else(|| {
                 applog::error("usb", "Listing the drives stopped unexpectedly.");
-                Vec::new()
+                Ok(Vec::new())
             });
             let page = &mut self.usb;
+            page.unsure = drives.as_ref().err().cloned();
+            let drives = drives.unwrap_or_default();
             let still = page.picked.as_ref().and_then(|picked| drives.iter().find(|disk| usb::same_disk(picked, disk)));
             match still {
                 // Its files may have changed, which the page says.
@@ -265,10 +270,13 @@ impl App {
         };
         if drives.is_empty() {
             let mut refresh = false;
+            let unsure = self.usb.unsure.clone();
             ui::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let title = "No USB drive or memory card found";
-                let text = "Plug one in. It shows up here by itself.";
+                let (title, text) = match &unsure {
+                    Some(why) => ("No drive can be reset right now", why.as_str()),
+                    None => ("No USB drive or memory card found", "Plug one in. It shows up here by itself."),
+                };
                 let label = if loading { "Looking\u{2026}" } else { "Look again" };
                 refresh =
                     super::button_row(ui, Id::unique("refresh-drives"), title, text, label, Look::Secondary, !loading)
