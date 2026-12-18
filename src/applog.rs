@@ -3,12 +3,18 @@
 
 use std::fmt::Display;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const LIMIT: u64 = 1024 * 1024;
 
-static WRITER: Mutex<Option<std::fs::File>> = Mutex::new(None);
+static WRITER: Mutex<Option<Log>> = Mutex::new(None);
+
+/// The open log, and how long it is.
+struct Log {
+    file: std::fs::File,
+    len: u64,
+}
 
 pub fn log_file() -> PathBuf {
     crate::state::data_file().with_file_name("update-check.log")
@@ -51,19 +57,34 @@ fn write(level: Level, target: &str, message: impl Display) {
         return;
     }
     let Ok(mut writer) = WRITER.lock() else { return };
-    if writer.is_none() {
-        let path = log_file();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > LIMIT) {
-            let _ = std::fs::rename(&path, path.with_file_name("update-check.log.1"));
-        }
-        *writer = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok();
+    append(&mut writer, &log_file(), &line);
+}
+
+/// Add the line, after starting the log anew if it has grown past the limit: when the app starts, and while it
+/// runs too, as it may for weeks.
+fn append(log: &mut Option<Log>, path: &Path, line: &str) {
+    if log.as_ref().is_none_or(|log| log.len > LIMIT) {
+        // Closed before it is renamed.
+        *log = None;
+        *log = open(path);
     }
-    if let Some(file) = writer.as_mut() {
-        let _ = file.write_all(line.as_bytes());
+    if let Some(log) = log.as_mut()
+        && log.file.write_all(line.as_bytes()).is_ok()
+    {
+        log.len += line.len() as u64;
     }
+}
+
+fn open(path: &Path) -> Option<Log> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > LIMIT) {
+        let _ = std::fs::rename(path, path.with_file_name("update-check.log.1"));
+    }
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
+    let len = file.metadata().map_or(0, |metadata| metadata.len());
+    Some(Log { file, len })
 }
 
 /// Log panics, which are bugs, with where they happened. The app shows its own message afterwards.
@@ -91,5 +112,24 @@ mod tests {
         let (time, rest) = text.split_at(23);
         assert!(chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M:%S,%3f").is_ok(), "{time}");
         assert_eq!(rest, " WARNING update_check.updater: Update failed: offline\n");
+    }
+
+    #[test]
+    fn a_log_grown_too_long_is_started_anew_while_the_app_runs() {
+        let folder = std::env::temp_dir().join(format!("update-check-test-log-{}", crate::state::new_id()));
+        let path = folder.join("update-check.log");
+        let mut log = None;
+        append(&mut log, &path, "first\n");
+        append(&mut log, &path, &("x".repeat(LIMIT as usize) + "\n"));
+        // The line that took it past the limit is still in it; the next starts a new one.
+        let grown = std::fs::metadata(&path).map(|metadata| metadata.len());
+        append(&mut log, &path, "next\n");
+        drop(log);
+        let old = std::fs::metadata(path.with_file_name("update-check.log.1")).map(|metadata| metadata.len());
+        let new = std::fs::read_to_string(&path);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(grown.unwrap(), LIMIT + 7);
+        assert_eq!(old.unwrap(), LIMIT + 7);
+        assert_eq!(new.unwrap(), "next\n");
     }
 }
