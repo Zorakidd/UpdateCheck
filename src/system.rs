@@ -959,28 +959,44 @@ pub fn open_url(url: &str) -> Result<(), String> {
     shell_execute("open", url, None).map_err(error_text)
 }
 
-const REPAIR_SCRIPT: &str = "title Repair Windows & echo Step 1 of 2: Repairing the Windows image with DISM... & \
-    DISM /Online /Cleanup-Image /RestoreHealth & echo. & \
-    echo Step 2 of 2: Checking system files with System File Checker... & sfc /scannow & echo. & \
-    echo Finished. If files were repaired, restart the PC.";
-
-const CHECK_FILES_SCRIPT: &str = "title Check system files & \
-    echo Checking system files with System File Checker... & sfc /scannow & echo. & \
-    echo Finished. If files were repaired, restart the PC.";
+/// The commands for the console: DISM's repair of the Windows image first if `repair`, then System File
+/// Checker, both by their full paths.
+fn repair_script(repair: bool) -> String {
+    let sfc = format!(r#""{}" /scannow"#, system32("sfc.exe").display());
+    let finished = "echo. & echo Finished. If files were repaired, restart the PC.";
+    if repair {
+        let dism = format!(r#""{}" /Online /Cleanup-Image /RestoreHealth"#, system32("Dism.exe").display());
+        format!(
+            "title Repair Windows & echo Step 1 of 2: Repairing the Windows image with DISM... & {dism} & echo. & \
+             echo Step 2 of 2: Checking system files with System File Checker... & {sfc} & {finished}"
+        )
+    } else {
+        format!(
+            "title Check system files & echo Checking system files with System File Checker... & {sfc} & {finished}"
+        )
+    }
+}
 
 /// Run DISM and System File Checker as administrator, in a console window that stays open. Returns false if
 /// the user said no to administrator rights.
 pub fn repair_windows() -> Result<bool, String> {
-    run_as_admin_console(REPAIR_SCRIPT)
+    run_as_admin_console(&repair_script(true))
 }
 
 /// Run only System File Checker, the quicker half of the repair, as administrator.
 pub fn check_system_files() -> Result<bool, String> {
-    run_as_admin_console(CHECK_FILES_SCRIPT)
+    run_as_admin_console(&repair_script(false))
+}
+
+/// cmd.exe's command line for a console that runs `script` and stays open. /d leaves out the AutoRun commands
+/// the registry may name, which cmd would otherwise run first, as administrator; the user's own part of the
+/// registry is open to any program the user runs.
+fn admin_console_parameters(script: &str) -> String {
+    format!("/d /k {script}")
 }
 
 fn run_as_admin_console(script: &str) -> Result<bool, String> {
-    match shell_execute("runas", &system32("cmd.exe").to_string_lossy(), Some(&format!("/k {script}"))) {
+    match shell_execute("runas", &system32("cmd.exe").to_string_lossy(), Some(&admin_console_parameters(script))) {
         Ok(()) => Ok(true),
         Err(ERROR_CANCELLED) => Ok(false),
         Err(code) => Err(error_text(code)),
@@ -1369,6 +1385,21 @@ mod tests {
         assert!(!is_uri("winget upgrade --all"));
         assert!(!is_uri(r"C:\Windows"));
         assert!(!is_uri(""));
+    }
+
+    #[test]
+    fn the_repair_console_runs_only_windows_own_programs() {
+        let sfc = format!(r#""{}" /scannow"#, system32("sfc.exe").display());
+        let dism = format!(r#""{}" /Online /Cleanup-Image /RestoreHealth"#, system32("Dism.exe").display());
+        for repair in [true, false] {
+            let parameters = admin_console_parameters(&repair_script(repair));
+            assert!(parameters.starts_with("/d /k title "), "{parameters}");
+            assert!(parameters.contains(&sfc), "{parameters}");
+            assert_eq!(parameters.contains(&dism), repair, "{parameters}");
+            // Never by a bare name, which cmd.exe would first look for in the folder it starts in.
+            assert!(!parameters.contains("& sfc") && !parameters.contains("& DISM"), "{parameters}");
+        }
+        assert!(system32("sfc.exe").is_file() && system32("Dism.exe").is_file());
     }
 
     #[test]
