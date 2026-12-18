@@ -10,7 +10,7 @@ const LIMIT: u64 = 1024 * 1024;
 
 static WRITER: Mutex<Option<Log>> = Mutex::new(None);
 
-/// The open log, and how long it is.
+/// The open log, and how long it counts as: its length, or what went into it since it couldn't be started anew.
 struct Log {
     file: std::fs::File,
     len: u64,
@@ -84,7 +84,9 @@ fn open(path: &Path) -> Option<Log> {
     }
     let file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
     let len = file.metadata().map_or(0, |metadata| metadata.len());
-    Some(Log { file, len })
+    // Still past the limit if it couldn't be renamed, as while another program holds it open without letting
+    // it be. It is tried again once as much again went into it, not before every line.
+    Some(Log { file, len: if len > LIMIT { 0 } else { len } })
 }
 
 /// Log panics, which are bugs, with where they happened. The app shows its own message afterwards.
@@ -131,5 +133,31 @@ mod tests {
         assert_eq!(grown.unwrap(), LIMIT + 7);
         assert_eq!(old.unwrap(), LIMIT + 7);
         assert_eq!(new.unwrap(), "next\n");
+    }
+
+    /// Another program holding the long log open keeps it from being renamed. The lines then go on into it,
+    /// without trying to rename it before each one.
+    #[test]
+    fn a_log_that_cant_be_renamed_is_written_on() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        let folder = std::env::temp_dir().join(format!("update-check-test-log-{}", crate::state::new_id()));
+        let path = folder.join("update-check.log");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&path, "x".repeat(LIMIT as usize + 1)).unwrap();
+        let holder =
+            std::fs::File::options().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(&path).unwrap();
+        let mut log = open(&path);
+        let counted = log.as_ref().map(|log| log.len);
+        drop(holder);
+        // Counted from nothing, so the next line goes on without another try, though the file is long.
+        append(&mut log, &path, "next\n");
+        drop(log);
+        let renamed = path.with_file_name("update-check.log.1").exists();
+        let len = std::fs::metadata(&path).map(|metadata| metadata.len());
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(counted, Some(0));
+        assert!(!renamed);
+        assert_eq!(len.unwrap(), LIMIT + 1 + 5);
     }
 }
