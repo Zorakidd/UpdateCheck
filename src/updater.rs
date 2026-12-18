@@ -1,6 +1,7 @@
 //! Updating itself: the .exe asks GitHub for the latest release and, if it is newer, swaps itself for the
 //! release's .exe after checking it against the SHA-256 digest GitHub publishes for it.
 
+use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -160,17 +161,29 @@ fn install(asset: &Asset, exe: &Path) -> Result<(), String> {
         return Err(format!("the download of {} answered with HTTP status {}", asset.name, response.status));
     }
     verify(&response.body, asset)?;
-    std::fs::write(&new, &response.body).map_err(|error| error.to_string())?;
+    write_to_disk(&new, &response.body).map_err(|error| error.to_string())?;
     // Windows won't overwrite or delete a running .exe, but it does allow renaming it.
     if let Err(error) = std::fs::rename(exe, &old) {
         let _ = std::fs::remove_file(&new);
         return Err(error.to_string());
     }
     if let Err(error) = std::fs::rename(&new, exe) {
-        let _ = std::fs::rename(&old, exe);
-        return Err(error.to_string());
+        return Err(match std::fs::rename(&old, exe) {
+            Ok(()) => error.to_string(),
+            Err(back) => {
+                format!("{error}, and the running version couldn't be put back ({back}): it is {}", old.display())
+            }
+        });
     }
     Ok(())
+}
+
+/// Write `content` to `path` and return only once it is on the disk. A power cut just after the swap could
+/// otherwise leave a broken .exe in the app's place.
+fn write_to_disk(path: &Path, content: &[u8]) -> io::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(content)?;
+    file.sync_all()
 }
 
 /// Reject a truncated, corrupted or non-executable download, and one that can't be checked.
@@ -193,7 +206,9 @@ pub fn verify(content: &[u8], asset: &Asset) -> Result<(), String> {
 
 /// Start the newly installed .exe with the same arguments. The caller exits right after.
 pub fn restart() {
-    let _ = std::process::Command::new(system::exe_path()).args(std::env::args_os().skip(1)).spawn();
+    if let Err(error) = std::process::Command::new(system::exe_path()).args(std::env::args_os().skip(1)).spawn() {
+        applog::error("updater", format!("Couldn't start the new version: {error}"));
+    }
 }
 
 #[cfg(test)]
@@ -287,5 +302,38 @@ mod tests {
         assert_eq!(asset.size, Some(5));
         assert!(parse_release(&release, "9.0").unwrap().is_none());
         assert!(parse_release(&json!({"tag_name": "v9.0.0", "assets": []}), "0.2.0").unwrap().is_none());
+    }
+
+    /// An .exe in a folder of its own, standing in for the running one.
+    fn installed_exe(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("update-check-test-{name}-{}", crate::state::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("UpdateCheck.exe");
+        std::fs::write(&exe, b"MZ running").unwrap();
+        exe
+    }
+
+    #[test]
+    fn a_checked_download_takes_the_place_of_the_exe() {
+        let exe_path = installed_exe("install");
+        let mut asset = asset_for(&exe());
+        asset.url = crate::http::tests::serve(exe(), Duration::ZERO);
+        install(&asset, &exe_path).unwrap();
+        assert_eq!(std::fs::read(&exe_path).unwrap(), exe());
+        assert_eq!(std::fs::read(with_suffix(&exe_path, ".old")).unwrap(), b"MZ running");
+        assert!(!with_suffix(&exe_path, ".new").exists());
+        let _ = std::fs::remove_dir_all(exe_path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_download_that_fails_the_check_leaves_the_exe_alone() {
+        let exe_path = installed_exe("reject");
+        let mut asset = asset_for(&exe());
+        asset.digest = Some(format!("sha256:{}", "0".repeat(64)));
+        asset.url = crate::http::tests::serve(exe(), Duration::ZERO);
+        assert!(install(&asset, &exe_path).unwrap_err().contains("doesn't match"));
+        assert_eq!(std::fs::read(&exe_path).unwrap(), b"MZ running");
+        assert!(!with_suffix(&exe_path, ".old").exists() && !with_suffix(&exe_path, ".new").exists());
+        let _ = std::fs::remove_dir_all(exe_path.parent().unwrap());
     }
 }

@@ -171,14 +171,14 @@ pub fn get(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
     /// The address of a server on this PC that answers one request with `body`: all at once, or one byte every
     /// `pause`.
-    fn serve(body: Vec<u8>, pause: Duration) -> String {
+    pub fn serve(body: Vec<u8>, pause: Duration) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         std::thread::spawn(move || {
