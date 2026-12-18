@@ -2,10 +2,8 @@
 //! changed or opened for a day. Files an app still holds open can't be deleted and are left, and so are links,
 //! which may lead out of the folder.
 
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
-use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
@@ -15,9 +13,8 @@ use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAM
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FileDispositionInfo, FileDispositionInfoEx, GetFinalPathNameByHandleW,
-    SetFileInformationByHandle, VOLUME_NAME_DOS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileDispositionInfo, FileDispositionInfoEx, SetFileInformationByHandle, VOLUME_NAME_DOS,
 };
 
 /// Files this new may belong to an installer that is still running, or one waiting for a restart, even when
@@ -131,7 +128,8 @@ fn delete_inside(inside: &Path, path: &Path) -> io::Result<()> {
     if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::Error::other("a link"));
     }
-    if !final_path(&file)?.starts_with(inside) {
+    // In the form `fs::canonicalize` gives, as `inside` is.
+    if !crate::system::final_path(&file, VOLUME_NAME_DOS)?.starts_with(inside) {
         return Err(io::Error::other("no longer in the temp folder"));
     }
     let handle = file.as_raw_handle();
@@ -154,28 +152,6 @@ fn delete_inside(inside: &Path, path: &Path) -> io::Result<()> {
     match unsafe { SetFileInformationByHandle(handle, FileDispositionInfo, (&raw const info).cast(), size) } {
         0 => Err(io::Error::last_os_error()),
         _ => Ok(()),
-    }
-}
-
-/// Where an open file really is, links on the way followed, in the form [`fs::canonicalize`] gives.
-fn final_path(file: &File) -> io::Result<PathBuf> {
-    let mut buffer = vec![0u16; 512];
-    loop {
-        let len = unsafe {
-            GetFinalPathNameByHandleW(
-                file.as_raw_handle(),
-                buffer.as_mut_ptr(),
-                buffer.len() as u32,
-                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
-            )
-        } as usize;
-        match len {
-            0 => return Err(io::Error::last_os_error()),
-            // Without the null at its end.
-            len if len < buffer.len() => return Ok(PathBuf::from(OsString::from_wide(&buffer[..len]))),
-            // Too small, and `len` is the room it needs.
-            len => buffer.resize(len, 0),
-        }
     }
 }
 

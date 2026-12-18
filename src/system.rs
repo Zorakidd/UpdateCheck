@@ -211,6 +211,33 @@ pub fn owned_by_administrators(path: &Path) -> bool {
     unsafe { IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 || IsWellKnownSid(owner, WinLocalSystemSid) != 0 }
 }
 
+/// Where an open file really is, links and mounted folders on the way followed. `volume` is how the path begins:
+/// with its drive letter for VOLUME_NAME_DOS, as [`std::fs::canonicalize`] gives it, with the volume's
+/// \\?\Volume{…} name for VOLUME_NAME_GUID, or with its device for VOLUME_NAME_NT.
+pub fn final_path(file: &std::fs::File, volume: u32) -> io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW};
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let len = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                FILE_NAME_NORMALIZED | volume,
+            )
+        } as usize;
+        match len {
+            0 => return Err(io::Error::last_os_error()),
+            // Without the null at its end.
+            len if len < buffer.len() => return Ok(PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len]))),
+            // Too small, and `len` is the room it needs.
+            len => buffer.resize(len, 0),
+        }
+    }
+}
+
 /// Whether a process is running a program it started, leaving out the host of its console window: for a
 /// console Update Check opened, whether the command typed or given to it is still going.
 pub fn runs_a_program(process_id: u32) -> bool {
