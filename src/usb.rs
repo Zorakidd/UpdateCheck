@@ -167,9 +167,19 @@ pub fn describe(disk: &Disk) -> String {
     parts.join(" · ")
 }
 
-/// Text in PowerShell's single quotes, where only a single quote needs escaping, by doubling it.
+/// Text in PowerShell's single quotes, where only a single quote needs escaping, by doubling it. PowerShell
+/// takes the curly ones for single quotes too, as in a folder named O’Brien, so they are doubled as well.
 fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('\'');
+    for char in text.chars() {
+        if matches!(char, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(char);
+        }
+        quoted.push(char);
+    }
+    quoted.push('\'');
+    quoted
 }
 
 // What the script's exit codes mean.
@@ -182,7 +192,9 @@ const EXIT_READ_ONLY: u32 = 4;
 /// again that the disk is still the USB drive or memory card that was picked, by its number, bus, exact size
 /// and serial number, and that neither Windows nor a protected drive letter is on it. Any error message goes to
 /// `message_file`, since a program run as administrator has no output this app can read. It is written as .NET
-/// does, which lets this app go on reading the file meanwhile; Set-Content wouldn't.
+/// does, which lets this app go on reading the file meanwhile; Set-Content wouldn't. The disk commands come from
+/// Windows' own modules only: the first folder PSModulePath names is in the user's Documents, where any program
+/// could put a module of the same name for PowerShell to load as administrator.
 pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[String], message_file: &Path) -> String {
     let protected: String = protected
         .iter()
@@ -208,7 +220,7 @@ pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[St
     let label = quote(&clean_label(label, file_system));
     let message_file = quote(&message_file.to_string_lossy());
     format!(
-        "$ErrorActionPreference='Stop';$n={number};try{{$d=Get-Disk -Number $n;\
+        "$env:PSModulePath=$PSHOME+'\\Modules';$ErrorActionPreference='Stop';$n={number};try{{$d=Get-Disk -Number $n;\
          if($d.BusType -notin 'USB','SD','MMC' -or $d.Size -ne {size}{serial} -or $d.IsBoot -or $d.IsSystem{protected}){{exit {EXIT_CHANGED}}}\
          if($d.IsReadOnly){{try{{Set-Disk -Number $n -IsReadOnly $false}}catch{{}};if((Get-Disk -Number $n).IsReadOnly){{exit {EXIT_READ_ONLY}}}}}\
          if($d.IsOffline){{Set-Disk -Number $n -IsOffline $false}}\
@@ -224,11 +236,17 @@ pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[St
     )
 }
 
-/// A new, empty file with a name nobody can guess, for the script's error message, made here and to be kept
-/// open until the script is done. The script, as administrator, then writes into the file this app made: while
-/// it is open, nothing can rename or delete it, or the folders it is in, to put a link to some other file in
-/// its place.
-fn message_file() -> std::io::Result<(PathBuf, File)> {
+/// PowerShell's command line for the script, which is one word in double quotes, so spaces in it stay as they
+/// are. The script has no double quotes of its own.
+fn parameters(script: &str) -> String {
+    format!(r#"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "{script}""#)
+}
+
+/// A new, empty file with a name nobody can guess, in `folder`, for the script's error message, made here and to
+/// be kept open until the script is done. The script, as administrator, then writes into the file this app made:
+/// while it is open, nothing can rename or delete it, or the folders it is in, to put a link to some other file
+/// in its place.
+fn message_file(folder: &Path) -> std::io::Result<(PathBuf, File)> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE};
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
@@ -236,7 +254,7 @@ fn message_file() -> std::io::Result<(PathBuf, File)> {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos()),
     );
     hasher.write_u32(std::process::id());
-    let path = std::env::temp_dir().join(format!("UpdateCheck-usb-{:016x}.txt", hasher.finish()));
+    let path = folder.join(format!("UpdateCheck-usb-{:016x}.txt", hasher.finish()));
     // Never a file, or a link, that is there already. Shared for the script's writing, but not for deleting.
     let file = File::options()
         // Making a file needs `write` here, but reading is all the handle is for.
@@ -284,12 +302,11 @@ pub fn reset(picked: &Disk, file_system: FileSystem, label: &str) -> Result<Rese
     if !file_system.fits(disk.size) {
         return Err(format!("{} works only on drives up to 32 GB. {NOTHING_CHANGED}", file_system.name()));
     }
-    let (message_path, mut message_file) =
-        message_file().map_err(|error| format!("Windows couldn't start the reset: {error}. {NOTHING_CHANGED}"))?;
+    let (message_path, mut message_file) = message_file(&std::env::temp_dir())
+        .map_err(|error| format!("Windows couldn't start the reset: {error}. {NOTHING_CHANGED}"))?;
     let script = script(&disk, file_system, label, &protected.letters, &message_path);
-    let parameters = format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command {script}");
     applog::info("usb", format!("Resetting disk {} ({}) as {}", disk.number, describe(&disk), file_system.name()));
-    let result = system::run_elevated(&system::powershell(), &parameters, Duration::from_secs(600));
+    let result = system::run_elevated(&system::powershell(), &parameters(&script), Duration::from_secs(600));
     let code = match result {
         Ok(Some(code)) => code,
         Ok(None) => {
@@ -435,8 +452,10 @@ mod tests {
         assert!(text.contains("-PartitionStyle MBR;") && text.contains("-MbrType IFS;"));
         assert!(text.contains("-FileSystem exFAT -NewFileSystemLabel 'My stick' "));
         assert!(text.contains(r"[IO.File]::WriteAllText('C:\Users\O''Brien\AppData\Local\Temp\m.txt',"));
-        // PowerShell gets the script as plain words on its command line, where double quotes would be eaten.
+        assert!(text.starts_with(r"$env:PSModulePath=$PSHOME+'\Modules';$ErrorActionPreference='Stop';"));
+        // PowerShell gets the script as one word in double quotes, which one in it would end.
         assert!(!text.contains('"'));
+        assert_eq!(parameters("exit 0"), r#"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "exit 0""#);
         assert!(text.len() < 1500, "{} characters is too long for ShellExecute", text.len());
         let big = Disk { size: 4_000_000_000_000, removable_media: false, ..stick("E:") };
         let text = script(&big, FileSystem::Ntfs, "", &protected, Path::new("m.txt"));
@@ -467,6 +486,18 @@ mod tests {
     }
 
     #[test]
+    fn every_kind_of_single_quote_is_doubled() {
+        assert_eq!(quote("plain"), "'plain'");
+        assert_eq!(quote("O'Brien"), "'O''Brien'");
+        assert_eq!(quote("O\u{2019}Brien"), "'O\u{2019}\u{2019}Brien'");
+        assert_eq!(
+            quote("\u{2018}\u{201A}\u{201B}'\u{2019}"),
+            "'\u{2018}\u{2018}\u{201A}\u{201A}\u{201B}\u{201B}''\u{2019}\u{2019}'"
+        );
+        assert_eq!(quote(""), "''");
+    }
+
+    #[test]
     fn a_drive_whose_files_changed_is_still_the_same_drive() {
         let mut later = stick("E:");
         later.volumes[0].space = Some((1_000, 61_000_000_000));
@@ -493,8 +524,8 @@ mod tests {
 
     #[test]
     fn the_message_file_is_made_new_and_stays_in_place_while_open() {
-        let (path, mut file) = message_file().unwrap();
-        let (other, second) = message_file().unwrap();
+        let (path, mut file) = message_file(&std::env::temp_dir()).unwrap();
+        let (other, second) = message_file(&std::env::temp_dir()).unwrap();
         drop(second);
         std::fs::remove_file(&other).unwrap();
         assert_ne!(path, other);
@@ -530,7 +561,9 @@ mod dry_run {
     use std::os::windows::process::CommandExt;
 
     /// Runs the script the way the reset does, but without administrator rights and for a disk that doesn't
-    /// exist, with a size no disk has, so it stops at its first check: `cargo test dry_run -- --ignored`.
+    /// exist, with a size no disk has, so it stops at its first check: `cargo test dry_run -- --ignored`. The
+    /// message file is in a folder named with a curly quote and two spaces, and the first folder PSModulePath
+    /// names holds a Storage module of its own, as a program could plant in the user's Documents.
     #[test]
     #[ignore]
     fn the_script_runs_and_reports_errors() {
@@ -544,22 +577,44 @@ mod dry_run {
             solid_state: None,
             volumes: Vec::new(),
         };
-        let (message_path, mut message_file) = super::message_file().unwrap();
+        let base = std::env::temp_dir().join(format!("UpdateCheck-test-usb-{}", std::process::id()));
+        let folder = base.join("O\u{2019}Brien  x");
+        let planted = base.join(r"Modules\Storage");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&planted).unwrap();
+        let marker = base.join("planted.txt");
+        std::fs::write(
+            planted.join("Storage.psm1"),
+            format!("function Get-Disk {{ [IO.File]::WriteAllText('{}', 'x'); throw 'planted' }}", marker.display()),
+        )
+        .unwrap();
+        let module_path = format!("{};{}", base.join("Modules").display(), std::env::var("PSModulePath").unwrap());
+        let run = |parameters: String| {
+            std::process::Command::new(crate::system::powershell())
+                .raw_arg(parameters)
+                .env("PSModulePath", &module_path)
+                .creation_flags(crate::system::CREATE_NO_WINDOW)
+                .status()
+                .unwrap()
+        };
+        // Without the script's first command, PowerShell takes the planted module.
+        run(super::parameters("try{Get-Disk -Number 63}catch{}"));
+        let planted_ran = std::fs::remove_file(&marker).is_ok();
+        let (message_path, mut message_file) = super::message_file(&folder).unwrap();
         let protected = ["C:".to_owned()];
         let script = super::script(&disk, super::FileSystem::ExFat, "x", &protected, &message_path);
-        let status = std::process::Command::new(crate::system::powershell())
-            .raw_arg(format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command {script}"))
-            .creation_flags(crate::system::CREATE_NO_WINDOW)
-            .status()
-            .unwrap();
+        let status = run(super::parameters(&script));
         // Written into the file that was held open all along, which couldn't be deleted meanwhile.
         let held = std::fs::remove_file(&message_path);
         let message = super::read_message(&mut message_file);
         drop(message_file);
-        let _ = std::fs::remove_file(&message_path);
+        let left = marker.exists();
+        let _ = std::fs::remove_dir_all(&base);
         println!("exit {:?}, message {message:?}", status.code());
+        assert!(planted_ran, "the planted module wasn't found, so the test proves nothing");
+        assert!(!left, "the script ran the planted Get-Disk");
         assert_eq!(status.code(), Some(super::EXIT_FAILED as i32));
-        assert!(!message.trim().is_empty());
+        assert!(!message.trim().is_empty() && !message.contains("planted"), "{message}");
         assert!(held.is_err());
     }
 }
