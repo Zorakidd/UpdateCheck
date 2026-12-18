@@ -13,9 +13,9 @@ mod usb_page;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
@@ -160,6 +160,51 @@ impl<T: Send + 'static> Task<T> {
             applog::error("window", format!("Couldn't start {name}: {error}"));
         }
         Task { receiver }
+    }
+}
+
+/// Something cheap to read, such as which drive letters there are, read again every so often on a thread of its
+/// own, which wakes the window only when it changed. The window doesn't have to draw itself every second to look.
+struct Watch<T> {
+    /// What was read last, if it changed since the window took it.
+    changed: Arc<Mutex<Option<T>>>,
+    /// Dropped with the watch, which ends its thread.
+    _stop: Sender<()>,
+}
+
+impl<T: PartialEq + Clone + Send + 'static> Watch<T> {
+    /// Starts watching what `read` reads. It is read once right here, so a change any time after this call is
+    /// noticed.
+    fn start(
+        ctx: &egui::Context,
+        name: &str,
+        every: Duration,
+        mut read: impl FnMut() -> T + Send + 'static,
+    ) -> Watch<T> {
+        let (stop, stopped) = channel::<()>();
+        let changed = Arc::new(Mutex::new(None));
+        let shared = Arc::clone(&changed);
+        let ctx = ctx.clone();
+        let mut last = read();
+        let started = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+            while stopped.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
+                let now = read();
+                if now != last {
+                    last = now.clone();
+                    *shared.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+                    ctx.request_repaint();
+                }
+            }
+        });
+        if let Err(error) = started {
+            applog::error("window", format!("Couldn't start {name}: {error}"));
+        }
+        Watch { changed, _stop: stop }
+    }
+
+    /// What it reads now, if that changed since this was last asked.
+    fn changed(&self) -> Option<T> {
+        self.changed.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
 
@@ -417,13 +462,18 @@ impl App {
         if app.apps_shown() {
             app.start_scan();
         }
-        // A test of a debug build opens a tab straight away, by its name, from UPDATE_CHECK_TAB="PC info".
+        // A test of a debug build opens a tab or page straight away, by its name, from UPDATE_CHECK_TAB="PC info"
+        // or UPDATE_CHECK_TAB="Devices".
         if cfg!(debug_assertions)
-            && let Some(tab) = std::env::var("UPDATE_CHECK_TAB")
-                .ok()
-                .and_then(|name| app.tabs().into_iter().find(|tab| tab.name() == name))
+            && let Ok(name) = std::env::var("UPDATE_CHECK_TAB")
         {
-            app.show_tab(tab);
+            if let Some(tab) = app.tabs().into_iter().find(|tab| tab.name() == name) {
+                app.show_tab(tab);
+            } else if let Some(page) =
+                [Page::Settings, Page::Usb, Page::Devices].into_iter().find(|page| format!("{page:?}") == name)
+            {
+                app.show_page(page);
+            }
         }
         app
     }
@@ -1065,11 +1115,8 @@ impl App {
         if !self.consoles.is_empty() {
             consider(Some(self.consoles_checked + CONSOLE_POLL));
         }
-        if self.page == Page::Usb {
-            consider(self.usb_poll_at());
-        }
         if self.page == Page::Devices {
-            consider(Some(self.devices_poll_at()));
+            consider(self.devices_poll_at());
         }
         ctx.request_repaint_after(next.saturating_duration_since(now));
     }
@@ -1451,6 +1498,37 @@ mod tests {
         assert_eq!(scrolled.delta(Key::End), 900.0);
         assert_eq!(Scrolled { offset: 900.0, ..scrolled }.delta(Key::PageDown), 100.0);
         assert_eq!(Scrolled::default().delta(Key::PageDown), 0.0);
+    }
+
+    #[test]
+    fn a_watch_tells_each_change_once_and_stops_with_the_page() {
+        use std::sync::atomic::AtomicU32;
+        let value = Arc::new(AtomicU32::new(1));
+        let reads = Arc::new(AtomicU32::new(0));
+        let (shared, counted) = (Arc::clone(&value), Arc::clone(&reads));
+        let every = Duration::from_millis(5);
+        let watch = Watch::start(&egui::Context::default(), "test-watch", every, move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            shared.load(Ordering::SeqCst)
+        });
+        std::thread::sleep(every * 10);
+        assert_eq!(watch.changed(), None, "nothing changed yet");
+
+        value.store(2, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut seen = None;
+        while seen.is_none() && Instant::now() < deadline {
+            std::thread::sleep(every);
+            seen = watch.changed();
+        }
+        assert_eq!(seen, Some(2));
+        assert_eq!(watch.changed(), None, "told only once");
+
+        drop(watch);
+        std::thread::sleep(every * 20);
+        let after = reads.load(Ordering::SeqCst);
+        std::thread::sleep(every * 20);
+        assert_eq!(reads.load(Ordering::SeqCst), after, "the thread ended with the watch");
     }
 
     #[test]

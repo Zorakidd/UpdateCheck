@@ -2,7 +2,7 @@
 //! then confirm twice that what is on it may go. Only drives that can be reset are offered, and the reset looks
 //! the drive up again before it erases anything.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui;
 use egui::{
@@ -10,7 +10,7 @@ use egui::{
 };
 
 use super::checklist::capitalized;
-use super::{Action, App, Page, Task, finished};
+use super::{Action, App, Page, Task, Watch, finished};
 use crate::hardware::Disk;
 use crate::ui::{self, Look};
 use crate::usb::{self, FileSystem, ResetOutcome};
@@ -26,9 +26,8 @@ const LEFT: f32 = 52.0;
 pub(super) struct UsbPage {
     drives: Option<Vec<Disk>>,
     loading: Option<Task<Vec<Disk>>>,
-    /// What said which drives there were when they were last listed: see `drive_signal`.
-    signal: (u32, u32),
-    polled: Instant,
+    /// Whether a drive was plugged in or out, while the page is open: see `drive_signal`.
+    watch: Option<Watch<(u32, u32)>>,
     picked: Option<Disk>,
     file_system: FileSystem,
     name: String,
@@ -44,8 +43,7 @@ impl UsbPage {
         UsbPage {
             drives: None,
             loading: None,
-            signal: (0, 0),
-            polled: Instant::now(),
+            watch: None,
             picked: None,
             file_system: FileSystem::ExFat,
             name: String::new(),
@@ -113,6 +111,8 @@ impl App {
         if self.usb.reset.is_none() {
             self.usb.result = None;
         }
+        // Started before the drives are listed, so nothing plugged in meanwhile is missed.
+        self.usb.watch = Some(Watch::start(&self.ctx, "usb-watch", POLL, drive_signal));
         self.load_drives();
     }
 
@@ -126,24 +126,27 @@ impl App {
         if self.usb.loading.is_some() || self.usb.reset.is_some() {
             return;
         }
-        self.usb.signal = drive_signal();
-        self.usb.polled = Instant::now();
+        // The listing about to start sees whatever changed until now.
+        if let Some(watch) = &self.usb.watch {
+            watch.changed();
+        }
         self.usb.loading = Some(Task::spawn(&self.ctx, "usb drives", usb::candidates));
     }
 
+    /// Lists the drives again once one was plugged in or out. A change during a listing or a reset is left for
+    /// when it is done.
     pub(super) fn usb_poll(&mut self) {
-        let page = &self.usb;
-        if self.page != Page::Usb || page.reset.is_some() || page.loading.is_some() || page.polled.elapsed() < POLL {
+        if self.page != Page::Usb {
+            self.usb.watch = None;
             return;
         }
-        self.usb.polled = Instant::now();
-        if drive_signal() != self.usb.signal {
+        let page = &self.usb;
+        if page.reset.is_some() || page.loading.is_some() {
+            return;
+        }
+        if page.watch.as_ref().is_some_and(|watch| watch.changed().is_some()) {
             self.load_drives();
         }
-    }
-
-    pub(super) fn usb_poll_at(&self) -> Option<Instant> {
-        self.usb.reset.is_none().then(|| self.usb.polled + POLL)
     }
 
     pub(super) fn resetting_drive(&self) -> bool {

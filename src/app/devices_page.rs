@@ -7,14 +7,15 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui::{Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 
-use super::{Action, App, Page, Task, finished};
+use super::{Action, App, Page, Task, Watch, finished};
 use crate::applog;
 use crate::devices::{self, Device, Kind};
 use crate::ui::{self, Look};
 
 /// How often the page looks whether a device was plugged in or out.
 const POLL: Duration = Duration::from_secs(1);
-/// How often it reads the list again anyway, as a Bluetooth device connecting changes no device Windows has.
+/// How often it reads the list again anyway while the window has the focus, as a Bluetooth device connecting
+/// changes no device Windows has. Coming back to the window reads it again too.
 const READ_AGAIN: Duration = Duration::from_secs(5);
 /// How long a copy button says it copied.
 const COPIED_FOR: Duration = Duration::from_millis(1500);
@@ -31,9 +32,8 @@ pub(super) struct DevicesPage {
     /// The devices as last listed, or why Windows couldn't list them.
     list: Option<Result<Vec<Device>, String>>,
     loading: Option<Task<Result<Vec<Device>, String>>>,
-    /// What said which devices there were when they were last listed: see `devices::signal`.
-    signal: u32,
-    polled: Instant,
+    /// Whether a device was plugged in or out, while the page is open: see `devices::signal`.
+    watch: Option<Watch<u32>>,
     read: Instant,
     /// What was copied, and until when its button says so.
     pub(super) copied: Option<(Copied, Instant)>,
@@ -41,7 +41,7 @@ pub(super) struct DevicesPage {
 
 impl DevicesPage {
     pub(super) fn new() -> DevicesPage {
-        DevicesPage { list: None, loading: None, signal: 0, polled: Instant::now(), read: Instant::now(), copied: None }
+        DevicesPage { list: None, loading: None, watch: None, read: Instant::now(), copied: None }
     }
 
     fn copied(&self, what: Copied) -> bool {
@@ -51,6 +51,8 @@ impl DevicesPage {
 
 impl App {
     pub(super) fn devices_visited(&mut self) {
+        // Started before the devices are listed, so nothing plugged in meanwhile is missed.
+        self.devices.watch = Some(Watch::start(&self.ctx, "devices-watch", POLL, devices::signal));
         self.load_devices();
     }
 
@@ -65,25 +67,35 @@ impl App {
         if self.devices.loading.is_some() {
             return;
         }
-        let now = Instant::now();
-        self.devices.signal = devices::signal();
-        (self.devices.polled, self.devices.read) = (now, now);
+        // The listing about to start sees whatever changed until now.
+        if let Some(watch) = &self.devices.watch {
+            watch.changed();
+        }
+        self.devices.read = Instant::now();
         self.devices.loading = Some(Task::spawn(&self.ctx, "devices", devices::connected));
     }
 
+    /// Lists the devices again once one was plugged in or out, and every few seconds while the window has the
+    /// focus. A change during a listing is left for when it is done.
     pub(super) fn devices_poll(&mut self) {
-        let page = &self.devices;
-        if self.page != Page::Devices || page.loading.is_some() || page.polled.elapsed() < POLL {
+        if self.page != Page::Devices {
+            self.devices.watch = None;
             return;
         }
-        self.devices.polled = Instant::now();
-        if devices::signal() != self.devices.signal || self.devices.read.elapsed() >= READ_AGAIN {
+        let page = &self.devices;
+        if page.loading.is_some() {
+            return;
+        }
+        let plugged = page.watch.as_ref().is_some_and(|watch| watch.changed().is_some());
+        if plugged || (self.focused && page.read.elapsed() >= READ_AGAIN) {
             self.load_devices();
         }
     }
 
-    pub(super) fn devices_poll_at(&self) -> Instant {
-        self.devices.polled + POLL
+    /// When the list is due to be read again: only while the window has the focus, as nobody looks at it
+    /// otherwise.
+    pub(super) fn devices_poll_at(&self) -> Option<Instant> {
+        (self.focused && self.devices.loading.is_none()).then(|| self.devices.read + READ_AGAIN)
     }
 
     pub(super) fn collect_devices(&mut self) {
