@@ -69,6 +69,7 @@ pub fn from_wide(text: &[u16]) -> String {
 /// Windows' own description of an error code, such as "Access is denied."
 pub fn error_text(code: u32) -> String {
     let mut buffer = [0u16; 512];
+    // SAFETY: The size passed is the buffer's in u16s, and with FORMAT_MESSAGE_IGNORE_INSERTS no arguments are read.
     let length = unsafe {
         FormatMessageW(
             FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
@@ -85,6 +86,7 @@ pub fn error_text(code: u32) -> String {
 }
 
 pub fn last_error() -> u32 {
+    // SAFETY: The call only returns a value.
     unsafe { GetLastError() }
 }
 
@@ -95,11 +97,15 @@ pub fn last_error() -> u32 {
 /// `F` must be an `unsafe extern "system" fn` type with the function's exact signature.
 pub unsafe fn system_function<F: Copy>(dll: &str, name: &std::ffi::CStr) -> Option<F> {
     const { assert!(size_of::<F>() == size_of::<usize>()) };
+    // SAFETY: The temporary name ends with a zero and lives until the call returns, and the file handle must be null.
     let module = unsafe { LoadLibraryExW(wide(dll).as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
     if module.is_null() {
         return None;
     }
+    // SAFETY: `module` is loaded and never freed, and a CStr ends with a zero.
     let address = unsafe { GetProcAddress(module, name.as_ptr().cast()) }?;
+    // SAFETY: F is as large as a function pointer, checked above, and the caller vouches that it is this function's
+    // type. The DLL is never unloaded, so the pointer stays valid.
     Some(unsafe { std::mem::transmute_copy(&address) })
 }
 
@@ -109,6 +115,7 @@ pub unsafe fn system_function<F: Copy>(dll: &str, name: &std::ffi::CStr) -> Opti
 /// build.rs.
 pub fn load_dlls_from_system32_only() {
     use windows_sys::Win32::System::LibraryLoader::SetDefaultDllDirectories;
+    // SAFETY: Takes only flags, and LOAD_LIBRARY_SEARCH_SYSTEM32 is one it accepts.
     unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
 }
 
@@ -121,9 +128,11 @@ pub unsafe fn from_wide_pointer(text: *const u16) -> String {
         return String::new();
     }
     let mut length = 0;
+    // SAFETY: The caller promises a zero at the end, and the loop stops at it, so every read is inside the text.
     while unsafe { *text.add(length) } != 0 {
         length += 1;
     }
+    // SAFETY: The `length` units before the zero were all just read, so they are all part of the text.
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) })
 }
 
@@ -134,6 +143,7 @@ pub fn windows_dir() -> PathBuf {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
     let mut buffer = [0u16; 260];
+    // SAFETY: The length passed is the buffer's in u16s.
     let length = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
     // Too long for the buffer, the length returned is the size needed instead.
     if length == 0 || length >= buffer.len() {
@@ -151,9 +161,12 @@ pub fn system32(name: &str) -> PathBuf {
 fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
     let mut path: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `id` is a live GUID, a null token means the current user, and `path` is a local out-parameter.
     let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut path) };
+    // SAFETY: On success `path` is Windows' text ending in a zero, and it is freed only after this copies it.
     let found = (result == 0 && !path.is_null()).then(|| PathBuf::from(unsafe { from_wide_pointer(path) }));
     // The text is the caller's to free, even when the call failed.
+    // SAFETY: The pointer came from SHGetKnownFolderPath and is freed only here; a null one is fine.
     unsafe { windows_sys::Win32::System::Com::CoTaskMemFree(path.cast()) };
     found
 }
@@ -190,6 +203,7 @@ pub fn owned_by_administrators(path: &Path) -> bool {
     let path = wide(path);
     let mut needed = 0u32;
     // Asked with no room, Windows tells how much the owner takes.
+    // SAFETY: The path ends with a zero, and the null buffer comes with a length of 0.
     unsafe { GetFileSecurityW(path.as_ptr(), OWNER_SECURITY_INFORMATION, std::ptr::null_mut(), 0, &mut needed) };
     if needed == 0 {
         return false;
@@ -197,17 +211,20 @@ pub fn owned_by_administrators(path: &Path) -> bool {
     // In u64s, for the alignment the descriptor needs.
     let mut descriptor = vec![0u64; (needed as usize).div_ceil(8)];
     let size = (descriptor.len() * 8) as u32;
+    // SAFETY: The buffer holds `size` bytes, aligned to 8, and the path ends with a zero.
     let read = unsafe {
         GetFileSecurityW(path.as_ptr(), OWNER_SECURITY_INFORMATION, descriptor.as_mut_ptr().cast(), size, &mut needed)
     };
     let mut owner: PSID = std::ptr::null_mut();
     let mut defaulted = 0;
     if read == 0
+        // SAFETY: GetFileSecurityW filled in the descriptor, and both out-parameters are locals.
         || unsafe { GetSecurityDescriptorOwner(descriptor.as_mut_ptr().cast(), &mut owner, &mut defaulted) } == 0
         || owner.is_null()
     {
         return false;
     }
+    // SAFETY: `owner` points into `descriptor`, which is neither changed nor dropped before the function returns.
     unsafe { IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 || IsWellKnownSid(owner, WinLocalSystemSid) != 0 }
 }
 
@@ -220,6 +237,7 @@ pub fn final_path(file: &std::fs::File, volume: u32) -> io::Result<PathBuf> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW};
     let mut buffer = vec![0u16; 512];
     loop {
+        // SAFETY: The handle is borrowed from a live File, and the length passed is the buffer's in u16s.
         let len = unsafe {
             GetFinalPathNameByHandleW(
                 file.as_raw_handle(),
@@ -253,14 +271,17 @@ pub fn end_processes(name: &str) -> io::Result<usize> {
     use windows_sys::Win32::System::Threading::{GetCurrentProcessId, PROCESS_TERMINATE, TerminateProcess};
     let session_of = |process_id: u32| {
         let mut session = 0;
+        // SAFETY: Takes any process id, and `session` is a local out-parameter.
         (unsafe { ProcessIdToSessionId(process_id, &mut session) } != 0).then_some(session)
     };
+    // SAFETY: The call only returns a value.
     let own = session_of(unsafe { GetCurrentProcessId() }).ok_or_else(io::Error::last_os_error)?;
     let (mut ended, mut failed) = (0, None);
     each_process(|process_id, _, program| {
         if !same_name(program, name) || session_of(process_id) != Some(own) {
             return false;
         }
+        // SAFETY: Takes any process id. A null handle is handled, and an open one is closed once below.
         let process = unsafe { OpenProcess(PROCESS_TERMINATE, 0, process_id) };
         if process.is_null() {
             let error = io::Error::last_os_error();
@@ -270,6 +291,7 @@ pub fn end_processes(name: &str) -> io::Result<usize> {
             }
             return false;
         }
+        // SAFETY: `process` is open with PROCESS_TERMINATE and is closed only after this.
         match unsafe { TerminateProcess(process, 1) } {
             0 => failed = Some(io::Error::last_os_error()),
             _ => ended += 1,
@@ -287,20 +309,25 @@ fn each_process(mut visit: impl FnMut(u32, u32, &[u16]) -> bool) -> bool {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
+    // SAFETY: Takes only flags and an id. The snapshot it gives is closed once, at the end.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
         return false;
     }
+    // SAFETY: PROCESSENTRY32W is integers and an array of u16s, for which all zeros are valid.
     let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
     let mut found = false;
+    // SAFETY: The snapshot is open, and `entry` is a local whose `dwSize` holds its size.
     let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
     while more && !found {
         let name = &entry.szExeFile;
         let name = &name[..name.iter().position(|&unit| unit == 0).unwrap_or(name.len())];
         found = visit(entry.th32ProcessID, entry.th32ParentProcessID, name);
+        // SAFETY: The same open snapshot and sized `entry` as for the first one.
         more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
     }
+    // SAFETY: The snapshot is closed here only, after its last use; `visit` never sees it.
     unsafe { CloseHandle(snapshot) };
     found
 }
@@ -374,6 +401,7 @@ fn reg_value(hive: Hive, key: &str, value: &str, flags: u32) -> Option<Vec<u8>> 
     let value = wide(value);
     let mut size = 0u32;
     let flags = flags | RRF_SUBKEY_WOW6464KEY;
+    // SAFETY: Both names end with a zero and outlive the call. With no buffer only the size is asked for.
     let status = unsafe {
         RegGetValueW(
             hive.handle(),
@@ -392,6 +420,7 @@ fn reg_value(hive: Hive, key: &str, value: &str, flags: u32) -> Option<Vec<u8>> 
     for _ in 0..4 {
         let mut data = vec![0u8; size as usize + 8];
         size = data.len() as u32;
+        // SAFETY: `size` is the buffer's length in bytes, and both names end with a zero and outlive the call.
         let status = unsafe {
             RegGetValueW(
                 hive.handle(),
@@ -443,12 +472,14 @@ struct Key(HKEY);
 
 impl Drop for Key {
     fn drop(&mut self) {
+        // SAFETY: A Key is only made from a key Windows just opened, and this is the one place it is closed.
         unsafe { RegCloseKey(self.0) };
     }
 }
 
 fn open_key(hive: Hive, key: &str, access: u32) -> Result<Key, u32> {
     let mut handle: HKEY = std::ptr::null_mut();
+    // SAFETY: The temporary name ends with a zero and lives past the call, and `handle` is a local out-parameter.
     let status = unsafe { RegOpenKeyExW(hive.handle(), wide(key).as_ptr(), 0, access | KEY_WOW64_64KEY, &mut handle) };
     if status == 0 { Ok(Key(handle)) } else { Err(status) }
 }
@@ -464,6 +495,7 @@ pub fn reg_subkeys(hive: Hive, key: &str) -> Vec<String> {
     for index in 0.. {
         let mut name = [0u16; 256];
         let mut length = name.len() as u32;
+        // SAFETY: The key is open for reading, `length` is the buffer's size in u16s, and the other pointers are null.
         let status = unsafe {
             RegEnumKeyExW(
                 key.0,
@@ -492,6 +524,7 @@ pub fn reg_value_names(hive: Hive, key: &str) -> Vec<String> {
     let mut name = vec![0u16; 16_384];
     for index in 0.. {
         let mut length = name.len() as u32;
+        // SAFETY: The key is open for reading, and `length` is set to the buffer's size in u16s before each call.
         let status = unsafe {
             RegEnumValueW(
                 key.0,
@@ -523,6 +556,7 @@ pub fn create_reg_string(hive: Hive, key: &str, value: &str, data: &str) -> io::
 
 fn write_string(key: &Key, value: &str, data: &str) -> io::Result<()> {
     let data = wide(data);
+    // SAFETY: The length is the text's in bytes, its ending zero included, and the value's name ends with a zero.
     let status = unsafe {
         RegSetValueExW(key.0, wide(value).as_ptr(), 0, REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32)
     };
@@ -541,6 +575,8 @@ pub fn create_reg_dword(hive: Hive, key: &str, value: &str, data: u32) -> io::Re
 
 fn create_key(hive: Hive, key: &str) -> io::Result<Key> {
     let mut handle: HKEY = std::ptr::null_mut();
+    // SAFETY: The name ends with a zero and outlives the call, the optional pointers are null, and the new key's
+    // handle lands in a local that only a Key takes over.
     let status = unsafe {
         RegCreateKeyExW(
             hive.handle(),
@@ -559,6 +595,7 @@ fn create_key(hive: Hive, key: &str) -> io::Result<Key> {
 
 /// Deletes a key with everything in it. A key that isn't there is fine.
 pub fn delete_reg_tree(hive: Hive, key: &str) -> io::Result<()> {
+    // SAFETY: The hive is a predefined key, and the temporary name ends with a zero and outlives the call.
     match unsafe { RegDeleteTreeW(hive.handle(), wide(key).as_ptr()) } {
         0 | ERROR_FILE_NOT_FOUND => Ok(()),
         status => Err(os_error(status)),
@@ -569,11 +606,13 @@ pub fn delete_reg_tree(hive: Hive, key: &str) -> io::Result<()> {
 /// side share is left to the last one.
 #[cfg(test)]
 pub fn delete_empty_reg_key(key: &str) {
+    // SAFETY: The temporary name ends with a zero and lives until the call returns.
     unsafe { windows_sys::Win32::System::Registry::RegDeleteKeyW(HKEY_CURRENT_USER, wide(key).as_ptr()) };
 }
 
 fn write_dword(key: &Key, value: &str, data: u32) -> io::Result<()> {
     let data = data.to_le_bytes();
+    // SAFETY: The length given is that of the four local bytes, and the value's name ends with a zero.
     let status = unsafe { RegSetValueExW(key.0, wide(value).as_ptr(), 0, REG_DWORD, data.as_ptr(), data.len() as u32) };
     if status == 0 { Ok(()) } else { Err(os_error(status)) }
 }
@@ -581,6 +620,7 @@ fn write_dword(key: &Key, value: &str, data: u32) -> io::Result<()> {
 /// Sets a binary value, and creates the key first if it doesn't exist yet.
 pub fn create_reg_binary(hive: Hive, key: &str, value: &str, data: &[u8]) -> io::Result<()> {
     let key = create_key(hive, key)?;
+    // SAFETY: Pointer and length come from one slice, and the key is open with KEY_SET_VALUE.
     let status =
         unsafe { RegSetValueExW(key.0, wide(value).as_ptr(), 0, REG_BINARY, data.as_ptr(), data.len() as u32) };
     if status == 0 { Ok(()) } else { Err(os_error(status)) }
@@ -592,6 +632,7 @@ pub fn delete_reg_value(hive: Hive, key: &str, value: &str) -> io::Result<()> {
         Err(ERROR_FILE_NOT_FOUND) => return Ok(()),
         Err(status) => return Err(os_error(status)),
     };
+    // SAFETY: The key is open with KEY_SET_VALUE until `key` drops, and the name ends with a zero.
     match unsafe { RegDeleteValueW(key.0, wide(value).as_ptr()) } {
         0 | ERROR_FILE_NOT_FOUND => Ok(()),
         status => Err(os_error(status)),
@@ -629,6 +670,7 @@ pub fn disk_space(path: &str) -> Option<(u64, u64)> {
         path.push('\\');
     }
     let (mut free, mut total) = (0u64, 0u64);
+    // SAFETY: The temporary path ends with a zero and lives past the call, and the out-parameters are local u64s.
     let ok = unsafe { GetDiskFreeSpaceExW(wide(&path).as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
     (ok != 0).then_some((free, total))
 }
@@ -739,6 +781,7 @@ fn wait_for(child: &Child, deadline: Instant) -> io::Result<()> {
     let left = deadline.saturating_duration_since(Instant::now()).as_millis();
     // u32::MAX would be INFINITE.
     let millis = u32::try_from(left).unwrap_or(u32::MAX).min(u32::MAX - 1);
+    // SAFETY: The process handle belongs to `child`, which is borrowed for the whole wait.
     match unsafe { WaitForSingleObject(child.as_raw_handle(), millis) } {
         WAIT_OBJECT_0 => Ok(()),
         WAIT_TIMEOUT => Err(io::Error::new(io::ErrorKind::TimedOut, "the program didn't finish in time")),
@@ -754,17 +797,21 @@ impl Job {
     fn holding(child: &Child) -> Option<Job> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: Both pointers may be null: an unnamed job with default security.
         let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if handle.is_null() {
             return None;
         }
         let job = Job(handle);
+        // SAFETY: Both handles are open: the job's owned by `job`, which closes it if this fails, and the process's
+        // by the borrowed `child`.
         (unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) } != 0).then_some(job)
     }
 
     /// End every program in the job.
     fn end(&self) {
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        // SAFETY: The job's handle stays open as long as `self` lives.
         unsafe { TerminateJobObject(self.0, 1) };
     }
 }
@@ -781,12 +828,15 @@ pub fn decode_oem(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
     }
+    // SAFETY: Pointer and length come from one slice, assumed shorter than 2 GiB so the i32 is exact. With no
+    // output buffer only the size is worked out.
     let length =
         unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), bytes.len() as i32, std::ptr::null_mut(), 0) };
     if length <= 0 {
         return String::from_utf8_lossy(bytes).into_owned();
     }
     let mut text = vec![0u16; length as usize];
+    // SAFETY: The same input as above, and the output buffer holds the `length` u16s it said it needs.
     unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), bytes.len() as i32, text.as_mut_ptr(), length) };
     String::from_utf16_lossy(&text)
 }
@@ -835,6 +885,7 @@ pub fn shell_execute(verb: &str, file: &str, parameters: Option<&str>) -> Result
     let verb = wide(verb);
     let file = wide(file);
     let parameters = parameters.map(wide);
+    // SAFETY: The struct holds only integers, raw pointers and a union of handles, so all zeros are valid.
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
     info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
@@ -842,6 +893,8 @@ pub fn shell_execute(verb: &str, file: &str, parameters: Option<&str>) -> Result
     info.lpFile = file.as_ptr();
     info.lpParameters = parameters.as_ref().map_or(std::ptr::null(), |parameters| parameters.as_ptr());
     info.nShow = SW_SHOWNORMAL;
+    // SAFETY: `cbSize` is set, and the strings end with a zero and outlive the call. With SEE_MASK_NOASYNC Windows
+    // is done with them when it returns, and without SEE_MASK_NOCLOSEPROCESS it hands out no handle to close.
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         return Err(last_error());
     }
@@ -849,6 +902,7 @@ pub fn shell_execute(verb: &str, file: &str, parameters: Option<&str>) -> Result
 }
 
 pub fn close_handle(handle: HANDLE) {
+    // SAFETY: Each caller passes a handle it owns and no longer uses, and closes it only this once.
     unsafe { CloseHandle(handle) };
 }
 
@@ -938,6 +992,7 @@ pub fn run_elevated(program: &Path, parameters: &str, timeout: Duration) -> Resu
     let verb = wide("runas");
     let file = wide(program);
     let parameters = wide(parameters);
+    // SAFETY: As in shell_execute: integers, raw pointers and a union of handles, all valid as zeros.
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
     info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS;
@@ -945,6 +1000,7 @@ pub fn run_elevated(program: &Path, parameters: &str, timeout: Duration) -> Resu
     info.lpFile = file.as_ptr();
     info.lpParameters = parameters.as_ptr();
     info.nShow = SW_HIDE;
+    // SAFETY: `cbSize` is set, and the three strings end with a zero and live until the function returns.
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         return Err(last_error());
     }
@@ -952,8 +1008,10 @@ pub fn run_elevated(program: &Path, parameters: &str, timeout: Duration) -> Resu
         return Ok(None);
     }
     let milliseconds = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+    // SAFETY: SEE_MASK_NOCLOSEPROCESS made the process handle ours, and it is closed only below.
     let waited = unsafe { WaitForSingleObject(info.hProcess, milliseconds) };
     let mut code = 0u32;
+    // SAFETY: The process handle is still open, and `code` is a local out-parameter.
     let finished = waited == WAIT_OBJECT_0 && unsafe { GetExitCodeProcess(info.hProcess, &mut code) } != 0;
     close_handle(info.hProcess);
     Ok(finished.then_some(code))
@@ -1033,7 +1091,8 @@ fn schtasks(args: &[&str], check: bool) -> Result<(), String> {
 /// app carries on without one: two windows are the worst that can happen.
 pub struct InstanceLock(HANDLE);
 
-// The mutex handle is only closed, from whichever thread drops the lock.
+// SAFETY: A handle belongs to the process, not to a thread, and the mutex is never owned (bInitialOwner is 0). The
+// handle is only closed, from whichever thread drops the lock.
 unsafe impl Send for InstanceLock {}
 
 impl Drop for InstanceLock {
@@ -1051,6 +1110,7 @@ pub fn claim_single_instance() -> Option<InstanceLock> {
 
 fn claim(name: &str) -> Option<InstanceLock> {
     let name = wide(name);
+    // SAFETY: The name ends with a zero and outlives the call, and null security means the default.
     let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     // Read at once, before anything else can change it.
     let error = last_error();
@@ -1066,12 +1126,14 @@ fn claim(name: &str) -> Option<InstanceLock> {
 
 /// The full path of the program a process runs.
 fn process_image(process_id: u32) -> Option<PathBuf> {
+    // SAFETY: Takes any process id. A null handle is handled, and an open one is closed once below.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
     if process.is_null() {
         return None;
     }
     let mut path = [0u16; 1024];
     let mut length = path.len() as u32;
+    // SAFETY: `process` is open with the right this needs, and `length` is the buffer's size in u16s.
     let ok = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length) };
     close_handle(process);
     (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&path[..length as usize])))
@@ -1085,13 +1147,16 @@ pub fn focus_window(title: &str) -> bool {
         found: HWND,
     }
     unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
+        // SAFETY: `data` is the `&mut search` focus_window passed, alive and untouched by it while EnumWindows runs.
         let search = unsafe { &mut *(data as *mut Search) };
         let mut text = [0u16; 256];
+        // SAFETY: The length passed is the buffer's in u16s, and a window that is gone makes the call fail.
         let length = unsafe { GetWindowTextW(window, text.as_mut_ptr(), text.len() as i32) };
         if length <= 0 || String::from_utf16_lossy(&text[..length as usize]) != search.title {
             return 1;
         }
         let mut process_id = 0;
+        // SAFETY: `process_id` is a local out-parameter, and a window that is gone makes the call fail.
         unsafe { GetWindowThreadProcessId(window, &mut process_id) };
         let same_program = process_image(process_id)
             .is_some_and(|image| image.to_string_lossy().eq_ignore_ascii_case(&search.exe.to_string_lossy()));
@@ -1102,10 +1167,13 @@ pub fn focus_window(title: &str) -> bool {
         1
     }
     let mut search = Search { title: title.to_owned(), exe: exe_path(), found: std::ptr::null_mut() };
+    // SAFETY: `visit` has the signature EnumWindows expects and reads `data` as a Search, which this is. `search`
+    // outlives the enumeration, which ends before the call returns.
     unsafe { EnumWindows(Some(visit), &mut search as *mut Search as LPARAM) };
     if search.found.is_null() {
         return false;
     }
+    // SAFETY: These calls take any window handle and fail on one that has closed since it was found.
     unsafe {
         if IsIconic(search.found) != 0 {
             ShowWindow(search.found, SW_RESTORE);
@@ -1119,19 +1187,23 @@ pub fn focus_window(title: &str) -> bool {
 /// disturb for full-screen apps.
 pub fn user_is_busy() -> bool {
     let mut state: QUERY_USER_NOTIFICATION_STATE = 0;
+    // SAFETY: `state` is a local out-parameter of the type asked for.
     let result = unsafe { SHQueryUserNotificationState(&mut state) };
     // QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN and QUNS_PRESENTATION_MODE.
     result >= 0 && matches!(state, 2..=4)
 }
 
 pub fn message_box(text: &str, flags: u32) -> i32 {
+    // SAFETY: Both temporary texts end with a zero and live until the call returns, and the owner window may be null.
     unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(TITLE).as_ptr(), flags) }
 }
 
 /// The window's height in points: as designed, or less on a small screen.
 pub fn window_height(designed: f32) -> f32 {
     let mut area = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: SPI_GETWORKAREA writes one RECT, and the pointer is to a local one.
     let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0) };
+    // SAFETY: The call only returns a value.
     let dpi = unsafe { GetDpiForSystem() }.max(96) as f32;
     if ok == 0 || area.bottom <= area.top {
         return designed;

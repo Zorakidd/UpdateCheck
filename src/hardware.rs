@@ -51,11 +51,13 @@ pub fn memory() -> Memory {
 
 /// The SMBIOS tables as Windows hands them out: a header of 8 bytes, then the structures.
 fn smbios() -> Option<Vec<u8>> {
+    // SAFETY: Without a buffer and with a size of 0, the call only reports the size it needs.
     let size = unsafe { GetSystemFirmwareTable(RSMB, 0, null_mut(), 0) };
     if size == 0 {
         return None;
     }
     let mut buffer = vec![0u8; size as usize];
+    // SAFETY: The buffer is as long as the size passed.
     let written = unsafe { GetSystemFirmwareTable(RSMB, 0, buffer.as_mut_ptr(), size) };
     if written == 0 || written > size {
         return None;
@@ -342,15 +344,18 @@ impl Topology {
 
 pub fn topology() -> Topology {
     let mut length = 0u32;
+    // SAFETY: With no buffer and a length of 0, the call only reports the length it needs.
     unsafe { GetLogicalProcessorInformationEx(RelationAll, null_mut(), &mut length) };
     if length == 0 {
         return Topology::default();
     }
     // The records hold pointer-sized fields, so the buffer is aligned for them.
     let mut buffer = vec![0u64; (length as usize).div_ceil(8)];
+    // SAFETY: The buffer holds at least the `length` bytes passed and is aligned for the records' fields.
     if unsafe { GetLogicalProcessorInformationEx(RelationAll, buffer.as_mut_ptr().cast(), &mut length) } == 0 {
         return Topology::default();
     }
+    // SAFETY: The bytes lie inside `buffer`, which is all initialised and outlives `bytes`.
     let bytes =
         unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), (length as usize).min(buffer.len() * 8)) };
     parse_topology(bytes)
@@ -393,6 +398,7 @@ fn parse_topology(bytes: &[u8]) -> Topology {
 
 /// Logical processors over all processor groups, which a PC with more than 64 has several of.
 pub fn threads() -> usize {
+    // SAFETY: The call only returns a value.
     unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) as usize }
 }
 
@@ -474,6 +480,7 @@ struct Device(HANDLE);
 
 impl Drop for Device {
     fn drop(&mut self) {
+        // SAFETY: A `Device` is only made from a handle that opened, which it owns alone, so this closes it once.
         unsafe { CloseHandle(self.0) };
     }
 }
@@ -481,6 +488,7 @@ impl Drop for Device {
 /// Open a disk or volume for questions only: no access rights are asked for, so no administrator is needed.
 fn open_device(path: &str) -> Option<Device> {
     let path = wide(path);
+    // SAFETY: The path ends with a zero and outlives the call; the security attributes and template may be null.
     let handle = unsafe {
         CreateFileW(path.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut())
     };
@@ -489,6 +497,8 @@ fn open_device(path: &str) -> Option<Device> {
 
 fn control(device: &Device, code: u32, input: &[u8], output: &mut [u8]) -> Option<usize> {
     let mut returned = 0u32;
+    // SAFETY: Each buffer goes with its own length, the handle is open while `device` is borrowed, and it was opened
+    // without overlapped I/O, so the call is over before it returns.
     let ok = unsafe {
         DeviceIoControl(
             device.0,
@@ -568,6 +578,7 @@ fn disk(number: u32, volumes: &mut HashMap<u32, Vec<Volume>>) -> Option<Disk> {
 fn volumes_by_disk() -> HashMap<u32, Vec<Volume>> {
     let mut found: HashMap<u32, Vec<Volume>> = HashMap::new();
     let mut name = [0u16; 260];
+    // SAFETY: The length passed is that of `name` in UTF-16 units.
     let search = unsafe { FindFirstVolumeW(name.as_mut_ptr(), name.len() as u32) };
     if search == INVALID_HANDLE_VALUE {
         return found;
@@ -578,10 +589,12 @@ fn volumes_by_disk() -> HashMap<u32, Vec<Volume>> {
         if let Some(disk) = volume_disk(&path) {
             found.entry(disk).or_default().push(volume(&path));
         }
+        // SAFETY: `search` is still open, and the length is that of `name` in UTF-16 units.
         if unsafe { FindNextVolumeW(search, name.as_mut_ptr(), name.len() as u32) } == 0 {
             break;
         }
     }
+    // SAFETY: The search is closed once, after its last use, with the function meant for it.
     unsafe { FindVolumeClose(search) };
     found
 }
@@ -644,6 +657,7 @@ fn volume(path: &str) -> Volume {
     let path_text = wide(path);
     let mut names = vec![0u16; 1024];
     let mut needed = 0u32;
+    // SAFETY: The volume's name ends with a zero, and `names` is as long as the length passed, in UTF-16 units.
     let paths = if unsafe {
         GetVolumePathNamesForVolumeNameW(path_text.as_ptr(), names.as_mut_ptr(), names.len() as u32, &mut needed)
     } != 0
@@ -654,6 +668,8 @@ fn volume(path: &str) -> Volume {
     };
     let mut label = [0u16; 261];
     let mut file_system = [0u16; 261];
+    // SAFETY: The name ends with a zero, both buffers are as long as the lengths passed in UTF-16 units, and the
+    // fields not wanted are null, which is allowed.
     let read = unsafe {
         GetVolumeInformationW(
             path_text.as_ptr(),

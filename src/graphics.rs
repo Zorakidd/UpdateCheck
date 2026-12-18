@@ -118,12 +118,15 @@ struct DeviceList(isize);
 
 impl Drop for DeviceList {
     fn drop(&mut self) {
+        // SAFETY: A list is only made from a handle that isn't INVALID_HANDLE_VALUE, and only this destroys it, once.
         unsafe { SetupDiDestroyDeviceInfoList(self.0) };
     }
 }
 
 fn device_property(devices: isize, info: &SP_DEVINFO_DATA, property: u32) -> String {
     let mut buffer = [0u16; 1024];
+    // SAFETY: The buffer's size is given in bytes, as the call counts it, `info` is an entry of `devices`, and both
+    // out-parameters left out may be null.
     let found = unsafe {
         SetupDiGetDeviceRegistryPropertyW(
             devices,
@@ -148,6 +151,7 @@ fn parse_driver_date(text: &str) -> Option<NaiveDate> {
 
 /// Every graphics adapter that is present. Takes a few milliseconds.
 pub fn adapters() -> Result<Vec<Adapter>, String> {
+    // SAFETY: The class GUID is a constant, and the enumerator and the window may be null.
     let devices =
         unsafe { SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT) };
     if devices == -1 {
@@ -156,8 +160,10 @@ pub fn adapters() -> Result<Vec<Adapter>, String> {
     let devices = DeviceList(devices);
     let mut found = Vec::new();
     for index in 0.. {
+        // SAFETY: SP_DEVINFO_DATA is only numbers and a GUID, for which all zeroes are a valid value.
         let mut info: SP_DEVINFO_DATA = unsafe { std::mem::zeroed() };
         info.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
+        // SAFETY: `cbSize` is set, and the list stays open until `devices` is dropped after the loop.
         if unsafe { SetupDiEnumDeviceInfo(devices.0, index, &mut info) } == 0 {
             break;
         }

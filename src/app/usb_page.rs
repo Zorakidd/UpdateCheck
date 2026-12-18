@@ -78,8 +78,10 @@ fn drive_signal() -> (u32, u32) {
     };
     use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
     use windows_sys::Win32::System::Ioctl::GUID_DEVINTERFACE_DISK;
+    // SAFETY: The call only returns a value.
     let letters = unsafe { GetLogicalDrives() };
     let mut length = 0u32;
+    // SAFETY: The GUID is a static and the length a local u32; a null device ID asks about all disks.
     let result = unsafe {
         CM_Get_Device_Interface_List_SizeW(
             &mut length,

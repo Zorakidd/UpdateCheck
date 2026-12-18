@@ -138,6 +138,8 @@ fn delete_inside(inside: &Path, path: &Path) -> io::Result<()> {
         | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
     let info = FILE_DISPOSITION_INFO_EX { Flags: flags };
     let size = size_of::<FILE_DISPOSITION_INFO_EX>() as u32;
+    // SAFETY: `handle` belongs to `file`, which is open with DELETE access until the end of the function, and `size`
+    // is that of the struct the class wants, which `info` is.
     if unsafe { SetFileInformationByHandle(handle, FileDispositionInfoEx, (&raw const info).cast(), size) } != 0 {
         return Ok(());
     }
@@ -149,6 +151,7 @@ fn delete_inside(inside: &Path, path: &Path) -> io::Result<()> {
     }
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
     let size = size_of::<FILE_DISPOSITION_INFO>() as u32;
+    // SAFETY: As above, with the older struct and its own size.
     match unsafe { SetFileInformationByHandle(handle, FileDispositionInfo, (&raw const info).cast(), size) } {
         0 => Err(io::Error::last_os_error()),
         _ => Ok(()),

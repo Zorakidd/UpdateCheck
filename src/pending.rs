@@ -287,6 +287,9 @@ fn search_with_com() -> windows::core::Result<WindowsUpdateSearch> {
     use windows::Win32::System::Variant::VT_DATE;
     use windows::core::BSTR;
 
+    // SAFETY: COM is started on this thread of its own and stopped only if it started, after the last interface was
+    // dropped. The date is read only from a VARIANT that says it holds one. An error may still carry an IErrorInfo
+    // past CoUninitialize, which this doesn't yet prevent.
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let result = (|| {

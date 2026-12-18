@@ -110,6 +110,7 @@ impl Tweak {
 fn hide_shortcut_arrows() -> Result<(), String> {
     match system::run_elevated(&system::system32("reg.exe"), &shortcut_arrows_command(), Duration::from_secs(30)) {
         Ok(Some(0)) => {
+            // SAFETY: SHCNE_ASSOCCHANGED takes no items, and both are null.
             unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
             Ok(())
         }
@@ -147,6 +148,8 @@ fn set_under(values: &[(&str, &str, u32)], root: &str) -> std::io::Result<()> {
 fn announce(area: &str) {
     let area = system::wide(area);
     let mut result = 0usize;
+    // SAFETY: `area` ends with a zero and lives until the call returns; other processes get a copy of it. Not safe
+    // yet: a window of this process still handling the message when the second is up could read it once freed.
     unsafe {
         SendMessageTimeoutW(
             HWND_BROADCAST,
@@ -512,10 +515,12 @@ fn ui_language() -> String {
     use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
     let mut count = 0u32;
     let mut length = 0u32;
+    // SAFETY: A null buffer only asks for the length, which goes with the count into local u32s.
     if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, std::ptr::null_mut(), &mut length) } == 0 {
         return String::new();
     }
     let mut buffer = vec![0u16; length as usize];
+    // SAFETY: The buffer has as many u16s as `length` says, which counts characters.
     if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buffer.as_mut_ptr(), &mut length) } == 0 {
         return String::new();
     }

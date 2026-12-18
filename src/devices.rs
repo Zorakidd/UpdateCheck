@@ -156,6 +156,7 @@ pub fn present_ids() -> Result<Vec<String>, String> {
 /// devices Windows has.
 pub fn signal() -> u32 {
     let mut length = 0u32;
+    // SAFETY: No filter text is given, so its pointer is null, and the length is a local u32 for the call to write.
     let result = unsafe { CM_Get_Device_ID_List_SizeW(&mut length, null(), CM_GETIDLIST_FILTER_PRESENT) };
     if result == CR_SUCCESS { length } else { 0 }
 }
@@ -352,6 +353,8 @@ impl Objects {
         };
         let (filters, filter) = if present { (1, &raw const filter) } else { (0, null()) };
         let mut objects = Objects { count: 0, objects: std::ptr::null_mut() };
+        // SAFETY: The keys and the filter, with the boolean it points to and gives the size of, outlive the call. The
+        // counts are theirs, and what comes back is freed by `objects`.
         let result = unsafe {
             DevGetObjects(
                 kind,
@@ -374,6 +377,7 @@ impl Objects {
         let objects: &[DEV_OBJECT] = if self.objects.is_null() {
             &[]
         } else {
+            // SAFETY: DevGetObjects put `count` objects at this address, and they live until `self` is dropped.
             unsafe { std::slice::from_raw_parts(self.objects, self.count as usize) }
         };
         objects.iter().map(|object| Object { object })
@@ -383,6 +387,7 @@ impl Objects {
 impl Drop for Objects {
     fn drop(&mut self) {
         if !self.objects.is_null() {
+            // SAFETY: The objects and their count came from DevGetObjects, and only this frees them, once.
             unsafe { DevFreeObjects(self.count, self.objects) };
         }
     }
@@ -415,7 +420,9 @@ impl Object<'_> {
         if self.object.pszObjectId.is_null() {
             return String::new();
         }
+        // SAFETY: The ID isn't null and ends with a zero, so no read goes past it, and it lives as long as the objects.
         let length = (0..).take_while(|&index| unsafe { *self.object.pszObjectId.add(index) } != 0).count();
+        // SAFETY: The `length` units before the zero were just read one by one.
         String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(self.object.pszObjectId, length) })
     }
 
@@ -424,12 +431,15 @@ impl Object<'_> {
         if self.object.pProperties.is_null() {
             return None;
         }
+        // SAFETY: `pProperties` isn't null and holds `cPropertyCount` properties, which live as long as the objects.
         let properties =
             unsafe { std::slice::from_raw_parts(self.object.pProperties, self.object.cPropertyCount as usize) };
         let property = properties.iter().find(|property| same_key(&property.CompKey.Key, key))?;
         if property.Type != kind || property.Buffer.is_null() {
             return None;
         }
+        // SAFETY: `Buffer` isn't null and holds `BufferSize` bytes, which live as long as the objects and need no
+        // alignment.
         Some(unsafe { std::slice::from_raw_parts(property.Buffer.cast::<u8>(), property.BufferSize as usize) })
     }
 
@@ -461,6 +471,7 @@ impl Object<'_> {
         if bytes.len() < size_of::<GUID>() {
             return None;
         }
+        // SAFETY: The bytes are at least a GUID long, and an unaligned read asks no alignment of them.
         let guid = unsafe { bytes.as_ptr().cast::<GUID>().read_unaligned() };
         Some(guid_text(&guid))
     }

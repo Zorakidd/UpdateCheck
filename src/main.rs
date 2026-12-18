@@ -74,6 +74,7 @@ fn print(text: &str, error: bool) {
     use windows_sys::Win32::System::Console::{
         ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
     };
+    // SAFETY: The call only returns a handle, which isn't ours to close and isn't closed.
     let handle = unsafe { GetStdHandle(if error { STD_ERROR_HANDLE } else { STD_OUTPUT_HANDLE }) };
     if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
         let _ = if error {
@@ -83,6 +84,7 @@ fn print(text: &str, error: bool) {
         };
         return;
     }
+    // SAFETY: The call takes only a number. Failing just means there is no console to borrow.
     if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0
         && let Ok(mut console) = std::fs::OpenOptions::new().write(true).open("CONOUT$")
     {

@@ -24,6 +24,7 @@ struct Handle(*mut c_void);
 impl Drop for Handle {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: The handle came from WinHTTP and belongs to this value alone, so it is closed once, here.
             unsafe { WinHttpCloseHandle(self.0) };
         }
     }
@@ -60,17 +61,22 @@ pub fn get(
 ) -> Result<Response, String> {
     let started = Instant::now();
     let url_text = wide(url);
+    // SAFETY: The struct holds only numbers and pointers, for which all zeros are valid.
     let mut parts: URL_COMPONENTS = unsafe { std::mem::zeroed() };
     parts.dwStructSize = std::mem::size_of::<URL_COMPONENTS>() as u32;
     // Lengths without buffers: WinHTTP points into the address instead of copying.
     parts.dwHostNameLength = u32::MAX;
     parts.dwUrlPathLength = u32::MAX;
     parts.dwExtraInfoLength = u32::MAX;
+    // SAFETY: The address ends with a zero, a length of 0 says so, and the struct's size is set. The pointers it
+    // returns point into `url_text`, which lives to the end of the function.
     check(unsafe { WinHttpCrackUrl(url_text.as_ptr(), 0, 0, &mut parts) })?;
     let slice = |start: *mut u16, length: u32| {
         if start.is_null() {
             String::new()
         } else {
+            // SAFETY: Only called with what WinHttpCrackUrl put in `parts`: a start inside `url_text`, which is
+            // still alive, and a length in UTF-16 units that ends inside it.
             String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(start, length as usize) })
         }
     };
@@ -84,10 +90,13 @@ pub fn get(
     let secure = parts.nScheme == 2;
 
     let agent = wide(USER_AGENT);
+    // SAFETY: The agent's name ends with a zero and outlives the call; null proxy names are what this access type
+    // wants.
     let mut session = Handle(unsafe {
         WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0)
     });
     if session.0.is_null() {
+        // SAFETY: As for the first try; the failed one left a null handle, which is not closed.
         session = Handle(unsafe {
             WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, std::ptr::null(), std::ptr::null(), 0)
         });
@@ -96,12 +105,16 @@ pub fn get(
         return Err(describe(last_error()));
     }
     let milliseconds = timeout.as_millis().min(i32::MAX as u128) as i32;
+    // SAFETY: `session` is an open session handle, and the rest are plain numbers.
     check(unsafe { WinHttpSetTimeouts(session.0, milliseconds, milliseconds, milliseconds, milliseconds) })?;
 
+    // SAFETY: The host name ends with a zero and lives until the call has returned, and `session` is open.
     let connection = Handle(unsafe { WinHttpConnect(session.0, wide(&host).as_ptr(), parts.nPort, 0) });
     if connection.0.is_null() {
         return Err(describe(last_error()));
     }
+    // SAFETY: Verb and path end with a zero and live until the call has returned; the null pointers are WinHTTP's
+    // values for the default version, no referrer and the default types.
     let request = Handle(unsafe {
         WinHttpOpenRequest(
             connection.0,
@@ -119,6 +132,7 @@ pub fn get(
     if !headers.is_empty() {
         let text: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
         let text: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: The length passed is that of `text` in UTF-16 units, which is what WinHTTP counts in.
         check(unsafe {
             WinHttpAddRequestHeaders(
                 request.0,
@@ -128,11 +142,14 @@ pub fn get(
             )
         })?;
     }
+    // SAFETY: The request handle is open, and null with a length of 0 means no extra headers and no body.
     check(unsafe { WinHttpSendRequest(request.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) })?;
+    // SAFETY: The request handle is open, and the reserved pointer is null as it must be.
     check(unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) })?;
 
     let mut status = 0u32;
     let mut size = 4u32;
+    // SAFETY: A numeric query writes one u32: the buffer is `status`, and `size` says 4 bytes.
     check(unsafe {
         WinHttpQueryHeaders(
             request.0,
@@ -147,6 +164,7 @@ pub fn get(
     let mut body = Vec::new();
     loop {
         let mut available = 0u32;
+        // SAFETY: The request handle is open, and `available` is a local u32 for the answer.
         check(unsafe { WinHttpQueryDataAvailable(request.0, &mut available) })?;
         if available == 0 {
             break;
@@ -161,6 +179,7 @@ pub fn get(
         let start = body.len();
         body.resize(start + available as usize, 0);
         let mut read = 0u32;
+        // SAFETY: `body[start..]` was just resized to exactly `available` bytes, the most WinHTTP is told to write.
         check(unsafe { WinHttpReadData(request.0, body[start..].as_mut_ptr().cast(), available, &mut read) })?;
         body.truncate(start + read as usize);
         if read == 0 {

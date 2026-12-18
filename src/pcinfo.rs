@@ -612,6 +612,7 @@ fn named(values: &Values, name: &str) -> String {
 
 fn installed_memory() -> Option<u64> {
     let mut kilobytes = 0u64;
+    // SAFETY: The call only writes the u64 it is given.
     (unsafe { GetPhysicallyInstalledSystemMemory(&mut kilobytes) } != 0 && kilobytes > 0).then_some(kilobytes * 1024)
 }
 
@@ -634,11 +635,13 @@ fn earlier_installs() -> Vec<Option<u32>> {
 /// Windows itself, since an x64 program running on an ARM PC is told it's on x64.
 fn system_type() -> String {
     type IsWow64Process2 = unsafe extern "system" fn(HANDLE, *mut u16, *mut u16) -> BOOL;
+    // SAFETY: The type is the signature of IsWow64Process2: a process, two USHORTs to write, a BOOL back.
     let Some(check) = (unsafe { system::system_function::<IsWow64Process2>("kernel32.dll", c"IsWow64Process2") })
     else {
         return String::new();
     };
     let (mut process, mut native) = (0u16, 0u16);
+    // SAFETY: The pseudo handle of this process needs no closing, and both out-parameters are local u16s.
     if unsafe { check(GetCurrentProcess(), &mut process, &mut native) } == 0 {
         return String::new();
     }
@@ -659,11 +662,14 @@ fn managed_by() -> String {
 fn domain() -> Option<String> {
     let mut name: *mut u16 = null_mut();
     let mut status = 0;
+    // SAFETY: A null server means this PC, and both out-parameters are local and of the types the call writes.
     if unsafe { NetGetJoinInformation(null(), &mut name, &mut status) } != 0 {
         return None;
     }
+    // SAFETY: After a success `name` is null or text ending with a zero, and it is only freed below.
     let domain = (status == NetSetupDomainName).then(|| unsafe { system::from_wide_pointer(name) });
     if !name.is_null() {
+        // SAFETY: NetGetJoinInformation allocated the name, so NetApiBufferFree frees it, once.
         unsafe { NetApiBufferFree(name.cast()) };
     }
     domain
@@ -687,19 +693,25 @@ fn entra_tenant() -> Option<String> {
     type Get = unsafe extern "system" fn(*const u16, *mut *mut JoinInfo) -> i32;
     type Free = unsafe extern "system" fn(*const JoinInfo);
     const DEVICE_JOIN: i32 = 1;
+    // SAFETY: `Get` is the signature of NetGetAadJoinInformation: a tenant ID, a pointer to set, an HRESULT back.
     let get = unsafe { system::system_function::<Get>("netapi32.dll", c"NetGetAadJoinInformation") }?;
+    // SAFETY: `Free` is the signature of NetFreeAadJoinInformation, which returns nothing.
     let free = unsafe { system::system_function::<Free>("netapi32.dll", c"NetFreeAadJoinInformation") }?;
     let mut info: *mut JoinInfo = null_mut();
+    // SAFETY: The tenant ID may be null, and `info` is a local pointer for the call to set.
     if unsafe { get(null(), &mut info) } != 0 || info.is_null() {
         return None;
     }
+    // SAFETY: `info` isn't null, `JoinInfo` is the start of DSREG_JOIN_INFO, and its name is null or ends with a zero.
     let tenant = unsafe { ((*info).join_type == DEVICE_JOIN).then(|| system::from_wide_pointer((*info).tenant_name)) };
+    // SAFETY: `info` came from NetGetAadJoinInformation and is freed once, after the name was copied out of it.
     unsafe { free(info) };
     tenant
 }
 
 fn boot_mode() -> String {
     let mut kind = 0;
+    // SAFETY: The call only writes the FIRMWARE_TYPE it is given.
     let read = unsafe { GetFirmwareType(&mut kind) } != 0;
     match (read, kind) {
         (true, 1) => "Legacy BIOS",
@@ -733,6 +745,7 @@ struct TpmInfo {
 /// administrator.
 fn tpm() -> String {
     let mut info = TpmInfo::default();
+    // SAFETY: `TpmInfo` has the layout of TPM_DEVICE_INFO, and the size given is its own.
     let result = unsafe { Tbsi_GetDeviceInfo(size_of::<TpmInfo>() as u32, (&raw mut info).cast()) };
     match (result, info.tpm_version) {
         (TPM_NOT_FOUND, _) => "Not found, or turned off in the BIOS",

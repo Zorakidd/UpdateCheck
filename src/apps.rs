@@ -1150,6 +1150,7 @@ pub fn in_eea(region: &str) -> bool {
 fn region_code(geo_id: i32) -> Option<String> {
     use windows_sys::Win32::Globalization::{GEO_ISO2, GetGeoInfoW};
     let mut buffer = [0u16; 8];
+    // SAFETY: The buffer's length is given in characters, which are its u16s.
     let length = unsafe { GetGeoInfoW(geo_id, GEO_ISO2, buffer.as_mut_ptr(), buffer.len() as i32, 0) };
     (length > 1).then(|| system::from_wide(&buffer))
 }
