@@ -217,7 +217,8 @@ fn columns(line: &str, from: usize, to: usize) -> String {
 
 /// How many packages winget can upgrade and which, or None if its answer couldn't be read.
 pub fn winget_upgrades() -> Result<Option<Found>, String> {
-    let output = system::run_hidden(&system::winget(), &["upgrade", "--disable-interactivity"], WINGET_TIMEOUT)
+    let winget = system::winget().ok_or_else(|| "winget isn't installed".to_owned())?;
+    let output = system::run_hidden(&winget, &["upgrade", "--disable-interactivity"], WINGET_TIMEOUT)
         .map_err(|error| format!("winget couldn't be run: {error}"))?;
     let text = String::from_utf8_lossy(&output.stdout);
     // winget's own error codes, such as 0x8A15000F, are negative as the 32-bit numbers they are.

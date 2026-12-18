@@ -128,14 +128,21 @@ pub fn system32(name: &str) -> PathBuf {
     windows_dir().join("System32").join(name)
 }
 
+/// A folder of the user's or of Windows', by its known-folder ID, wherever it was moved to.
+fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+    let mut path: *mut u16 = std::ptr::null_mut();
+    let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut path) };
+    let found = (result == 0 && !path.is_null()).then(|| PathBuf::from(unsafe { from_wide_pointer(path) }));
+    // The text is the caller's to free, even when the call failed.
+    unsafe { windows_sys::Win32::System::Com::CoTaskMemFree(path.cast()) };
+    found
+}
+
 /// The user's Downloads folder, wherever it was moved to.
 pub fn downloads_dir() -> Option<PathBuf> {
-    use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
-    let mut path: *mut u16 = std::ptr::null_mut();
-    let result = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, 0, std::ptr::null_mut(), &mut path) };
-    let found = (result == 0 && !path.is_null()).then(|| PathBuf::from(unsafe { from_wide_pointer(path) }));
-    unsafe { windows_sys::Win32::System::Com::CoTaskMemFree(path.cast()) };
-    found.or_else(|| std::env::var_os("USERPROFILE").map(|profile| PathBuf::from(profile).join("Downloads")))
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Downloads)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|profile| PathBuf::from(profile).join("Downloads")))
 }
 
 /// Whether a process is running a program it started, leaving out the host of its console window: for a
@@ -180,15 +187,19 @@ pub fn powershell() -> PathBuf {
     system32(r"WindowsPowerShell\v1.0\powershell.exe")
 }
 
-/// winget, which the App Installer puts among the user's app execution aliases.
-pub fn winget() -> PathBuf {
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let alias = PathBuf::from(local).join(r"Microsoft\WindowsApps\winget.exe");
-        if alias.exists() {
-            return alias;
-        }
-    }
-    PathBuf::from("winget.exe")
+/// winget by its full path: the alias the App Installer puts among the user's app execution aliases, or else
+/// wherever PATH has it. Never by its bare name, which would also find a winget.exe in the folder this app is
+/// in, often Downloads, and run that instead.
+pub fn winget() -> Option<PathBuf> {
+    let local = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData);
+    let alias = local.map(|local| local.join(r"Microsoft\WindowsApps\winget.exe")).filter(|alias| alias.exists());
+    alias.or_else(|| {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("winget.exe"))
+            .find(|winget| winget.exists())
+    })
 }
 
 pub fn exe_path() -> PathBuf {

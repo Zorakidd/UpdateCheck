@@ -453,14 +453,14 @@ pub fn has_vendor(devices: &[String], vendor: &str) -> bool {
     })
 }
 
-/// The command a console runs to install the packages one after another, with winget by its full path.
+/// The command a console runs to install the packages one after another, with winget by its full path. Without
+/// winget, cmd says that it doesn't know the command, which is the truth.
 pub fn install_command(packages: &[String]) -> String {
-    let winget = system::winget();
-    let winget = winget.display();
+    let winget = system::winget().map_or_else(|| "winget".to_owned(), |path| format!("\"{}\"", path.display()));
     let mut parts = vec!["title Install apps".to_owned()];
     for package in packages {
         parts.push(format!(
-            "echo. & echo Installing {package}... & \"{winget}\" install --id {package} --exact --source winget \
+            "echo. & echo Installing {package}... & {winget} install --id {package} --exact --source winget \
              --accept-package-agreements --accept-source-agreements"
         ));
     }
@@ -680,7 +680,13 @@ mod tests {
     fn the_install_command_runs_winget_for_each_package() {
         let command = install_command(&["Valve.Steam".into(), "Discord.Discord".into()]);
         assert!(command.starts_with("title Install apps & "));
-        let winget = format!("\"{}\" install --id ", system::winget().display());
+        let winget = match system::winget() {
+            Some(path) => {
+                assert!(path.is_absolute());
+                format!("& \"{}\" install --id ", path.display())
+            }
+            None => "& winget install --id ".to_owned(),
+        };
         assert_eq!(command.matches(&winget).count(), 2);
         assert!(command.contains("--id Valve.Steam --exact --source winget --accept-package-agreements"));
         assert!(command.find("Valve.Steam").unwrap() < command.find("Discord.Discord").unwrap());
