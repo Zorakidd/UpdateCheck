@@ -755,20 +755,25 @@ pub fn run_hidden(program: &Path, args: &[&str], timeout: Duration) -> io::Resul
     }
     let status = child.wait()?;
     // The output ends once everything that holds it has let go, and a program it started and left running holds it
-    // too. That one gets until the deadline.
+    // too. That one gets until the deadline, and is then ended, after which both outputs get another second.
     let mut output = [Vec::new(), Vec::new()];
+    let mut left = output.len();
+    let mut wait_until = deadline;
     let mut ended = false;
-    for _ in 0..output.len() {
-        let mut next = received.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-        if next.is_err() && !ended {
-            if let Some(job) = &job {
-                job.end();
+    while left > 0 {
+        match received.recv_timeout(wait_until.saturating_duration_since(Instant::now())) {
+            Ok((index, bytes)) => {
+                output[index] = bytes;
+                left -= 1;
             }
-            ended = true;
-            next = received.recv_timeout(Duration::from_secs(1));
-        }
-        if let Ok((index, bytes)) = next {
-            output[index] = bytes;
+            Err(_) if !ended => {
+                if let Some(job) = &job {
+                    job.end();
+                }
+                ended = true;
+                wait_until = Instant::now() + Duration::from_secs(1);
+            }
+            Err(_) => break,
         }
     }
     let [stdout, stderr] = output;
@@ -1294,14 +1299,16 @@ mod tests {
 
     #[test]
     fn a_program_left_running_holds_up_the_output_only_until_the_deadline() {
-        // cmd.exe ends at once, and ping.exe goes on for half a minute with cmd.exe's output.
+        // cmd.exe ends at once, and ping.exe goes on for half a minute with both of cmd.exe's outputs.
         let ping = system32("ping.exe");
-        let args = ["/c", "echo", "done&", "start", "", "/b", ping.to_str().unwrap(), "-n", "30", "127.0.0.1"];
+        let start = ["start", "", "/b", ping.to_str().unwrap(), "-n", "30", "127.0.0.1"];
+        let args = [["/c", "echo", "done&", "echo", "err", "1>&2&"].as_slice(), &start].concat();
         let started = Instant::now();
         let output = run_hidden(&system32("cmd.exe"), &args, Duration::from_secs(2)).unwrap();
         let took = started.elapsed();
         assert_eq!(output.code, Some(0));
         assert!(String::from_utf8_lossy(&output.stdout).starts_with("done"));
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "err");
         assert!(took >= Duration::from_millis(1900) && took < Duration::from_secs(5), "{took:?}");
     }
 
