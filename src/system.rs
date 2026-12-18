@@ -125,11 +125,19 @@ pub unsafe fn from_wide_pointer(text: *const u16) -> String {
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) })
 }
 
-/// Where Windows lives, normally C:\Windows.
+/// Where Windows lives, normally C:\Windows. Asked of Windows rather than read from %SystemRoot%, which the
+/// program that started the app could have pointed anywhere: the programs in System32 are also started with
+/// administrator rights.
 pub fn windows_dir() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .filter(|root| !root.is_empty())
-        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let mut buffer = [0u16; 260];
+    let length = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    // Too long for the buffer, the length returned is the size needed instead.
+    if length == 0 || length >= buffer.len() {
+        return PathBuf::from(r"C:\Windows");
+    }
+    PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length]))
 }
 
 /// A program of Windows', by its full path, so a file of the same name elsewhere on PATH is never run.
@@ -152,6 +160,17 @@ fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
 pub fn downloads_dir() -> Option<PathBuf> {
     known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Downloads)
         .or_else(|| std::env::var_os("USERPROFILE").map(|profile| PathBuf::from(profile).join("Downloads")))
+}
+
+/// The user's roaming AppData folder.
+pub fn roaming_app_data_dir() -> Option<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_RoamingAppData)
+}
+
+/// The folder 64-bit programs are installed to, normally C:\Program Files.
+pub fn program_files_dir() -> PathBuf {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
 }
 
 /// Whether a process is running a program it started, leaving out the host of its console window: for a
@@ -486,7 +505,10 @@ pub fn self_update_allowed() -> bool {
 
 /// The drive Windows is on, such as "C:".
 pub fn system_drive() -> String {
-    std::env::var("SystemDrive").ok().filter(|drive| !drive.is_empty()).unwrap_or_else(|| "C:".to_owned())
+    match windows_dir().components().next() {
+        Some(std::path::Component::Prefix(drive)) => drive.as_os_str().to_string_lossy().into_owned(),
+        _ => "C:".to_owned(),
+    }
 }
 
 /// Free and total bytes of the volume `path` is on.
@@ -996,5 +1018,14 @@ mod tests {
     fn wide_text_round_trips() {
         assert_eq!(from_wide(&wide("Grüße")), "Grüße");
         assert_eq!(wide("C:\\").last(), Some(&0));
+    }
+
+    #[test]
+    fn windows_tells_where_its_folders_are() {
+        assert!(system32("kernel32.dll").is_file(), "{}", windows_dir().display());
+        let drive = system_drive();
+        assert!(drive.len() == 2 && drive.ends_with(':') && windows_dir().starts_with(format!(r"{drive}\")), "{drive}");
+        assert!(program_files_dir().is_dir());
+        assert!(roaming_app_data_dir().is_some_and(|dir| dir.is_dir()));
     }
 }

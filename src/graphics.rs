@@ -549,9 +549,7 @@ pub fn vendor_app(vendor: Vendor) -> Option<VendorApp> {
         // The successor of Intel Graphics Command Center, which no longer tells about new drivers.
         Vendor::Intel => ("Intel Graphics Software", r"Intel\Intel Graphics Software\IntelGraphicsSoftware.exe"),
     };
-    let base =
-        std::env::var_os("ProgramFiles").filter(|path| !path.is_empty()).unwrap_or_else(|| r"C:\Program Files".into());
-    let exe = PathBuf::from(base).join(exe);
+    let exe = system::program_files_dir().join(exe);
     exe.is_file().then_some(VendorApp { name, exe })
 }
 

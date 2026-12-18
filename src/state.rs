@@ -415,9 +415,9 @@ pub fn data_file() -> PathBuf {
             let folder = crate::system::downloads_dir().unwrap_or_else(|| PathBuf::from(".")).join("UpdateCheck");
             // Earlier versions kept it in %APPDATA%\UpdateCheck. Tests leave that folder alone.
             if !cfg!(test)
-                && let Some(appdata) = std::env::var_os("APPDATA")
+                && let Some(appdata) = crate::system::roaming_app_data_dir()
             {
-                move_folder(&PathBuf::from(appdata).join("UpdateCheck"), &folder);
+                move_folder(&appdata.join("UpdateCheck"), &folder);
             }
             folder.join("state.json")
         })
