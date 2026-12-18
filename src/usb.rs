@@ -5,7 +5,9 @@
 //! Windows or this app runs from, and the script that erases checks all of that again itself, as
 //! administrator, right before it does.
 
+use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -179,7 +181,8 @@ const EXIT_READ_ONLY: u32 = 4;
 /// The PowerShell script that erases the drive and sets it up again. Before it touches anything, it checks
 /// again that the disk is still the USB drive or memory card that was picked, by its number, bus, exact size
 /// and serial number, and that neither Windows nor a protected drive letter is on it. Any error message goes to
-/// `message_file`, since a program run as administrator has no output this app can read.
+/// `message_file`, since a program run as administrator has no output this app can read. It is written as .NET
+/// does, which lets this app go on reading the file meanwhile; Set-Content wouldn't.
 pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[String], message_file: &Path) -> String {
     let protected: String = protected
         .iter()
@@ -214,21 +217,42 @@ pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[St
          $p=New-Partition -DiskNumber $n -UseMaximumSize{mbr_type};\
          $p|Format-Volume -FileSystem {file_system} -NewFileSystemLabel {label} -Force -Confirm:$false|Out-Null;\
          try{{$p|Add-PartitionAccessPath -AssignDriveLetter}}catch{{}};exit {EXIT_DONE}}}\
-         catch{{Set-Content -LiteralPath {message_file} -Value $_.Exception.Message -Encoding UTF8;exit {EXIT_FAILED}}}",
+         catch{{[IO.File]::WriteAllText({message_file},$_.Exception.Message);exit {EXIT_FAILED}}}",
         number = disk.number,
         size = disk.size,
         file_system = file_system.name(),
     )
 }
 
-/// A file name nobody can guess, for the script's error message.
-fn message_file() -> PathBuf {
+/// A new, empty file with a name nobody can guess, for the script's error message, made here and to be kept
+/// open until the script is done. The script, as administrator, then writes into the file this app made: while
+/// it is open, nothing can rename or delete it, or the folders it is in, to put a link to some other file in
+/// its place.
+fn message_file() -> std::io::Result<(PathBuf, File)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE};
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u128(
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos()),
     );
     hasher.write_u32(std::process::id());
-    std::env::temp_dir().join(format!("UpdateCheck-usb-{:016x}.txt", hasher.finish()))
+    let path = std::env::temp_dir().join(format!("UpdateCheck-usb-{:016x}.txt", hasher.finish()));
+    // Never a file, or a link, that is there already. Shared for the script's writing, but not for deleting.
+    let file = File::options()
+        // Making a file needs `write` here, but reading is all the handle is for.
+        .write(true)
+        .create_new(true)
+        .access_mode(FILE_GENERIC_READ)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&path)?;
+    Ok((path, file))
+}
+
+/// What the script wrote into its message file, without a mark before UTF-8 if there is one.
+fn read_message(file: &mut File) -> String {
+    let mut bytes = Vec::new();
+    let _ = file.read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_owned()
 }
 
 const NOTHING_CHANGED: &str = "Nothing was erased.";
@@ -260,30 +284,40 @@ pub fn reset(picked: &Disk, file_system: FileSystem, label: &str) -> Result<Rese
     if !file_system.fits(disk.size) {
         return Err(format!("{} works only on drives up to 32 GB. {NOTHING_CHANGED}", file_system.name()));
     }
-    let message_file = message_file();
-    let _ = std::fs::remove_file(&message_file);
-    let script = script(&disk, file_system, label, &protected.letters, &message_file);
+    let (message_path, mut message_file) =
+        message_file().map_err(|error| format!("Windows couldn't start the reset: {error}. {NOTHING_CHANGED}"))?;
+    let script = script(&disk, file_system, label, &protected.letters, &message_path);
     let parameters = format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command {script}");
     applog::info("usb", format!("Resetting disk {} ({}) as {}", disk.number, describe(&disk), file_system.name()));
     let result = system::run_elevated(&system::powershell(), &parameters, Duration::from_secs(600));
-    let message = std::fs::read_to_string(&message_file).unwrap_or_default();
-    let _ = std::fs::remove_file(&message_file);
-    let message = message.trim_start_matches('\u{feff}');
-    match result {
-        Err(system::ERROR_CANCELLED) => Ok(ResetOutcome::Cancelled),
-        Err(code) => Err(format!("Windows couldn't start the reset: {}", system::error_text(code))),
-        Ok(None) => Err("Resetting is taking unusually long. Leave the drive plugged in until its light stops \
-                         blinking, then look for it in File Explorer."
-            .to_owned()),
-        Ok(Some(EXIT_DONE)) => {
-            applog::info("usb", format!("Disk {} was reset", disk.number));
-            Ok(ResetOutcome::Done(new_letter(disk.number)))
+    let code = match result {
+        Ok(Some(code)) => code,
+        Ok(None) => {
+            // The script is still going and may yet write its message, so the file stays open, and in its
+            // place, for as long as this app runs.
+            std::mem::forget(message_file);
+            return Err("Resetting is taking unusually long. Leave the drive plugged in until its light stops \
+                        blinking, then look for it in File Explorer."
+                .to_owned());
         }
-        Ok(Some(code)) => {
-            applog::warning("usb", format!("Resetting disk {} failed with {code}: {}", disk.number, message.trim()));
-            Err(failure(code, message))
+        Err(error) => {
+            drop(message_file);
+            let _ = std::fs::remove_file(&message_path);
+            return match error {
+                system::ERROR_CANCELLED => Ok(ResetOutcome::Cancelled),
+                _ => Err(format!("Windows couldn't start the reset: {}", system::error_text(error))),
+            };
         }
+    };
+    let message = read_message(&mut message_file);
+    drop(message_file);
+    let _ = std::fs::remove_file(&message_path);
+    if code == EXIT_DONE {
+        applog::info("usb", format!("Disk {} was reset", disk.number));
+        return Ok(ResetOutcome::Done(new_letter(disk.number)));
     }
+    applog::warning("usb", format!("Resetting disk {} failed with {code}: {}", disk.number, message.trim()));
+    Err(failure(code, &message))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -400,7 +434,7 @@ mod tests {
         assert!(text.contains("(Get-Partition -DriveLetter D -ErrorAction SilentlyContinue).DiskNumber -eq $n"));
         assert!(text.contains("-PartitionStyle MBR;") && text.contains("-MbrType IFS;"));
         assert!(text.contains("-FileSystem exFAT -NewFileSystemLabel 'My stick' "));
-        assert!(text.contains(r"-LiteralPath 'C:\Users\O''Brien\AppData\Local\Temp\m.txt'"));
+        assert!(text.contains(r"[IO.File]::WriteAllText('C:\Users\O''Brien\AppData\Local\Temp\m.txt',"));
         // PowerShell gets the script as plain words on its command line, where double quotes would be eaten.
         assert!(!text.contains('"'));
         assert!(text.len() < 1500, "{} characters is too long for ShellExecute", text.len());
@@ -458,6 +492,28 @@ mod tests {
     }
 
     #[test]
+    fn the_message_file_is_made_new_and_stays_in_place_while_open() {
+        let (path, mut file) = message_file().unwrap();
+        let (other, second) = message_file().unwrap();
+        drop(second);
+        std::fs::remove_file(&other).unwrap();
+        assert_ne!(path, other);
+        // A file that is there already, or a link in its place, is never taken.
+        assert!(File::options().write(true).create_new(true).open(&path).is_err());
+        // The script can write into it, but nothing can move or delete it until it is closed.
+        std::fs::write(&path, "\u{feff}Zugriff verweigert").unwrap();
+        let moved = std::fs::rename(&path, path.with_extension("old"));
+        let deleted = std::fs::remove_file(&path);
+        let message = read_message(&mut file);
+        drop(file);
+        let _ = std::fs::remove_file(path.with_extension("old"));
+        let _ = std::fs::remove_file(&path);
+        assert!(moved.is_err() && deleted.is_err(), "{moved:?} {deleted:?}");
+        assert_eq!(message, "Zugriff verweigert");
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn failures_say_that_nothing_was_erased() {
         assert!(failure(EXIT_CHANGED, "").ends_with(NOTHING_CHANGED));
         assert!(failure(EXIT_READ_ONLY, "").contains("lock switch"));
@@ -488,18 +544,22 @@ mod dry_run {
             solid_state: None,
             volumes: Vec::new(),
         };
-        let message_file = super::message_file();
+        let (message_path, mut message_file) = super::message_file().unwrap();
         let protected = ["C:".to_owned()];
-        let script = super::script(&disk, super::FileSystem::ExFat, "x", &protected, &message_file);
+        let script = super::script(&disk, super::FileSystem::ExFat, "x", &protected, &message_path);
         let status = std::process::Command::new(crate::system::powershell())
             .raw_arg(format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command {script}"))
             .creation_flags(crate::system::CREATE_NO_WINDOW)
             .status()
             .unwrap();
-        let message = std::fs::read_to_string(&message_file).unwrap_or_default();
-        let _ = std::fs::remove_file(&message_file);
+        // Written into the file that was held open all along, which couldn't be deleted meanwhile.
+        let held = std::fs::remove_file(&message_path);
+        let message = super::read_message(&mut message_file);
+        drop(message_file);
+        let _ = std::fs::remove_file(&message_path);
         println!("exit {:?}, message {message:?}", status.code());
         assert_eq!(status.code(), Some(super::EXIT_FAILED as i32));
-        assert!(!message.trim_start_matches('\u{feff}').trim().is_empty());
+        assert!(!message.trim().is_empty());
+        assert!(held.is_err());
     }
 }
