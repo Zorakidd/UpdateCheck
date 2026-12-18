@@ -674,9 +674,12 @@ const RESUME_VALUE: &str = "DisableCrossDeviceResume";
 const RESUME_DIR: &str = r"SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy";
 /// The original's name while the stub stands in for it.
 const RESUME_ORIGINAL: &str = "CrossDeviceResume.exe.original";
-/// The stub's name until it has been checked, and its name on the way out when Resume is turned on again.
+/// The stub's name until it takes the original's place, and its name on the way out when Resume is turned on again.
 const RESUME_NEW: &str = "CrossDeviceResume.exe.new";
 const RESUME_OLD: &str = "CrossDeviceResume.exe.stub";
+/// The folder the stub is checked in before it comes into the package's folder. Only administrators may read it, as
+/// the stub comes from the user's temporary folder, where a program could put a link to any file in its place.
+const RESUME_CHECK: &str = "CrossDeviceResume.exe.check";
 /// The switch for it in Settings, which on its own leaves CrossDeviceResume.exe running.
 const RESUME_SETTING: &str = r"Software\Microsoft\Windows\CurrentVersion\CrossDeviceResume\Configuration";
 
@@ -880,10 +883,12 @@ fn stub_sha256() -> String {
 
 /// Puts the stub in place of the original, which stays beside it under another name. CrossDeviceResume.exe is one
 /// file with Windows' own copy of it in WinSxS, so writing the stub into it would change that copy too, while a
-/// rename leaves it as it is. The stub is checked against its SHA-256 once it is where only administrators can
-/// write. Exit code 1 if nothing changed, 2 if the stub is in place but the original wasn't given back.
+/// rename leaves it as it is. The stub is checked against its SHA-256 where only administrators can read or write,
+/// and only then gets the rights of the package's folder. Exit code 1 if nothing changed, 2 if the stub is in place
+/// but the original wasn't given back.
 fn turn_off_chain(files: &ResumeFiles, stub: &Path, owners: &Owners) -> String {
     let (exe, original, new) = (quoted(&files.exe), quoted(&files.original), quoted(&files.beside(RESUME_NEW)));
+    let (check, checked) = (quoted(&files.beside(RESUME_CHECK)), quoted(&files.beside(RESUME_CHECK).join(RESUME_NEW)));
     let (stub, certutil, findstr, icacls) =
         (quoted(stub), tool("certutil.exe"), tool("findstr.exe"), tool("icacls.exe"));
     // An original kept from before Windows updated Resume is older than the one in place. Should it stay, the
@@ -892,16 +897,29 @@ fn turn_off_chain(files: &ResumeFiles, stub: &Path, owners: &Owners) -> String {
         true => format!("{} && del /f /q {original} & ", owners.take(&original)),
         false => String::new(),
     };
+    let clean_up = format!("del /f /q {new} >nul 2>&1 & rd /s /q {check} >nul 2>&1");
     format!(
-        "del /f /q {new} >nul 2>&1 & {stale}(copy /y {stub} {new} >nul \
-         && {certutil} -hashfile {new} SHA256 | {findstr} /x /i /l {hash} >nul \
-         && {icacls} {new} /grant {APP_PACKAGES} >nul && {take} && ren {exe} {RESUME_ORIGINAL} && ren {new} {RESUME_EXE} \
-         || ((if not exist {exe} ren {original} {RESUME_EXE}) & del /f /q {new} >nul 2>&1 & {give_exe} & exit 1)) \
-         & ({give_original} || exit 2)",
+        "{clean_up} & {stale}({private} && copy /y {stub} {checked} >nul \
+         && {certutil} -hashfile {checked} SHA256 | {findstr} /x /i /l {hash} >nul \
+         && move /y {checked} {new} >nul && {icacls} {new} /reset >nul && {icacls} {new} /grant {APP_PACKAGES} >nul \
+         && {take} && ren {exe} {RESUME_ORIGINAL} && ren {new} {RESUME_EXE} \
+         || ((if not exist {exe} ren {original} {RESUME_EXE}) & {clean_up} & {give_exe} & exit 1)) \
+         & rd /s /q {check} >nul 2>&1 & ({give_original} || exit 2)",
+        private = private_folder(&check, owners),
         hash = stub_sha256(),
         take = owners.take(&exe),
         give_exe = owners.give_back(&exe),
         give_original = owners.give_back(&original),
+    )
+}
+
+/// Makes a folder that only the administrators, Windows and the files' owner may read or write, and what is made in
+/// it gets the same rights. icacls gets the rights in quotes, as their brackets would end a group of cmd.exe's.
+fn private_folder(folder: &str, owners: &Owners) -> String {
+    let icacls = tool("icacls.exe");
+    format!(
+        r#"md {folder} && {icacls} {folder} /inheritance:r /grant:r "{ADMINISTRATORS}:(OI)(CI)F" "{SYSTEM}:(OI)(CI)F" "{}:(OI)(CI)F" >nul"#,
+        owners.owner,
     )
 }
 
@@ -1727,7 +1745,7 @@ mod tests {
         assert_eq!(read(&swap.files.exe), NOOP_EXE);
         assert_eq!(read(&swap.files.original), ORIGINAL);
         assert_eq!(read(&swap.store), ORIGINAL);
-        assert!(!swap.left(RESUME_NEW));
+        assert!(!swap.left(RESUME_NEW) && !swap.left(RESUME_CHECK));
 
         assert_eq!(swap.turn_on(), 0);
         assert_eq!(read(&swap.files.exe), ORIGINAL);
@@ -1741,7 +1759,41 @@ mod tests {
         std::fs::write(&swap.stub, b"MZ something else").unwrap();
         assert_eq!(swap.turn_off(), 1);
         assert_eq!(read(&swap.files.exe), ORIGINAL);
-        assert!(!swap.files.original.exists() && !swap.left(RESUME_NEW));
+        assert!(!swap.files.original.exists() && !swap.left(RESUME_NEW) && !swap.left(RESUME_CHECK));
+    }
+
+    /// The stub comes from the user's temporary folder, where a program could put a link to any file in its place.
+    /// It is checked where only the administrators may read it, and gets the package folder's rights once it is
+    /// checked.
+    #[test]
+    fn the_stub_is_checked_where_only_administrators_can_read_it() {
+        let swap = Swap::new("resume-check", ORIGINAL);
+        let (folder, owner) = (swap.files.beside(RESUME_CHECK), &swap.owner[1..]);
+        let checked = folder.join(RESUME_NEW);
+        let private = private_folder(&quoted(&folder), &swap.owners());
+        assert_eq!(run(&format!("{private} && copy /y {} {} >nul", quoted(&swap.stub), quoted(&checked))), 0);
+        assert!(rules(&folder).starts_with("D:P"), "{}", rules(&folder));
+        for path in [&folder, &checked] {
+            let rules = rules(path);
+            assert_eq!(rules.matches("(A;").count(), 3, "{rules}");
+            for sid in ["BA", "SY", owner] {
+                assert!(rules.contains(&format!("FA;;;{sid})")), "{sid} in {rules}");
+            }
+        }
+
+        // Users may read the files in the package's folder, the stub too once it is in place.
+        let status = std::process::Command::new(system::system32("icacls.exe"))
+            .arg(swap.files.exe.parent().unwrap())
+            .args(["/grant", "*S-1-5-32-545:(OI)RX"])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        // What an earlier try left is cleaned up first.
+        assert_eq!(swap.turn_off(), 0);
+        assert_eq!(read(&swap.files.exe), NOOP_EXE);
+        assert!(!swap.left(RESUME_CHECK) && !swap.left(RESUME_NEW));
+        assert!(rules(&swap.files.exe).contains("(A;ID;0x1200a9;;;BU)"), "{}", rules(&swap.files.exe));
     }
 
     #[test]
@@ -1753,7 +1805,7 @@ mod tests {
         assert_eq!(swap.turn_off(), 1);
         drop(locked);
         assert_eq!(read(&swap.files.exe), ORIGINAL);
-        assert!(!swap.files.original.exists() && !swap.left(RESUME_NEW));
+        assert!(!swap.files.original.exists() && !swap.left(RESUME_NEW) && !swap.left(RESUME_CHECK));
     }
 
     #[test]
