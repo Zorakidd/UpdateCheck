@@ -1,6 +1,9 @@
 # Each push to main that changes the app is tested, built and published as a release, which the copies
 # people run install within a day. Nobody bumps the version by hand: build.rs makes the number of commits
 # the patch version, so a release is numbered after the commit it was built from.
+#
+# The build runs with a token that can only read, so neither the build scripts of the crates nor the tests
+# can write to the repository. Only the publish job, which runs no code from the repository, may.
 name: Release
 
 on:
@@ -16,24 +19,31 @@ on:
       - ".github/workflows/release.yml"
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The whole history with its tags: the version counts the commits.
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Update Rust
         run: rustup update stable --no-self-update && rustc --version
+
+      - name: Check formatting
+        run: cargo fmt --check
 
       - name: Test
         run: cargo test --locked
@@ -41,23 +51,62 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
-      - name: Publish
+      - name: Version and notes
+        id: release
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          $exe = "target/release/UpdateCheck.exe"
-          $version = (Get-Item $exe).VersionInfo.ProductVersion
-          $tag = "v$version"
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
-            "$tag is out already."
-            exit 0
-          }
+          $version = [version](Get-Item target/release/UpdateCheck.exe).VersionInfo.ProductVersion
+          "version=$version" >> $env:GITHUB_OUTPUT
           $previous = git describe --tags --abbrev=0 --match "v*" 2> $null
           if ($LASTEXITCODE -eq 0) {
             $notes = (git log --no-merges --format="- %s" "$previous..HEAD") -join "`n"
           } else {
             $notes = "The first release."
           }
-          gh release create $tag $exe --title "Update Check $version" --notes $notes --target $env:GITHUB_SHA
+          Set-Content -LiteralPath target/release/notes.md -Value $notes
+          # git describe finding no tag would otherwise fail the step.
+          exit 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            target/release/UpdateCheck.exe
+            target/release/notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    # A run started by hand from another branch is tested and built, but not published. In a job of its own,
+    # so "Re-run failed jobs" after a failed upload publishes the very build that was tested.
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $tag = "v$env:VERSION"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            "$tag is out already."
+            exit 0
+          }
+          # The copies only look at the latest release. One numbered lower, as after history was rewritten,
+          # would become the latest and quietly hold every copy back until the count caught up again.
+          $latest = gh release view --json tagName --jq .tagName 2> $null
+          if ($LASTEXITCODE -eq 0 -and [version]$latest.TrimStart("v") -ge [version]$env:VERSION) {
+            "::error::$tag isn't newer than $latest, the latest release."
+            exit 1
+          }
+          gh release create $tag UpdateCheck.exe --title "Update Check $env:VERSION" --notes-file notes.md --target $env:GITHUB_SHA --latest
