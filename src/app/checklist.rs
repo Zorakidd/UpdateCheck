@@ -8,8 +8,8 @@ use chrono::NaiveDate;
 use eframe::egui;
 use egui::text::LayoutJob;
 use egui::{
-    Color32, CornerRadius, CursorIcon, Galley, Rect, Response, Role, Sense, Stroke, StrokeKind, TextFormat, Ui,
-    Vec2, WidgetInfo, pos2, vec2,
+    Color32, CornerRadius, CursorIcon, Galley, Rect, Response, Role, Sense, Stroke, StrokeKind, TextFormat, Ui, Vec2,
+    WidgetInfo, pos2, vec2,
 };
 
 use super::{Action, App, Task, finished};
@@ -17,8 +17,8 @@ use crate::graphics::{Card, DriverStatus, Vendor};
 use crate::pending::{self, Status};
 use crate::state::{self, State, Step};
 use crate::temp_files::{self, Tally};
-use crate::{applog, system};
 use crate::ui::{self, Look, Palette};
+use crate::{applog, system};
 
 /// Where a card's text begins, right of its check box.
 const LEFT: f32 = 50.0;
@@ -197,7 +197,8 @@ impl App {
         let found = |nothing: bool| if nothing { Status::NothingPending } else { Status::Pending(1) };
         match id {
             state::GRAPHICS_STEP => {
-                let statuses: Vec<DriverStatus> = self.drivers.cards.iter().map(|card| self.drivers.status(card)).collect();
+                let statuses: Vec<DriverStatus> =
+                    self.drivers.cards.iter().map(|card| self.drivers.status(card)).collect();
                 if statuses.is_empty() {
                     Status::CheckFailed
                 } else if statuses.iter().any(|status| matches!(status, DriverStatus::Checking)) {
@@ -437,7 +438,8 @@ impl App {
             text_y += name_height + 2.0;
             painter.galley(pos2(x, text_y), lines.status, p.text);
             let size = lines.button;
-            let place = Rect::from_min_size(pos2(rect.right() - 16.0 - size.x, y + (lines.height - size.y) / 2.0), size);
+            let place =
+                Rect::from_min_size(pos2(rect.right() - 16.0 - size.x, y + (lines.height - size.y) / 2.0), size);
             let id = ui.scope_id().with(("driver", index));
             if ui::button_at(ui, place, id, &row.button, look(row.urgent), true).clicked() {
                 self.actions.push(Action::OpenDriver { vendor: row.vendor, url: row.url.clone() });
@@ -451,12 +453,16 @@ impl App {
         let app = self.vendor_app(card.vendor);
         let status = self.drivers.status(card);
         let (text, tone, urgent) = match &status {
-            DriverStatus::Checking => (format!("Driver {version} \u{b7} Checking for updates\u{2026}"), Tone::Plain, false),
+            DriverStatus::Checking => {
+                (format!("Driver {version} \u{b7} Checking for updates\u{2026}"), Tone::Plain, false)
+            }
             DriverStatus::UpToDate(_) => (format!("Driver {version} \u{b7} Up to date"), Tone::Good, false),
             DriverStatus::UpdateAvailable(release) => {
                 (format!("Driver {version} \u{b7} Update available: {}", release.version), Tone::ToDo, true)
             }
-            DriverStatus::CheckFailed => (format!("Driver {version} \u{b7} Couldn't check for updates"), Tone::Plain, false),
+            DriverStatus::CheckFailed => {
+                (format!("Driver {version} \u{b7} Couldn't check for updates"), Tone::Plain, false)
+            }
             DriverStatus::NoDriver => ("No driver installed".to_owned(), Tone::ToDo, true),
             DriverStatus::NotChecked => {
                 let place = if app.is_some() { "in the app" } else { "on the website" };

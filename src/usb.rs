@@ -61,7 +61,8 @@ impl FileSystem {
 /// A name the file system takes: letters, digits, spaces, dashes and underscores, as long as it allows, and
 /// in capitals for FAT32, which stores them that way.
 pub fn clean_label(text: &str, file_system: FileSystem) -> String {
-    let kept: String = text.chars().filter(|char| char.is_ascii_alphanumeric() || matches!(char, ' ' | '_' | '-')).collect();
+    let kept: String =
+        text.chars().filter(|char| char.is_ascii_alphanumeric() || matches!(char, ' ' | '_' | '-')).collect();
     let words = kept.split_whitespace().collect::<Vec<_>>().join(" ");
     let label: String = words.chars().take(file_system.label_limit()).collect();
     let label = label.trim_end().to_owned();
@@ -70,7 +71,8 @@ pub fn clean_label(text: &str, file_system: FileSystem) -> String {
 
 /// The name the drive gets unless one is typed: the one it has, or "USB".
 pub fn default_label(disk: &Disk, file_system: FileSystem) -> String {
-    let current = disk.volumes.iter().map(|volume| clean_label(&volume.label, file_system)).find(|label| !label.is_empty());
+    let current =
+        disk.volumes.iter().map(|volume| clean_label(&volume.label, file_system)).find(|label| !label.is_empty());
     current.unwrap_or_else(|| "USB".to_owned())
 }
 
@@ -148,7 +150,9 @@ pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[St
     let protected: String = protected
         .iter()
         .filter_map(|letter| letter.chars().next().filter(char::is_ascii_alphabetic))
-        .map(|letter| format!(" -or (Get-Partition -DriveLetter {letter} -ErrorAction SilentlyContinue).DiskNumber -eq $n"))
+        .map(|letter| {
+            format!(" -or (Get-Partition -DriveLetter {letter} -ErrorAction SilentlyContinue).DiskNumber -eq $n")
+        })
         .collect();
     let (style, mbr_type) = if disk.size > MBR_LIMIT {
         ("GPT", String::new())
@@ -177,7 +181,9 @@ pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[St
 /// A file name nobody can guess, for the script's error message.
 fn message_file() -> PathBuf {
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-    hasher.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos()));
+    hasher.write_u128(
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos()),
+    );
     hasher.write_u32(std::process::id());
     std::env::temp_dir().join(format!("UpdateCheck-usb-{:016x}.txt", hasher.finish()))
 }
@@ -248,7 +254,10 @@ pub enum ResetOutcome {
 /// The letter Windows gives the drive once it is set up again, which can take it a moment.
 fn new_letter(number: u32) -> Option<String> {
     for _ in 0..10 {
-        let letter = hardware::disks().into_iter().find(|disk| disk.number == number).and_then(|disk| disk.letters().into_iter().next());
+        let letter = hardware::disks()
+            .into_iter()
+            .find(|disk| disk.number == number)
+            .and_then(|disk| disk.letters().into_iter().next());
         if letter.is_some() {
             return letter;
         }
@@ -314,7 +323,13 @@ mod tests {
     #[test]
     fn the_script_checks_the_drive_again_before_erasing() {
         let protected = ["C:".to_owned(), "D:".to_owned()];
-        let text = script(&stick("E:"), FileSystem::ExFat, "My 'stick'", &protected, Path::new(r"C:\Users\O'Brien\AppData\Local\Temp\m.txt"));
+        let text = script(
+            &stick("E:"),
+            FileSystem::ExFat,
+            "My 'stick'",
+            &protected,
+            Path::new(r"C:\Users\O'Brien\AppData\Local\Temp\m.txt"),
+        );
         let check = text.find("$d.Size -ne 61530439680").unwrap();
         assert!(check < text.find("Clear-Disk").unwrap());
         assert!(text.contains("$n=2;"));
@@ -329,7 +344,13 @@ mod tests {
         let big = Disk { size: 4_000_000_000_000, removable_media: false, ..stick("E:") };
         let text = script(&big, FileSystem::Ntfs, "", &protected, Path::new("m.txt"));
         assert!(text.contains("-PartitionStyle GPT;") && !text.contains("-MbrType"));
-        let text = script(&Disk { size: 30_000_000_000, ..stick("E:") }, FileSystem::Fat32, "x", &protected, Path::new("m.txt"));
+        let text = script(
+            &Disk { size: 30_000_000_000, ..stick("E:") },
+            FileSystem::Fat32,
+            "x",
+            &protected,
+            Path::new("m.txt"),
+        );
         assert!(text.contains("-MbrType FAT32;") && text.contains("-NewFileSystemLabel 'X'"));
     }
 
@@ -353,7 +374,10 @@ mod tests {
     fn failures_say_that_nothing_was_erased() {
         assert!(failure(EXIT_CHANGED, "").ends_with(NOTHING_CHANGED));
         assert!(failure(EXIT_READ_ONLY, "").contains("lock switch"));
-        assert_eq!(failure(EXIT_FAILED, "Zugriff verweigert\r\n"), "Windows couldn't reset the drive: Zugriff verweigert");
+        assert_eq!(
+            failure(EXIT_FAILED, "Zugriff verweigert\r\n"),
+            "Windows couldn't reset the drive: Zugriff verweigert"
+        );
         assert_eq!(failure(EXIT_FAILED, ""), "Windows couldn't reset the drive (code 1).");
     }
 }

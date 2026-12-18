@@ -5,11 +5,11 @@ use std::ffi::c_void;
 use std::time::Duration;
 
 use windows_sys::Win32::Networking::WinHttp::{
-    URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-    WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl,
-    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+    URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
+    WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetTimeouts,
 };
 
 use crate::system::{USER_AGENT, last_error, wide};
@@ -60,7 +60,11 @@ pub fn get(url: &str, headers: &[(&str, &str)], timeout: Duration, limit: usize)
     parts.dwExtraInfoLength = u32::MAX;
     check(unsafe { WinHttpCrackUrl(url_text.as_ptr(), 0, 0, &mut parts) })?;
     let slice = |start: *mut u16, length: u32| {
-        if start.is_null() { String::new() } else { String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(start, length as usize) }) }
+        if start.is_null() {
+            String::new()
+        } else {
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(start, length as usize) })
+        }
     };
     let host = slice(parts.lpszHostName, parts.dwHostNameLength);
     let mut path = slice(parts.lpszUrlPath, parts.dwUrlPathLength);

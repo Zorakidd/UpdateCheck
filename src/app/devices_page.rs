@@ -152,18 +152,21 @@ impl App {
                 let kinds = Kind::ALL.iter().filter(|kind| list.iter().any(|device| device.kind == **kind));
                 for (index, kind) in kinds.enumerate() {
                     ui::section(ui, kind.title(), if index == 0 { 0.0 } else { 18.0 });
-                    ui::card(p).inner_margin(egui::Margin { left: 16, right: 12, top: 12, bottom: 12 }).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        let devices = list.iter().enumerate().filter(|(_, device)| device.kind == *kind);
-                        for (row, (place, device)) in devices.enumerate() {
-                            if row > 0 {
-                                ui.add_space(8.0);
+                    ui::card(p).inner_margin(egui::Margin { left: 16, right: 12, top: 12, bottom: 12 }).show(
+                        ui,
+                        |ui| {
+                            ui.set_width(ui.available_width());
+                            let devices = list.iter().enumerate().filter(|(_, device)| device.kind == *kind);
+                            for (row, (place, device)) in devices.enumerate() {
+                                if row > 0 {
+                                    ui.add_space(8.0);
+                                }
+                                if device_row(ui, device, place, self.devices.copied(Copied::Device(place))) {
+                                    copy = Some((Copied::Device(place), devices::line(device)));
+                                }
                             }
-                            if device_row(ui, device, place, self.devices.copied(Copied::Device(place))) {
-                                copy = Some((Copied::Device(place), devices::line(device)));
-                            }
-                        }
-                    });
+                        },
+                    );
                 }
             }
         }
@@ -199,15 +202,22 @@ fn device_row(ui: &mut Ui, device: &Device, place: usize, copied: bool) -> bool 
     let painter = ui.painter().clone();
     // As wide as its longer label, so it doesn't change size when it says it copied.
     let button = ui::button_size(ui, "Copied", Look::Secondary);
-    let connection = device.connection.map(|connection| painter.layout_no_wrap(connection.name().to_owned(), ui::regular(12.0), p.muted));
+    let connection = device
+        .connection
+        .map(|connection| painter.layout_no_wrap(connection.name().to_owned(), ui::regular(12.0), p.muted));
     let beside = button.x + connection.as_ref().map_or(0.0, |text| text.size().x + 16.0) + 16.0;
     let text_width = (width - beside).max(80.0);
     let name = painter.layout(device.name.clone(), ui::regular(13.0), p.text, text_width);
-    let problem = device.problem.as_ref().map(|problem| painter.layout(problem.clone(), ui::regular(12.0), p.danger, text_width));
+    let problem =
+        device.problem.as_ref().map(|problem| painter.layout(problem.clone(), ui::regular(12.0), p.danger, text_width));
     let text_height = name.size().y + problem.as_ref().map_or(0.0, |text| 2.0 + text.size().y);
     let (rect, response) = ui.allocate_exact_size(vec2(width, text_height.max(button.y)), Sense::hover());
     response.widget_info(|| {
-        let parts = [Some(device.name.as_str()), device.connection.map(|connection| connection.name()), device.problem.as_deref()];
+        let parts = [
+            Some(device.name.as_str()),
+            device.connection.map(|connection| connection.name()),
+            device.problem.as_deref(),
+        ];
         WidgetInfo::labeled(Role::Label, true, parts.into_iter().flatten().collect::<Vec<_>>().join(", "))
     });
     let text_top = rect.top() + (rect.height() - text_height) / 2.0;

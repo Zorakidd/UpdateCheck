@@ -97,10 +97,8 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool) -> Result<(), St
     // Windows reports every step of dragging the window, and egui draws the window again for each. Waiting for
     // the screen's next refresh before each step held the window back from the mouse; Mailbox shows a frame at
     // the next refresh without waiting for it, and doesn't tear. Direct3D 12 always offers it.
-    let surface = egui_wgpu::SurfaceConfig {
-        present_mode: wgpu::PresentMode::Mailbox,
-        desired_maximum_frame_latency: Some(1),
-    };
+    let surface =
+        egui_wgpu::SurfaceConfig { present_mode: wgpu::PresentMode::Mailbox, desired_maximum_frame_latency: Some(1) };
     let wgpu_options = egui_wgpu::WgpuConfiguration {
         surface,
         wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
@@ -250,15 +248,24 @@ enum Action {
     Toggle(String),
     OpenStep(String),
     /// The vendor's app for a graphics card, or else its driver download page.
-    OpenDriver { vendor: Vendor, url: String },
+    OpenDriver {
+        vendor: Vendor,
+        url: String,
+    },
     Tab(Tab),
     Page(Page),
     Back,
     SetAutostart(bool),
-    Schedule { weekday: u32, hour: u32 },
+    Schedule {
+        weekday: u32,
+        hour: u32,
+    },
     Appearance(String),
     ShowSetupTab(bool),
-    MoveStep { from: usize, to: usize },
+    MoveStep {
+        from: usize,
+        to: usize,
+    },
     RemoveStep(usize),
     AddStep(Step),
     AskRestoreDefaults,
@@ -267,7 +274,10 @@ enum Action {
     OpenUrl(String),
     /// Open a page, such as one in Settings, where a step may get done, and look into the step again once
     /// the window is back in use.
-    OpenForStep { target: String, step: &'static str },
+    OpenForStep {
+        target: String,
+        step: &'static str,
+    },
     AskRemoveApps(Vec<apps::App>),
     DeleteTempFiles,
 }
@@ -409,7 +419,9 @@ impl App {
         }
         // A test of a debug build opens a tab straight away, by its name, from UPDATE_CHECK_TAB="PC info".
         if cfg!(debug_assertions)
-            && let Some(tab) = std::env::var("UPDATE_CHECK_TAB").ok().and_then(|name| app.tabs().into_iter().find(|tab| tab.name() == name))
+            && let Some(tab) = std::env::var("UPDATE_CHECK_TAB")
+                .ok()
+                .and_then(|name| app.tabs().into_iter().find(|tab| tab.name() == name))
         {
             app.show_tab(tab);
         }
@@ -645,7 +657,13 @@ impl App {
             Ok(Some(console)) => {
                 let before = (id == pending::WINGET && upgrades_everything(&action))
                     .then(|| self.pending.items(id).into_iter().map(str::to_owned).collect());
-                self.consoles.push(Console { step: id.to_owned(), process: console, busy: false, rechecked: false, before });
+                self.consoles.push(Console {
+                    step: id.to_owned(),
+                    process: console,
+                    busy: false,
+                    rechecked: false,
+                    before,
+                });
                 self.consoles_checked = Instant::now();
             }
             Ok(None) => self.mark_stale(id),
@@ -676,8 +694,7 @@ impl App {
     }
 
     fn remember_for_undo(&mut self, text: String, ticked: Vec<String>) {
-        self.undo =
-            Some(Undo { text, steps: self.state.steps.clone(), ticked, until: Instant::now() + UNDO_FOR });
+        self.undo = Some(Undo { text, steps: self.state.steps.clone(), ticked, until: Instant::now() + UNDO_FOR });
     }
 
     fn undo(&mut self) {
@@ -835,7 +852,10 @@ impl App {
         let used = ui
             .scope_builder(beside, |ui| {
                 ui.label(
-                    egui::RichText::new("WEEKLY UPDATE CHECK").font(ui::bold(11.0)).color(p.accent).extra_letter_spacing(0.6),
+                    egui::RichText::new("WEEKLY UPDATE CHECK")
+                        .font(ui::bold(11.0))
+                        .color(p.accent)
+                        .extra_letter_spacing(0.6),
                 );
                 ui::text(ui, if complete { "All caught up" } else { "Time for updates" }, ui::bold(26.0), p.text);
             })
@@ -869,14 +889,13 @@ impl App {
     fn footer(&mut self, ui: &mut Ui) {
         let p = ui::palette(ui.ctx());
         let frame = Frame::new().fill(p.card).inner_margin(Margin::symmetric(28, 14));
-        let panel = egui::Panel::bottom("footer")
-            .frame(frame)
-            .resizable(false)
-            .show_separator_line(false)
-            .show(ui, |ui| match self.tab {
-                Tab::Apps => self.apps_footer(ui),
-                Tab::Setup => self.setup_footer(ui),
-                Tab::Checklist | Tab::Info => self.footer_content(ui),
+        let panel =
+            egui::Panel::bottom("footer").frame(frame).resizable(false).show_separator_line(false).show(ui, |ui| {
+                match self.tab {
+                    Tab::Apps => self.apps_footer(ui),
+                    Tab::Setup => self.setup_footer(ui),
+                    Tab::Checklist | Tab::Info => self.footer_content(ui),
+                }
             });
         let rect = panel.response.rect;
         ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, p.border));
@@ -894,7 +913,8 @@ impl App {
         // The switch, the gap after it, and the gap before the last check.
         let middle = (width - 52.0 - 16.0 - right).max(80.0);
         let title = painter.layout("Automatic reminder".to_owned(), ui::bold(13.0), p.text, middle);
-        let schedule = painter.layout(schedule_text(&self.state.settings, self.autostart), ui::regular(12.0), p.muted, middle);
+        let schedule =
+            painter.layout(schedule_text(&self.state.settings, self.autostart), ui::regular(12.0), p.muted, middle);
         let middle_height = title.size().y + 1.0 + schedule.size().y;
         let right_height = last_label.size().y + 1.0 + last_value.size().y;
         let height = middle_height.max(right_height).max(22.0);
@@ -928,7 +948,11 @@ impl App {
         let p = ui::palette(ui.ctx());
         // Page Up and Page Down, Home and End scroll the page, unless a text field, a dialog or a pop-up has them.
         let busy = !self.dialogs.is_empty() || self.typing || self.popup_open;
-        let key = if busy { None } else { ui.input_mut(|input| SCROLL_KEYS.into_iter().find(|key| input.consume_key(Modifiers::NONE, *key))) };
+        let key = if busy {
+            None
+        } else {
+            ui.input_mut(|input| SCROLL_KEYS.into_iter().find(|key| input.consume_key(Modifiers::NONE, *key)))
+        };
         let delta = key.map(|key| self.scrolled.delta(key));
         egui::CentralPanel::no_frame().frame(Frame::new().fill(p.bg)).show(ui, |ui| {
             let scroll = ScrollArea::vertical().id_salt(("scroll", self.page, self.tab)).auto_shrink(false);
@@ -950,7 +974,11 @@ impl App {
                 });
             });
             let page = output.inner_rect.height();
-            self.scrolled = Scrolled { offset: output.state.clamped_offset().y, max: (output.content_size.y - page).max(0.0), page };
+            self.scrolled = Scrolled {
+                offset: output.state.clamped_offset().y,
+                max: (output.content_size.y - page).max(0.0),
+                page,
+            };
         });
     }
 
@@ -1001,12 +1029,15 @@ impl App {
         let text = format!("{}.", undo.text);
         // Above the footer on the checklist, and near the bottom elsewhere.
         let offset = if self.page == Page::Main { -96.0 } else { -24.0 };
-        egui::Area::new(Id::unique("undo")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, offset)).order(egui::Order::Foreground).show(
-            ctx,
-            |ui| {
-                Frame::new().fill(p.text).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(16, 10)).show(
-                    ui,
-                    |ui| {
+        egui::Area::new(Id::unique("undo"))
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, offset))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.text)
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(16, 10))
+                    .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(text).font(ui::regular(13.0)).color(p.bg));
                             ui.add_space(12.0);
@@ -1014,10 +1045,8 @@ impl App {
                                 self.actions.push(Action::Undo);
                             }
                         });
-                    },
-                );
-            },
-        );
+                    });
+            });
     }
 
     fn schedule_repaint(&self, ctx: &egui::Context) {
@@ -1091,7 +1120,10 @@ impl eframe::App for App {
             };
             if let Some((title, body)) = still {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                let shown = self.dialogs.iter().any(|dialog| matches!(dialog, Dialog::Message { title: shown, .. } if shown == title));
+                let shown = self
+                    .dialogs
+                    .iter()
+                    .any(|dialog| matches!(dialog, Dialog::Message { title: shown, .. } if shown == title));
                 if !shown {
                     self.message(title, body);
                 }
@@ -1153,7 +1185,8 @@ fn summary_text(state: &State, now: &Now) -> String {
         return format!("{nice} Next check is {next}.");
     }
     let week = state.cycle_start.unwrap_or_else(|| state.current_cycle_start(now));
-    let mut text = format!("{} of {} steps done \u{b7} week of {}", state.done_count(), state.steps.len(), ui::day(week));
+    let mut text =
+        format!("{} of {} steps done \u{b7} week of {}", state.done_count(), state.steps.len(), ui::day(week));
     if !run.is_empty() {
         text.push_str(&format!(" \u{b7} {run}"));
     }
@@ -1164,7 +1197,11 @@ fn summary_text(state: &State, now: &Now) -> String {
 fn schedule_text(settings: &state::Settings, on: bool) -> String {
     let weekday = state::WEEKDAYS[settings.weekday as usize % 7];
     let schedule = format!("{weekday}s at {:02}:00", settings.hour % 24);
-    if on { format!("{schedule}, or at sign-in if missed") } else { format!("Off \u{b7} turn on to be reminded {schedule}") }
+    if on {
+        format!("{schedule}, or at sign-in if missed")
+    } else {
+        format!("Off \u{b7} turn on to be reminded {schedule}")
+    }
 }
 
 /// Whether a step's command upgrades every package winget can, as `winget upgrade --all` does, so that what
@@ -1193,7 +1230,9 @@ pub fn windows_update_text(status: Status, restart: bool) -> String {
 fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
     let ok = || vec![("OK".to_owned(), Look::Primary)];
     match dialog {
-        Dialog::Message { title, body } => DialogText { title: title.clone(), body: body.clone(), buttons: ok(), focus: 0 },
+        Dialog::Message { title, body } => {
+            DialogText { title: title.clone(), body: body.clone(), buttons: ok(), focus: 0 }
+        }
         Dialog::AskReminder => {
             let weekday = state::WEEKDAYS[settings.weekday as usize % 7];
             let when = format!("{weekday}s at {:02}:00", settings.hour % 24);
@@ -1282,7 +1321,14 @@ fn button_row(ui: &mut Ui, id: Id, title: &str, text: &str, button: &str, look: 
 
 /// Like `button_row`, with several buttons side by side on the right, in the order given. Returns their
 /// responses in that order.
-fn buttons_row(ui: &mut Ui, id: Id, title: &str, text: &str, buttons: &[(&str, Look)], enabled: bool) -> Vec<egui::Response> {
+fn buttons_row(
+    ui: &mut Ui,
+    id: Id,
+    title: &str,
+    text: &str,
+    buttons: &[(&str, Look)],
+    enabled: bool,
+) -> Vec<egui::Response> {
     const GAP: f32 = 8.0;
     let p = ui::palette(ui.ctx());
     let width = ui.available_width();
@@ -1362,12 +1408,21 @@ mod tests {
         }
         assert_eq!(summary_text(&state, &now), "Nice work. Next check is Mon, Nov 9 at 09:00.");
         state.completed_weeks.insert(0, NaiveDate::from_ymd_opt(2026, 10, 26).unwrap());
-        assert_eq!(summary_text(&state, &now), "Nice work \u{2014} 2 weeks running. Next check is Mon, Nov 9 at 09:00.");
+        assert_eq!(
+            summary_text(&state, &now),
+            "Nice work \u{2014} 2 weeks running. Next check is Mon, Nov 9 at 09:00."
+        );
     }
 
     #[test]
     fn the_footer_says_when_the_reminder_comes() {
-        let settings = state::Settings { weekday: 2, hour: 7, appearance: "System".into(), autostart: Some(true), setup_tab: false };
+        let settings = state::Settings {
+            weekday: 2,
+            hour: 7,
+            appearance: "System".into(),
+            autostart: Some(true),
+            setup_tab: false,
+        };
         assert_eq!(schedule_text(&settings, true), "Wednesdays at 07:00, or at sign-in if missed");
         assert_eq!(schedule_text(&settings, false), "Off \u{b7} turn on to be reminded Wednesdays at 07:00");
     }
@@ -1375,7 +1430,10 @@ mod tests {
     #[test]
     fn windows_update_says_what_is_waiting_and_whether_to_restart() {
         assert_eq!(windows_update_text(Status::NothingPending, false), "Up to date");
-        assert_eq!(windows_update_text(Status::RestartPending, true), "Up to date\nRestart to finish installing updates");
+        assert_eq!(
+            windows_update_text(Status::RestartPending, true),
+            "Up to date\nRestart to finish installing updates"
+        );
         assert_eq!(windows_update_text(Status::Pending(1), false), "1 update waiting");
         assert_eq!(
             windows_update_text(Status::Pending(3), true),

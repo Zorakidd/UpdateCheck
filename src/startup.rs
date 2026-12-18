@@ -128,17 +128,21 @@ pub fn prepare(host: &mut impl Host, path: &Path, now: &Now, check_only: bool, f
     std::fs::create_dir_all(data_dir)?;
     // Holding the lock means no other copy runs from the .exe that an update replaces. Once a day is often
     // enough to ask.
-    if host.release() && host.self_update_allowed() && host.update_due(data_dir, now)
-        && host.self_update(data_dir) == Outcome::Installed {
-            return Ok(Start::Restart);
-        }
+    if host.release()
+        && host.self_update_allowed()
+        && host.update_due(data_dir, now)
+        && host.self_update(data_dir) == Outcome::Installed
+    {
+        return Ok(Start::Restart);
+    }
 
     let mut state = load(path)?;
     // Nothing is registered before the first start has asked.
     if let Some(enabled) = state.settings.autostart.filter(|_| host.release())
-        && let Err(error) = host.sync_autostart(enabled, state.settings.hour) {
-            applog::error("startup", format!("Couldn't register the app to start with Windows: {error}"));
-        }
+        && let Err(error) = host.sync_autostart(enabled, state.settings.hour)
+    {
+        applog::error("startup", format!("Couldn't register the app to start with Windows: {error}"));
+    }
     state.roll_over(now);
     if check_only {
         // A full-screen game or a presentation isn't interrupted. Today's reminder then waits for the next
@@ -335,7 +339,11 @@ mod tests {
         std::fs::write(dir.join("last-checked.txt"), "not a timestamp").unwrap();
         assert!(update_due(&dir, &local_now()));
         // What the first versions wrote.
-        std::fs::write(dir.join("last-checked.txt"), local_now().naive_local().format("%Y-%m-%dT%H:%M:%S%.6f").to_string()).unwrap();
+        std::fs::write(
+            dir.join("last-checked.txt"),
+            local_now().naive_local().format("%Y-%m-%dT%H:%M:%S%.6f").to_string(),
+        )
+        .unwrap();
         assert!(!update_due(&dir, &local_now()));
     }
 }

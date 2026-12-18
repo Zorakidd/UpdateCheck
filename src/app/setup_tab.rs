@@ -131,8 +131,15 @@ impl App {
             ui::section(ui, "Drivers", 18.0);
             card_of(ui, drivers, |ui, offer| {
                 let note = if offer.installed { "Installed" } else { offer.note };
-                if status_row(ui, Id::unique(("driver", offer.key)), offer.installed, offer.name, note, "Download", true)
-                    && let Source::Page(page) = &offer.source
+                if status_row(
+                    ui,
+                    Id::unique(("driver", offer.key)),
+                    offer.installed,
+                    offer.name,
+                    note,
+                    "Download",
+                    true,
+                ) && let Source::Page(page) = &offer.source
                 {
                     open = Some((*page).to_owned());
                 }
@@ -143,7 +150,15 @@ impl App {
         let enabled = self.setup.setting.is_none();
         card_of(ui, windows, |ui, setting| match setting {
             Setting::Made(tweak, made) => {
-                if status_row(ui, Id::unique(("tweak", tweak.key())), *made, tweak.title(), tweak.note(), tweak.button(), enabled) {
+                if status_row(
+                    ui,
+                    Id::unique(("tweak", tweak.key())),
+                    *made,
+                    tweak.title(),
+                    tweak.note(),
+                    tweak.button(),
+                    enabled,
+                ) {
                     set = Some(*tweak);
                 }
             }
@@ -168,7 +183,9 @@ impl App {
         });
 
         ui::section(ui, "App settings", 18.0);
-        card_of(ui, app_guides, |ui, guide| guide_row(ui, guide, setup_done.contains(guide.key), &mut toggle, &mut open));
+        card_of(ui, app_guides, |ui, guide| {
+            guide_row(ui, guide, setup_done.contains(guide.key), &mut toggle, &mut open)
+        });
 
         if let Some(tweak) = set {
             self.setup.setting = Some(Task::spawn(&self.ctx, "setting", move || (tweak, tweak.set())));
@@ -207,7 +224,8 @@ impl App {
             1 => (format!("{} selected", chosen[0].0), "winget installs it in a window of its own."),
             _ => (format!("{count} apps selected"), "winget installs them one after another, in a window of its own."),
         };
-        if super::button_row(ui, Id::unique("install-apps"), &title, text, INSTALL, Look::Primary, count > 0).clicked() {
+        if super::button_row(ui, Id::unique("install-apps"), &title, text, INSTALL, Look::Primary, count > 0).clicked()
+        {
             self.install_apps(chosen.into_iter().map(|(_, package)| package).collect());
         }
     }
@@ -217,7 +235,13 @@ impl App {
         applog::info("setup", format!("Installing {}.", packages.join(", ")));
         match system::open_action(&command) {
             Ok(Some(process)) => {
-                self.consoles.push(Console { step: SETUP.to_owned(), process, busy: false, rechecked: false, before: None });
+                self.consoles.push(Console {
+                    step: SETUP.to_owned(),
+                    process,
+                    busy: false,
+                    rechecked: false,
+                    before: None,
+                });
                 self.consoles_checked = Instant::now();
                 self.setup.selected.clear();
             }
@@ -249,7 +273,14 @@ fn guide_row(ui: &mut Ui, guide: &Guide, done: bool, toggle: &mut Option<&'stati
     let mut on = done;
     let row = match &guide.open {
         Some(target) => {
-            let (row, button) = ui::check_row_with_button(ui, &mut on, guide.title, guide.text, Id::unique(("guide", guide.key)), "Open");
+            let (row, button) = ui::check_row_with_button(
+                ui,
+                &mut on,
+                guide.title,
+                guide.text,
+                Id::unique(("guide", guide.key)),
+                "Open",
+            );
             if button.clicked() {
                 *open = Some(target.clone());
             }
@@ -279,7 +310,8 @@ fn status_row(ui: &mut Ui, id: Id, done: bool, title: &str, note: &str, button: 
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, false, done, title));
     let top = rect.center().y - texts_height / 2.0;
     let first_line = title_text.rows.first().map_or(ui::CHECK_SIZE, |row| row.height());
-    let check = Rect::from_min_size(pos2(rect.left(), top + (first_line - ui::CHECK_SIZE) / 2.0), Vec2::splat(ui::CHECK_SIZE));
+    let check =
+        Rect::from_min_size(pos2(rect.left(), top + (first_line - ui::CHECK_SIZE) / 2.0), Vec2::splat(ui::CHECK_SIZE));
     ui::paint_check(ui, check, done, false, p.success);
     let left = rect.left() + ui::CHECK_SIZE + 12.0;
     let title_height = title_text.size().y;

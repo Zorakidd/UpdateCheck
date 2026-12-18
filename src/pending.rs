@@ -6,8 +6,8 @@
 //! run in background threads and the checklist shows whatever has come back.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -279,7 +279,9 @@ fn ole_date(value: f64) -> Option<NaiveDate> {
 
 /// Ask the Windows Update Agent directly, as a standard user can.
 fn search_with_com() -> windows::core::Result<WindowsUpdateSearch> {
-    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
     use windows::Win32::System::UpdateAgent::{AutomaticUpdates, IAutomaticUpdates2, IUpdateSession, UpdateSession};
     use windows::Win32::System::Variant::VT_DATE;
     use windows::core::BSTR;
@@ -288,7 +290,8 @@ fn search_with_com() -> windows::core::Result<WindowsUpdateSearch> {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let result = (|| {
             let session: IUpdateSession = CoCreateInstance(&UpdateSession, None, CLSCTX_ALL)?;
-            let updates = session.CreateUpdateSearcher()?.Search(&BSTR::from("IsInstalled=0 and IsHidden=0"))?.Updates()?;
+            let updates =
+                session.CreateUpdateSearcher()?.Search(&BSTR::from("IsInstalled=0 and IsHidden=0"))?.Updates()?;
             let (mut software, mut drivers) = (0, 0);
             for index in 0..updates.Count()? {
                 match updates.get_Item(index)?.Type()?.0 {
@@ -359,7 +362,12 @@ pub struct SharedSearch {
 
 impl SharedSearch {
     pub fn new(search: Search) -> Self {
-        SharedSearch { search, fresh_for: Duration::from_secs(60), generation: AtomicU64::new(0), last: Mutex::new(None) }
+        SharedSearch {
+            search,
+            fresh_for: Duration::from_secs(60),
+            generation: AtomicU64::new(0),
+            last: Mutex::new(None),
+        }
     }
 
     pub fn get(&self) -> Option<WindowsUpdateSearch> {
@@ -625,7 +633,10 @@ Microsoft Visual Studio Code (User) Microsoft.VisualStudioCode 1.137.0 1.138.0  
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
     }
 
-    fn checks(step: &'static str, lookup: impl Fn() -> Result<Option<Found>, String> + Send + Sync + 'static) -> PendingChecks {
+    fn checks(
+        step: &'static str,
+        lookup: impl Fn() -> Result<Option<Found>, String> + Send + Sync + 'static,
+    ) -> PendingChecks {
         let mut lookups: HashMap<&'static str, LookupFn> = HashMap::new();
         lookups.insert(step, Arc::new(lookup));
         PendingChecks::new(lookups, Arc::new(|| {}))
@@ -698,7 +709,8 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
     #[test]
     fn a_failing_winget_is_not_taken_for_nothing_to_upgrade() {
         // What winget said, and the code it exited with, when asked to search a source that doesn't exist.
-        let output = "Keine Quellen entsprechen dem angegebenen Wert: gibtsnicht\nDie konfigurierten Quellen sind:\n  winget\n";
+        let output =
+            "Keine Quellen entsprechen dem angegebenen Wert: gibtsnicht\nDie konfigurierten Quellen sind:\n  winget\n";
         assert_eq!(count_winget_table(output, 0x8A15_0012), None);
     }
 
@@ -710,7 +722,8 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
 
     #[test]
     fn an_absurd_number_of_rows_is_not_an_answer() {
-        let rows: String = (0..1200).map(|index| format!("Package{index}   Id{index}   1.0   2.0   winget\n")).collect();
+        let rows: String =
+            (0..1200).map(|index| format!("Package{index}   Id{index}   1.0   2.0   winget\n")).collect();
         assert_eq!(count_winget_table(&format!("{}\n{rows}", "-".repeat(40)), 0), None);
     }
 
@@ -731,8 +744,16 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
             ---------------------------------------------------------------------
             Ubisoft Connect Ubisoft.Connect < 175.1.0.13416  175.1.0.13416  winget
 ";
-        let unsure: String = unsure.lines().map(|line| format!("{}
-", line.trim_start())).collect();
+        let unsure: String = unsure
+            .lines()
+            .map(|line| {
+                format!(
+                    "{}
+",
+                    line.trim_start()
+                )
+            })
+            .collect();
         assert_eq!(winget_table_items(&unsure), ["Ubisoft Connect → 175.1.0.13416"]);
         // Without headings to go by, there are no names, only the count.
         assert!(winget_table_items(&TABLE.lines().skip(1).collect::<Vec<_>>().join("\n")).is_empty());

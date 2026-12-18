@@ -140,8 +140,11 @@ fn parse_memory(raw: &[u8]) -> Memory {
     let table = &raw[8..raw.len().min(8 + length as usize)];
     let all = structures(table);
     // Memory arrays (type 16) that hold the system's memory, as opposed to, say, a cache's.
-    let system_arrays: Vec<u16> =
-        all.iter().filter(|structure| structure.kind == 16 && structure.byte(0x05) == Some(3)).map(|s| s.handle).collect();
+    let system_arrays: Vec<u16> = all
+        .iter()
+        .filter(|structure| structure.kind == 16 && structure.byte(0x05) == Some(3))
+        .map(|s| s.handle)
+        .collect();
     let mut memory = Memory::default();
     for device in all.iter().filter(|structure| structure.kind == 17) {
         if !system_arrays.is_empty() && device.word(0x04).is_some_and(|array| !system_arrays.contains(&array)) {
@@ -189,7 +192,9 @@ fn slot_name(device: Option<String>, bank: Option<String>) -> String {
         !squashed.strip_prefix("bank").is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
     });
     match (bank, device) {
-        (Some(bank), Some(device)) if !device.to_lowercase().contains(&bank.to_lowercase()) => format!("{bank} {device}"),
+        (Some(bank), Some(device)) if !device.to_lowercase().contains(&bank.to_lowercase()) => {
+            format!("{bank} {device}")
+        }
         (_, Some(device)) => device,
         (Some(bank), None) => bank,
         (None, None) => String::new(),
@@ -275,22 +280,29 @@ pub fn memory_maker(text: &str) -> Option<String> {
     {
         return None;
     }
-    if squashed.len() == text.len() && squashed.len() >= 4 && squashed.len().is_multiple_of(2) && squashed.bytes().all(|b| b.is_ascii_hexdigit())
-        && let Some(name) = jedec_maker(&squashed) {
-            return Some(name.to_owned());
-        }
+    if squashed.len() == text.len()
+        && squashed.len() >= 4
+        && squashed.len().is_multiple_of(2)
+        && squashed.bytes().all(|b| b.is_ascii_hexdigit())
+        && let Some(name) = jedec_maker(&squashed)
+    {
+        return Some(name.to_owned());
+    }
     let known = MAKERS.iter().find(|(spelling, _)| *spelling == squashed).map(|(_, name)| (*name).to_owned());
     Some(known.unwrap_or_else(|| text.to_owned()))
 }
 
 fn jedec_maker(hex: &str) -> Option<&'static str> {
-    let bytes: Vec<u8> = (0..hex.len()).step_by(2).filter_map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok()).collect();
-    let find = |bank: usize, code: u8| JEDEC.iter().find(|entry| entry.0 == bank && entry.1 == code).map(|entry| entry.2);
+    let bytes: Vec<u8> =
+        (0..hex.len()).step_by(2).filter_map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok()).collect();
+    let find =
+        |bank: usize, code: u8| JEDEC.iter().find(|entry| entry.0 == bank && entry.1 == code).map(|entry| entry.2);
     // As the module's SPD has it: the number of banks skipped, with a parity bit, then the code.
     if let [skipped, code, ..] = bytes[..]
-        && let Some(name) = find(usize::from(skipped & 0x7F) + 1, code) {
-            return Some(name);
-        }
+        && let Some(name) = find(usize::from(skipped & 0x7F) + 1, code)
+    {
+        return Some(name);
+    }
     // The older form: a continuation code 7F for each bank skipped, then the code.
     let skipped = bytes.iter().take_while(|byte| **byte == 0x7F).count();
     bytes.get(skipped).and_then(|code| find(skipped + 1, *code))
@@ -339,12 +351,14 @@ pub fn topology() -> Topology {
     if unsafe { GetLogicalProcessorInformationEx(RelationAll, buffer.as_mut_ptr().cast(), &mut length) } == 0 {
         return Topology::default();
     }
-    let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), (length as usize).min(buffer.len() * 8)) };
+    let bytes =
+        unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), (length as usize).min(buffer.len() * 8)) };
     parse_topology(bytes)
 }
 
 fn parse_topology(bytes: &[u8]) -> Topology {
-    let read_u32 = |record: &[u8], at: usize| record.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+    let read_u32 =
+        |record: &[u8], at: usize| record.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
     let mut classes: BTreeMap<u8, usize> = BTreeMap::new();
     let mut topology = Topology::default();
     let mut offset = 0;
@@ -362,9 +376,11 @@ fn parse_topology(bytes: &[u8]) -> Topology {
             // A cache: its level, then its size at 12 and its type at 16, where 3 is a trace cache.
             2 => {
                 if let (Some(&level), Some(cache_size)) = (record.get(8), read_u32(record, 12))
-                    && (1..=3).contains(&level) && read_u32(record, 16) != Some(3) {
-                        topology.caches[usize::from(level) - 1] += u64::from(cache_size);
-                    }
+                    && (1..=3).contains(&level)
+                    && read_u32(record, 16) != Some(3)
+                {
+                    topology.caches[usize::from(level) - 1] += u64::from(cache_size);
+                }
             }
             3 => topology.packages += 1,
             _ => {}
@@ -673,10 +689,30 @@ mod tests {
         let raw = table(&[
             structure(16, 0x10, &array, &[]),
             structure(16, 0x11, &video, &[]),
-            structure(17, 0x20, &memory_device(0x10, 16384, 0x09, 0x22, 4800, 6000, 0), &["DIMM A2", "BANK 0", "0198", "KF560C36-16    "]),
-            structure(17, 0x21, &memory_device(0x10, 0, 0x02, 0x02, 0, 0, 0), &["DIMM A1", "BANK 0", "Unknown", "Unknown"]),
-            structure(17, 0x22, &memory_device(0x10, 0x7FFF, 0x09, 0x22, 5600, 0, 32768), &["DIMM B2", "BANK 1", "Kingston", "PartNum3"]),
-            structure(17, 0x23, &memory_device(0x10, 0, 0x02, 0x02, 0, 0, 0), &["DIMM B1", "BANK 1", "Unknown", "Unknown"]),
+            structure(
+                17,
+                0x20,
+                &memory_device(0x10, 16384, 0x09, 0x22, 4800, 6000, 0),
+                &["DIMM A2", "BANK 0", "0198", "KF560C36-16    "],
+            ),
+            structure(
+                17,
+                0x21,
+                &memory_device(0x10, 0, 0x02, 0x02, 0, 0, 0),
+                &["DIMM A1", "BANK 0", "Unknown", "Unknown"],
+            ),
+            structure(
+                17,
+                0x22,
+                &memory_device(0x10, 0x7FFF, 0x09, 0x22, 5600, 0, 32768),
+                &["DIMM B2", "BANK 1", "Kingston", "PartNum3"],
+            ),
+            structure(
+                17,
+                0x23,
+                &memory_device(0x10, 0, 0x02, 0x02, 0, 0, 0),
+                &["DIMM B1", "BANK 1", "Unknown", "Unknown"],
+            ),
             structure(17, 0x30, &memory_device(0x11, 2048, 0x0B, 0x1A, 3200, 3200, 0), &["VRAM", "", "", ""]),
             structure(127, 0xFFFF, &[], &[]),
         ]);
@@ -725,7 +761,8 @@ mod tests {
 
     #[test]
     fn sockets_are_named_by_channel_where_the_board_says_it() {
-        let name = |device: Option<&str>, bank: Option<&str>| slot_name(device.map(str::to_owned), bank.map(str::to_owned));
+        let name =
+            |device: Option<&str>, bank: Option<&str>| slot_name(device.map(str::to_owned), bank.map(str::to_owned));
         assert_eq!(name(Some("DIMM 1"), Some("P0 CHANNEL A")), "P0 CHANNEL A DIMM 1");
         assert_eq!(name(Some("Controller0-ChannelA-DIMM1"), Some("BANK 0")), "Controller0-ChannelA-DIMM1");
         assert_eq!(name(Some("ChannelA-DIMM0"), Some("ChannelA")), "ChannelA-DIMM0");

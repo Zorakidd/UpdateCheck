@@ -11,11 +11,13 @@ use std::ptr::{null, null_mut};
 
 use chrono::{Datelike, NaiveDate};
 use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::core::BOOL;
-use windows_sys::Win32::NetworkManagement::NetManagement::{NetApiBufferFree, NetGetJoinInformation, NetSetupDomainName};
+use windows_sys::Win32::NetworkManagement::NetManagement::{
+    NetApiBufferFree, NetGetJoinInformation, NetSetupDomainName,
+};
 use windows_sys::Win32::System::SystemInformation::{GetFirmwareType, GetPhysicallyInstalledSystemMemory};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::System::TpmBaseServices::Tbsi_GetDeviceInfo;
+use windows_sys::core::BOOL;
 
 use crate::graphics::{self, Adapter};
 use crate::hardware::{self, Disk, Memory, MemoryModule, Topology};
@@ -175,7 +177,11 @@ pub fn gather(updates: &str, today: NaiveDate) -> Vec<Section> {
             vec![
                 Row::always("Name", std::env::var("COMPUTERNAME").unwrap_or_default()),
                 Row::always("Model", model(&bios)),
-                Row::new("Processor", processor_summary(&processor, topology.core_count(), threads), summary(&processor_details)),
+                Row::new(
+                    "Processor",
+                    processor_summary(&processor, topology.core_count(), threads),
+                    summary(&processor_details),
+                ),
                 Row::new("Memory", installed.map(size).unwrap_or_default(), summary(&memory_details)),
                 Row::new(
                     "Graphics",
@@ -193,11 +199,19 @@ pub fn gather(updates: &str, today: NaiveDate) -> Vec<Section> {
             "Windows",
             vec![
                 Row::always("Edition", windows_name(&text(&windows, "ProductName"), build.parse().unwrap_or(0))),
-                Row::always("Version", Some(text(&windows, "DisplayVersion")).filter(|v| !v.is_empty()).unwrap_or_else(|| text(&windows, "ReleaseId"))),
-                Row::always("OS build", match ubr {
-                    Some(ubr) if !build.is_empty() => format!("{build}.{ubr}"),
-                    _ => build.clone(),
-                }),
+                Row::always(
+                    "Version",
+                    Some(text(&windows, "DisplayVersion"))
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or_else(|| text(&windows, "ReleaseId")),
+                ),
+                Row::always(
+                    "OS build",
+                    match ubr {
+                        Some(ubr) if !build.is_empty() => format!("{build}.{ubr}"),
+                        _ => build.clone(),
+                    },
+                ),
                 Row::always("Updates", updates),
                 Row::always("Installed on", installed_on(first_installed(install_date, &earlier_installs()))),
                 Row::always("System type", system_type()),
@@ -234,7 +248,11 @@ pub fn as_text(sections: &[Section], details: bool) -> String {
         .filter(|section| section.is_visible(details))
         .map(|section| {
             std::iter::once(section.title.to_owned())
-                .chain(section.visible_rows(details).map(|row| format!("{}: {}", row.label, row.value.replace('\n', ", "))))
+                .chain(
+                    section
+                        .visible_rows(details)
+                        .map(|row| format!("{}: {}", row.label, row.value.replace('\n', ", "))),
+                )
                 .collect::<Vec<_>>()
                 .join("\n")
         })
@@ -271,7 +289,8 @@ pub fn model(bios: &Values) -> String {
 fn entered_by_builder(maker: &str, board_maker: &str) -> bool {
     let Some(board) = board_maker_name(board_maker) else { return false };
     let upper = maker.to_uppercase();
-    let pc_maker = PC_MAKERS.iter().chain(SUPPORT_SITES.iter().map(|(name, _)| name)).any(|name| upper.starts_with(name));
+    let pc_maker =
+        PC_MAKERS.iter().chain(SUPPORT_SITES.iter().map(|(name, _)| name)).any(|name| upper.starts_with(name));
     board_maker_name(maker) != Some(board) && !pc_maker
 }
 
@@ -309,15 +328,17 @@ pub fn bios_version(bios: &Values, today: NaiveDate) -> String {
     let mut released = text(bios, "BIOSReleaseDate");
     let parts: Vec<Option<u32>> = released.split('/').map(|part| part.trim().parse().ok()).collect();
     if let [Some(month), Some(day), Some(year)] = parts[..]
-        && let Some(day) = NaiveDate::from_ymd_opt(year as i32, month, day) {
-            released = format!("{} ({})", date_text(day), age(day, today));
-        }
+        && let Some(day) = NaiveDate::from_ymd_opt(year as i32, month, day)
+    {
+        released = format!("{} ({})", date_text(day), age(day, today));
+    }
     [version, released].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 /// How old something from `day` is, in months, or in years from two years on.
 pub fn age(day: NaiveDate, today: NaiveDate) -> String {
-    let months = (today.year() - day.year()) * 12 + today.month() as i32 - day.month() as i32
+    let months = (today.year() - day.year()) * 12 + today.month() as i32
+        - day.month() as i32
         - i32::from(today.day() < day.day());
     if months < 1 {
         "less than a month old".to_owned()
@@ -400,7 +421,9 @@ pub fn processor_rows(name: &str, topology: &Topology, threads: usize, megahertz
         Row::details("Threads", if threads > 0 { threads.to_string() } else { String::new() }),
         Row::details(
             "Base speed",
-            megahertz.filter(|speed| *speed > 0).map_or_else(String::new, |speed| format!("{:.2} GHz", f64::from(speed) / 1000.0)),
+            megahertz
+                .filter(|speed| *speed > 0)
+                .map_or_else(String::new, |speed| format!("{:.2} GHz", f64::from(speed) / 1000.0)),
         ),
         Row::details("Cache", cache_text(&topology.caches)),
     ];
@@ -462,7 +485,8 @@ pub fn memory_rows(installed: Option<u64>, memory: &Memory) -> Vec<Row> {
         rows.push(Row::details("Slots", format!("{} of {} used", sticks.len(), memory.slots)));
     }
     for (index, module) in sticks.iter().enumerate() {
-        let identity = [module.maker.as_deref(), module.part.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let identity =
+            [module.maker.as_deref(), module.part.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
         let mut details = module_spec(module.size, module.kind, module.speed);
         if !module.slot.is_empty() {
             details.push_str(&format!(" · slot {}", module.slot));
@@ -610,7 +634,8 @@ fn earlier_installs() -> Vec<Option<u32>> {
 /// Windows itself, since an x64 program running on an ARM PC is told it's on x64.
 fn system_type() -> String {
     type IsWow64Process2 = unsafe extern "system" fn(HANDLE, *mut u16, *mut u16) -> BOOL;
-    let Some(check) = (unsafe { system::system_function::<IsWow64Process2>("kernel32.dll", c"IsWow64Process2") }) else {
+    let Some(check) = (unsafe { system::system_function::<IsWow64Process2>("kernel32.dll", c"IsWow64Process2") })
+    else {
         return String::new();
     };
     let (mut process, mut native) = (0u16, 0u16);
@@ -840,7 +865,10 @@ mod tests {
             bios_version(&bios(&[("BIOSVersion", "22.02"), ("BIOSReleaseDate", "09/25/2025")]), today),
             "22.02 · Sep 25, 2025 (13 months old)"
         );
-        assert_eq!(bios_version(&bios(&[("BIOSVersion", "1.12.0"), ("BIOSReleaseDate", "sometime")]), today), "1.12.0 · sometime");
+        assert_eq!(
+            bios_version(&bios(&[("BIOSVersion", "1.12.0"), ("BIOSReleaseDate", "sometime")]), today),
+            "1.12.0 · sometime"
+        );
         assert_eq!(bios_version(&bios(&[("BIOSVersion", "F12")]), today), "F12");
     }
 
@@ -858,8 +886,14 @@ mod tests {
 
     #[test]
     fn brand_pcs_get_their_makers_support_site_and_others_a_search_for_their_model() {
-        assert!(bios_page(&bios(&[("SystemManufacturer", "Dell Inc."), ("SystemProductName", "XPS 15")])).starts_with("https://www.dell.com/"));
-        assert!(bios_page(&bios(&[("SystemManufacturer", "HP"), ("SystemProductName", "HP EliteBook")])).starts_with("https://support.hp.com/"));
+        assert!(
+            bios_page(&bios(&[("SystemManufacturer", "Dell Inc."), ("SystemProductName", "XPS 15")]))
+                .starts_with("https://www.dell.com/")
+        );
+        assert!(
+            bios_page(&bios(&[("SystemManufacturer", "HP"), ("SystemProductName", "HP EliteBook")]))
+                .starts_with("https://support.hp.com/")
+        );
         assert_eq!(bios_page(&bios(&[("SystemManufacturer", "Microsoft Corporation")])), "ms-settings:windowsupdate");
         assert_eq!(
             bios_page(&bios(&[("SystemManufacturer", "ASRock"), ("SystemProductName", "Z690 PG Velocita")])),
@@ -903,13 +937,14 @@ mod tests {
         let sections = vec![
             Section::new(
                 "Device",
-                vec![
-                    Row::always("Name", "PC"),
-                    Row::new("Processor", "Intel\n12 cores", Show::Summary),
-                ],
+                vec![Row::always("Name", "PC"), Row::new("Processor", "Intel\n12 cores", Show::Summary)],
             ),
             Section::new("Processor", vec![Row::details("Cores", "12 (8 performance + 4 efficient)")]),
-            Section { title: "Firmware", rows: vec![Row::always("TPM", "2.0")], action: Some(("Find BIOS updates", "https://example.com".to_owned())) },
+            Section {
+                title: "Firmware",
+                rows: vec![Row::always("TPM", "2.0")],
+                action: Some(("Find BIOS updates", "https://example.com".to_owned())),
+            },
         ];
         assert_eq!(as_text(&sections, false), "Device\nName: PC\nProcessor: Intel, 12 cores\n\nFirmware\nTPM: 2.0");
         assert_eq!(
@@ -1067,11 +1102,21 @@ mod tests {
     fn reading_this_pc_leaves_no_row_empty() {
         let sections = gather("Up to date", day(2026, 11, 8));
         assert_eq!(sections.first().map(|section| section.title), Some("Device"));
-        assert!(sections.iter().all(|section| !section.rows.is_empty() && section.rows.iter().all(|row| !row.value.is_empty())));
+        assert!(
+            sections
+                .iter()
+                .all(|section| !section.rows.is_empty() && section.rows.iter().all(|row| !row.value.is_empty()))
+        );
         let windows = sections.iter().find(|section| section.title == "Windows").unwrap();
         assert!(windows.rows.iter().any(|row| row.label == "Updates" && row.value == "Up to date"));
         assert!(windows.rows.iter().any(|row| row.label == "Managed by"));
-        let shown = |details| sections.iter().filter(|section| section.is_visible(details)).map(|section| section.title).collect::<Vec<_>>();
+        let shown = |details| {
+            sections
+                .iter()
+                .filter(|section| section.is_visible(details))
+                .map(|section| section.title)
+                .collect::<Vec<_>>()
+        };
         // The short view is what it always was; the details replace its hardware rows with sections of their own.
         assert!(!shown(false).contains(&"Drives"), "{:?}", shown(false));
         assert!(shown(true).contains(&"Drives"), "{:?}", shown(true));

@@ -409,7 +409,10 @@ mod tests {
 
         turn_on_in(&places).unwrap();
         assert_eq!(status_in(&places), status(&["Discord", "Spotify"], &[]));
-        assert_eq!(system::reg_binary(user, &places.approved, "Discord"), Some(approval(true, SystemTime::now()).to_vec()));
+        assert_eq!(
+            system::reg_binary(user, &places.approved, "Discord"),
+            Some(approval(true, SystemTime::now()).to_vec())
+        );
         assert_eq!(system::reg_dword(user, &spotify, "State"), Some(TASK_ON));
         assert_eq!(system::reg_dword(user, &never, "State"), Some(0));
         assert!(!places.record.exists());

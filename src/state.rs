@@ -7,7 +7,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chrono::{DateTime, Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Timelike};
+use chrono::{
+    DateTime, Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Timelike,
+};
 use serde_json::{Map, Value, json};
 
 /// A point in time with the UTC offset it was taken in. The week is worked out in local wall-clock time, so a
@@ -83,7 +85,12 @@ pub fn default_steps() -> Vec<Step> {
             "store",
         ),
         Step::with_id("Desktop apps", "Upgrade everything winget manages.", "winget upgrade --all", WINGET_STEP),
-        Step::with_id("Microsoft Defender", "Check for new protection updates.", "windowsdefender://threat", "defender"),
+        Step::with_id(
+            "Microsoft Defender",
+            "Check for new protection updates.",
+            "windowsdefender://threat",
+            "defender",
+        ),
         Step::with_id(
             "Free up space",
             "Delete temporary files, or turn on Storage Sense to do it automatically.",
@@ -338,7 +345,8 @@ impl State {
             .unwrap_or(&defaults.appearance)
             .to_owned();
         let autostart = settings.and_then(|settings| settings.get("autostart")).and_then(Value::as_bool);
-        let setup_tab = settings.and_then(|settings| settings.get("setup_tab")).and_then(Value::as_bool).unwrap_or_default();
+        let setup_tab =
+            settings.and_then(|settings| settings.get("setup_tab")).and_then(Value::as_bool).unwrap_or_default();
         let settings = Settings {
             weekday: number("weekday", 7, defaults.weekday),
             hour: number("hour", 24, defaults.hour),
@@ -348,9 +356,7 @@ impl State {
         };
 
         let strings = |name: &str| -> Option<Vec<String>> {
-            data.get(name)?.as_array().map(|items| {
-                items.iter().filter_map(Value::as_str).map(str::to_owned).collect()
-            })
+            data.get(name)?.as_array().map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
         };
         let offered_steps = strings("offered_steps")
             .unwrap_or_else(|| ORIGINAL_DEFAULT_STEPS.iter().map(|id| (*id).to_owned()).collect())
@@ -359,9 +365,7 @@ impl State {
         let last_done = data
             .get("last_done")
             .and_then(Value::as_object)
-            .map(|days| {
-                days.iter().filter_map(|(id, day)| Some((id.clone(), parse_date(day.as_str()?)?))).collect()
-            })
+            .map(|days| days.iter().filter_map(|(id, day)| Some((id.clone(), parse_date(day.as_str()?)?))).collect())
             .unwrap_or_default();
         let mut completed_weeks: Vec<NaiveDate> =
             strings("completed_weeks").unwrap_or_default().iter().filter_map(|day| parse_date(day)).collect();
@@ -613,7 +617,8 @@ mod tests {
         let path = temp_dir("timestamp").join("state.json");
         save(&make_state(0, 10), &path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        std::fs::write(&path, text.replace("\"cycle_start\": null", "\"cycle_start\": \"2026-09-14T10:00:00\"")).unwrap();
+        std::fs::write(&path, text.replace("\"cycle_start\": null", "\"cycle_start\": \"2026-09-14T10:00:00\""))
+            .unwrap();
         assert_eq!(load(&path).unwrap().cycle_start, Some(date(2026, 9, 14)));
     }
 
@@ -749,7 +754,10 @@ mod tests {
         assert_eq!(state.settings, Settings { autostart: Some(true), ..Settings::default() });
         assert_eq!(state.cycle_start, Some(date(2026, 11, 2)));
         assert_eq!(state.done.len(), 5);
-        assert_eq!(state.last_completed.map(|time| time.to_rfc3339()).as_deref(), Some("2026-11-03T22:20:29.068829+01:00"));
+        assert_eq!(
+            state.last_completed.map(|time| time.to_rfc3339()).as_deref(),
+            Some("2026-11-03T22:20:29.068829+01:00")
+        );
         assert_eq!(state.last_reminded, Some(date(2026, 11, 2)));
         assert_eq!(state.last_done.get("winget"), Some(&date(2026, 11, 3)));
         assert_eq!(state.completed_weeks, [date(2026, 10, 26), date(2026, 11, 2)]);

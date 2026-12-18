@@ -5,7 +5,9 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui::{Color32, CornerRadius, CursorIcon, Id, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{
+    Color32, CornerRadius, CursorIcon, Id, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+};
 
 use super::checklist::capitalized;
 use super::{Action, App, Page, Task, finished};
@@ -74,7 +76,12 @@ fn drive_signal() -> (u32, u32) {
     let letters = unsafe { GetLogicalDrives() };
     let mut length = 0u32;
     let result = unsafe {
-        CM_Get_Device_Interface_List_SizeW(&mut length, &GUID_DEVINTERFACE_DISK, std::ptr::null(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT)
+        CM_Get_Device_Interface_List_SizeW(
+            &mut length,
+            &GUID_DEVINTERFACE_DISK,
+            std::ptr::null(),
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        )
     };
     (letters, if result == CR_SUCCESS { length } else { 0 })
 }
@@ -186,7 +193,8 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui::text(ui, "Resetting the drive\u{2026}", ui::bold(15.0), p.text);
                 ui.add_space(2.0);
-                let text = "Windows asks for administrator permission first. Don't unplug the drive until this is done.";
+                let text =
+                    "Windows asks for administrator permission first. Don't unplug the drive until this is done.";
                 ui::text(ui, text, ui::regular(12.0), p.muted);
             });
             return;
@@ -207,7 +215,15 @@ impl App {
             let (title, text, color) = match result {
                 Ok(ResetOutcome::Done(Some(letter))) => {
                     let text = format!("It is {letter} now, empty and set up again.");
-                    let row = super::button_row(ui, Id::unique("open-drive"), "The drive is ready", &text, "Open in File Explorer", Look::Secondary, true);
+                    let row = super::button_row(
+                        ui,
+                        Id::unique("open-drive"),
+                        "The drive is ready",
+                        &text,
+                        "Open in File Explorer",
+                        Look::Secondary,
+                        true,
+                    );
                     if row.clicked() {
                         open = Some(format!("{letter}\\"));
                     }
@@ -250,7 +266,9 @@ impl App {
                 let title = "No USB drive or memory card found";
                 let text = "Plug one in. It shows up here by itself.";
                 let label = if loading { "Looking\u{2026}" } else { "Look again" };
-                refresh = super::button_row(ui, Id::unique("refresh-drives"), title, text, label, Look::Secondary, !loading).clicked();
+                refresh =
+                    super::button_row(ui, Id::unique("refresh-drives"), title, text, label, Look::Secondary, !loading)
+                        .clicked();
             });
             if refresh {
                 self.load_drives();
@@ -416,7 +434,10 @@ mod tests {
 
     #[test]
     fn erasing_says_how_much_goes() {
-        assert_eq!(erase_text(&stick()), "Everything on SanDisk Ultra (E:) will be erased: 9.31 GB of files. This can't be undone.");
+        assert_eq!(
+            erase_text(&stick()),
+            "Everything on SanDisk Ultra (E:) will be erased: 9.31 GB of files. This can't be undone."
+        );
         let mut empty = stick();
         empty.volumes.clear();
         empty.model.clear();

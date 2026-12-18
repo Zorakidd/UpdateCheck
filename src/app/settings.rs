@@ -82,7 +82,9 @@ impl App {
             self.settings.update_text = Some(match outcome {
                 Some(updater::Outcome::Installed) => ("An update was installed. Restart to use it.".to_owned(), true),
                 Some(updater::Outcome::UpToDate) => ("This is the newest version.".to_owned(), false),
-                Some(updater::Outcome::Failed) | None => ("Couldn't look for updates. The log has the details.".to_owned(), false),
+                Some(updater::Outcome::Failed) | None => {
+                    ("Couldn't look for updates. The log has the details.".to_owned(), false)
+                }
             });
         }
         if let Some(result) = finished(&mut self.settings.files) {
@@ -101,7 +103,8 @@ impl App {
             match result {
                 Some(Ok(true)) => self.settings.dns_text = Some("Cleared.".to_owned()),
                 Some(Ok(false)) => {
-                    self.settings.dns_text = Some("Nothing changed: Windows didn't get administrator rights.".to_owned());
+                    self.settings.dns_text =
+                        Some("Nothing changed: Windows didn't get administrator rights.".to_owned());
                 }
                 Some(Err(error)) => self.message("Couldn't clear the DNS cache", error),
                 None => self.settings.dns_text = Some("It stopped unexpectedly. The log has the details.".to_owned()),
@@ -127,7 +130,8 @@ impl App {
         ui::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let switch = ui.add_enabled_ui(system::is_release(), |ui| ui::switch(ui, autostart, "Automatic reminder")).inner;
+                let switch =
+                    ui.add_enabled_ui(system::is_release(), |ui| ui::switch(ui, autostart, "Automatic reminder")).inner;
                 if switch.on_disabled_hover_text("Only the installed app can start with Windows.").clicked() {
                     self.actions.push(Action::SetAutostart(!autostart));
                 }
@@ -147,11 +151,14 @@ impl App {
             let mut hour = settings.hour % 24;
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Day").font(ui::regular(13.0)).color(p.muted));
-                ComboBox::from_id_salt("weekday").width(140.0).selected_text(state::WEEKDAYS[weekday as usize]).show_ui(ui, |ui| {
-                    for (index, name) in state::WEEKDAYS.iter().enumerate() {
-                        ui.selectable_value(&mut weekday, index as u32, *name);
-                    }
-                });
+                ComboBox::from_id_salt("weekday")
+                    .width(140.0)
+                    .selected_text(state::WEEKDAYS[weekday as usize])
+                    .show_ui(ui, |ui| {
+                        for (index, name) in state::WEEKDAYS.iter().enumerate() {
+                            ui.selectable_value(&mut weekday, index as u32, *name);
+                        }
+                    });
                 ui.add_space(16.0);
                 ui.label(RichText::new("Time").font(ui::regular(13.0)).color(p.muted));
                 ComboBox::from_id_salt("hour").width(90.0).selected_text(format!("{hour:02}:00")).show_ui(ui, |ui| {
@@ -337,11 +344,29 @@ impl App {
                 ("Looks for a new version once a day, when it starts.", true)
             };
             let label = if checking { "Checking\u{2026}" } else { "Check now" };
-            check = super::button_row(ui, Id::unique(("settings", "update")), &title, text, label, Look::Secondary, allowed && !checking).clicked();
+            check = super::button_row(
+                ui,
+                Id::unique(("settings", "update")),
+                &title,
+                text,
+                label,
+                Look::Secondary,
+                allowed && !checking,
+            )
+            .clicked();
             if let Some((text, installed)) = &self.settings.update_text {
                 ui.add_space(10.0);
                 if *installed {
-                    restart = super::button_row(ui, Id::unique(("settings", "restart")), text, "", "Restart now", Look::Primary, true).clicked();
+                    restart = super::button_row(
+                        ui,
+                        Id::unique(("settings", "restart")),
+                        text,
+                        "",
+                        "Restart now",
+                        Look::Primary,
+                        true,
+                    )
+                    .clicked();
                 } else {
                     ui::text(ui, text.as_str(), ui::regular(12.0), p.muted);
                 }
@@ -371,7 +396,16 @@ impl App {
             let page = &self.settings;
             let text = "Finds damaged Windows files and repairs them. Takes about 15 minutes.";
             let label = if page.files.is_some() { "Waiting\u{2026}" } else { "Check files" };
-            check_files = super::button_row(ui, Id::unique(("settings", "files")), "Check system files", text, label, Look::Secondary, !running).clicked();
+            check_files = super::button_row(
+                ui,
+                Id::unique(("settings", "files")),
+                "Check system files",
+                text,
+                label,
+                Look::Secondary,
+                !running,
+            )
+            .clicked();
             result_line(ui, if page.files.is_some() { Some(waiting) } else { page.files_text.as_deref() });
             ui.add_space(8.0);
             ui.separator();
@@ -379,7 +413,16 @@ impl App {
             let text = "Repairs Windows' own copy of its files first, then the files. Use it when checking the \
                         files isn't enough. Takes up to an hour.";
             let label = if page.repair.is_some() { "Waiting\u{2026}" } else { "Start repair" };
-            repair = super::button_row(ui, Id::unique(("settings", "repair")), "Repair Windows", text, label, Look::Secondary, !running).clicked();
+            repair = super::button_row(
+                ui,
+                Id::unique(("settings", "repair")),
+                "Repair Windows",
+                text,
+                label,
+                Look::Secondary,
+                !running,
+            )
+            .clicked();
             result_line(ui, if page.repair.is_some() { Some(waiting) } else { page.repair_text.as_deref() });
             ui.add_space(8.0);
             ui.separator();
@@ -387,13 +430,31 @@ impl App {
             let text = "Forgets the website addresses Windows remembered. Helps when a site won't load or opens the \
                         wrong page. Nothing else changes.";
             let label = if page.dns.is_some() { "Waiting\u{2026}" } else { "Clear" };
-            dns = super::button_row(ui, Id::unique(("settings", "dns")), "Clear DNS cache", text, label, Look::Secondary, !running).clicked();
+            dns = super::button_row(
+                ui,
+                Id::unique(("settings", "dns")),
+                "Clear DNS cache",
+                text,
+                label,
+                Look::Secondary,
+                !running,
+            )
+            .clicked();
             result_line(ui, if page.dns.is_some() { Some(waiting) } else { page.dns_text.as_deref() });
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(8.0);
             let text = "Erases a USB stick or memory card and sets it up again, for when it acts up.";
-            usb = super::button_row(ui, Id::unique(("settings", "usb")), "Reset a USB drive", text, "Open", Look::Secondary, true).clicked();
+            usb = super::button_row(
+                ui,
+                Id::unique(("settings", "usb")),
+                "Reset a USB drive",
+                text,
+                "Open",
+                Look::Secondary,
+                true,
+            )
+            .clicked();
         });
         if check_files && !self.settings.tool_running() {
             self.settings.files_text = None;

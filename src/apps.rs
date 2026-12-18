@@ -71,7 +71,12 @@ pub const CATALOG: &[Known] = &[
     app("Microsoft.XboxApp", "Xbox Console Companion", "Retired. The Xbox app replaced it.", true),
     app("Microsoft.BingTranslator", "Translator", RETIRED, true),
     app("Microsoft.MicrosoftPowerBIForWindows", "Power BI", RETIRED, true),
-    app("Microsoft.RemoteDesktop", "Remote Desktop app", "Retired. Remote Desktop Connection, which comes with Windows, stays.", true),
+    app(
+        "Microsoft.RemoteDesktop",
+        "Remote Desktop app",
+        "Retired. Remote Desktop Connection, which comes with Windows, stays.",
+        true,
+    ),
     app("Microsoft.Windows.AIHub", "AI Hub", "", true),
     app("Microsoft.PCManager", "PC Manager", "", true),
     app("Microsoft.MicrosoftPCManager", "PC Manager", "", true),
@@ -152,8 +157,18 @@ pub const CATALOG: &[Known] = &[
     app("MicrosoftCorporationII.MicrosoftFamily", "Family", "Keep it if you look after a child's account.", false),
     app("Microsoft.MicrosoftJournal", "Journal", "Keep it if you write in it with a pen.", false),
     app("Microsoft.Whiteboard", "Whiteboard", "Keep it if you draw on it with others.", false),
-    app("MicrosoftCorporationII.Windows365", "Windows App", "Keep it if you connect to a Cloud PC or a remote PC with it.", false),
-    app("Microsoft.M365Companions", "Microsoft 365 Companions", "Keep it if you use its People, Files or Calendar on the taskbar.", false),
+    app(
+        "MicrosoftCorporationII.Windows365",
+        "Windows App",
+        "Keep it if you connect to a Cloud PC or a remote PC with it.",
+        false,
+    ),
+    app(
+        "Microsoft.M365Companions",
+        "Microsoft 365 Companions",
+        "Keep it if you use its People, Files or Calendar on the taskbar.",
+        false,
+    ),
     app("4DF9E0F8.Netflix", "Netflix", "Keep it if you watch with it.", false),
     app("AmazonVideo.PrimeVideo", "Prime Video", "Keep it if you watch with it.", false),
     app("Disney.37853FC22B2CE", "Disney+", "Keep it if you watch with it.", false),
@@ -285,8 +300,16 @@ impl Scan {
     /// The apps set aside with Ignore that are still installed, as their key in `ignored` and their name, in
     /// the order the tab lists them.
     pub fn ignored(&self, ignored: &BTreeSet<String>) -> Vec<(String, String)> {
-        let apps = self.apps.iter().filter(|app| ignored.contains(&app.package)).map(|app| (app.package.clone(), app.name.clone()));
-        let guides = self.guides.iter().filter(|guide| ignored.contains(&guide.name)).map(|guide| (guide.name.clone(), guide.name.clone()));
+        let apps = self
+            .apps
+            .iter()
+            .filter(|app| ignored.contains(&app.package))
+            .map(|app| (app.package.clone(), app.name.clone()));
+        let guides = self
+            .guides
+            .iter()
+            .filter(|guide| ignored.contains(&guide.name))
+            .map(|guide| (guide.name.clone(), guide.name.clone()));
         apps.chain(guides).collect()
     }
 }
@@ -294,7 +317,8 @@ impl Scan {
 /// Look for the apps on the list that are installed for this account, and for the ones only Settings removes.
 /// Takes a second or so, so it belongs on a background thread.
 pub fn scan() -> Result<Scan, String> {
-    let manager = PackageManager::new().map_err(|error| format!("Windows couldn't list the apps: {}", error.message()))?;
+    let manager =
+        PackageManager::new().map_err(|error| format!("Windows couldn't list the apps: {}", error.message()))?;
     // Only apps: frameworks, language resources and bundles aren't anything one removes on their own.
     let packages = manager
         .FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main)
@@ -350,7 +374,9 @@ pub fn scan() -> Result<Scan, String> {
     // Also for Game Bar removed some other way, or installed again from the Store.
     sync_game_bar_links(game_bar);
     // Two packages can be the same app under an old and a new name, such as Microsoft News.
-    apps.sort_by(|a, b| b.recommended.cmp(&a.recommended).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    apps.sort_by(|a, b| {
+        b.recommended.cmp(&a.recommended).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     apps.dedup_by(|a, b| {
         let same = a.name == b.name;
         if same && let (Removal::Packages(from), Removal::Packages(into)) = (&mut a.removal, &mut b.removal) {
@@ -545,7 +571,8 @@ fn sync_game_bar_links(installed: bool) {
         let key = format!(r"Software\Classes\{link}");
         let command_key = format!(r"{key}\shell\open\command");
         let command = system::reg_string(Hive::CurrentUser, &command_key, "");
-        let machine = system::reg_key_exists(Hive::LocalMachine, &format!(r"SOFTWARE\Classes\{link}\shell\open\command"));
+        let machine =
+            system::reg_key_exists(Hive::LocalMachine, &format!(r"SOFTWARE\Classes\{link}\shell\open\command"));
         let result = match link_change(installed, command.as_deref(), &quiet, machine) {
             LinkChange::Quiet => quiet_link(link, &key, &command_key, &quiet),
             LinkChange::Restore => system::delete_reg_tree(Hive::CurrentUser, &format!(r"{key}\shell"))
@@ -553,7 +580,9 @@ fn sync_game_bar_links(installed: bool) {
             LinkChange::Leave => continue,
         };
         match result {
-            Ok(()) => applog::info("apps", format!("{} {link}", if installed { "Gave Game Bar back" } else { "Quieted" })),
+            Ok(()) => {
+                applog::info("apps", format!("{} {link}", if installed { "Gave Game Bar back" } else { "Quieted" }))
+            }
             Err(error) => applog::warning("apps", format!("Couldn't change {link}: {error}")),
         }
     }
@@ -766,7 +795,10 @@ pub fn remove(manager: &PackageManager, app: &App) -> Outcome {
             Ok(()) => removed = true,
             Err((PACKAGE_NOT_FOUND, _, _)) => {}
             Err((code, extended, text)) => {
-                applog::warning("apps", format!("Couldn't remove {full_name}: 0x{:08X} {}", code.0 as u32, text.trim()));
+                applog::warning(
+                    "apps",
+                    format!("Couldn't remove {full_name}: 0x{:08X} {}", code.0 as u32, text.trim()),
+                );
                 return Outcome::NotRemoved(reason(code, extended, &text));
             }
         }
@@ -819,7 +851,9 @@ pub fn result_text(names: &[String], outcomes: &[Outcome]) -> String {
             format!("Removed {} and turned off {}.", apps(total - turned_off.len()), and_list(&turned_off))
         }
         0 => format!("Removed {}.", apps(total)),
-        _ if removed == 0 => format!("Couldn't remove {}. The log says why.", if total == 1 { "it".to_owned() } else { apps(total) }),
+        _ if removed == 0 => {
+            format!("Couldn't remove {}. The log says why.", if total == 1 { "it".to_owned() } else { apps(total) })
+        }
         _ => format!("Removed {removed} of {total} apps. The log says why the others weren't."),
     }
 }
@@ -886,8 +920,8 @@ const UNINSTALL_32: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersi
 
 /// The countries of the European Economic Area, the only place Windows lets Edge be uninstalled.
 const EEA: [&str; 30] = [
-    "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "GR", "HR", "HU", "IE", "IS", "IT", "LI",
-    "LT", "LU", "LV", "MT", "NL", "NO", "PL", "PT", "RO", "SE", "SI", "SK",
+    "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "GR", "HR", "HU", "IE", "IS", "IT", "LI", "LT",
+    "LU", "LV", "MT", "NL", "NO", "PL", "PT", "RO", "SE", "SI", "SK",
 ];
 
 pub fn in_eea(region: &str) -> bool {
@@ -911,7 +945,8 @@ fn device_region() -> Option<String> {
         .or_else(|| system::reg_string(Hive::CurrentUser, r"Control Panel\International\Geo", "Name"))
 }
 
-const OPEN_INSTALLED_APPS: &str = "Open Installed apps, find {name}, select the three dots (…) next to it and then Uninstall.";
+const OPEN_INSTALLED_APPS: &str =
+    "Open Installed apps, find {name}, select the three dots (…) next to it and then Uninstall.";
 
 fn steps(name: &str) -> String {
     OPEN_INSTALLED_APPS.replace("{name}", name)
@@ -966,13 +1001,17 @@ pub fn guides() -> Vec<Guide> {
     if edge && device_region().is_none_or(|region| in_eea(&region)) {
         guides.push(Guide {
             name: "Microsoft Edge".to_owned(),
-            steps: format!("Install another browser first and make it your default. Then {}", lowercase_first(&steps("Microsoft Edge"))),
+            steps: format!(
+                "Install another browser first and make it your default. Then {}",
+                lowercase_first(&steps("Microsoft Edge"))
+            ),
             note: "Windows only offers this in the European Economic Area. Apps that show web pages keep working.",
         });
     }
-    let onedrive = [(Hive::CurrentUser, UNINSTALL), (Hive::LocalMachine, UNINSTALL), (Hive::LocalMachine, UNINSTALL_32)]
-        .iter()
-        .any(|(hive, key)| system::reg_key_exists(*hive, &format!(r"{key}\OneDriveSetup.exe")));
+    let onedrive =
+        [(Hive::CurrentUser, UNINSTALL), (Hive::LocalMachine, UNINSTALL), (Hive::LocalMachine, UNINSTALL_32)]
+            .iter()
+            .any(|(hive, key)| system::reg_key_exists(*hive, &format!(r"{key}\OneDriveSetup.exe")));
     if onedrive {
         guides.push(Guide {
             name: "Microsoft OneDrive".to_owned(),
@@ -1111,14 +1150,24 @@ mod tests {
             reason(REMOVE_FAILED, none, "error 0x80070032: AppX Deployment Remove operation failed."),
             "It is part of Windows and can't be removed. (error 0x80073CFA)"
         );
-        assert_eq!(reason(REMOVE_FAILED, NOT_SUPPORTED, ""), "It is part of Windows and can't be removed. (error 0x80073CFA)");
-        assert_eq!(reason(HRESULT(0x80073CF9_u32 as i32), none, "Install failed."), "Windows couldn't remove it. (error 0x80073CF9)");
+        assert_eq!(
+            reason(REMOVE_FAILED, NOT_SUPPORTED, ""),
+            "It is part of Windows and can't be removed. (error 0x80073CFA)"
+        );
+        assert_eq!(
+            reason(HRESULT(0x80073CF9_u32 as i32), none, "Install failed."),
+            "Windows couldn't remove it. (error 0x80073CF9)"
+        );
     }
 
     #[test]
     fn the_log_has_a_line_per_app_and_a_count() {
         let when = chrono::NaiveDate::from_ymd_opt(2026, 11, 8).unwrap().and_hms_opt(10, 21, 0).unwrap();
-        let apps = [app("Microsoft News", "Microsoft.BingNews"), app("Tips", "Microsoft.Getstarted"), app("Solitaire Collection", "Microsoft.MicrosoftSolitaireCollection")];
+        let apps = [
+            app("Microsoft News", "Microsoft.BingNews"),
+            app("Tips", "Microsoft.Getstarted"),
+            app("Solitaire Collection", "Microsoft.MicrosoftSolitaireCollection"),
+        ];
         let outcomes =
             [Outcome::Removed, Outcome::AlreadyGone, Outcome::NotRemoved(reason(PACKAGES_IN_USE, HRESULT(0), ""))];
         assert_eq!(
@@ -1148,7 +1197,10 @@ mod tests {
             "Removed 2 of 3 apps. The log says why the others weren't."
         );
         assert_eq!(result(&[("Resume", Outcome::TurnedOff)]), "Turned off Resume.");
-        assert_eq!(result(&[("Tips", Outcome::Removed), ("Resume", Outcome::TurnedOff)]), "Removed 1 app and turned off Resume.");
+        assert_eq!(
+            result(&[("Tips", Outcome::Removed), ("Resume", Outcome::TurnedOff)]),
+            "Removed 1 app and turned off Resume."
+        );
         assert_eq!(
             result(&[("Windows ads", Outcome::TurnedOff), ("Tips", Outcome::Removed), ("Resume", Outcome::TurnedOff)]),
             "Removed 1 app and turned off Windows ads and Resume."
@@ -1175,7 +1227,10 @@ mod tests {
         let mut scan = Scan::default();
         assert_eq!(scan.summary(), "Nothing left to remove");
         assert_eq!(scan.breakdown(), "");
-        scan.apps = vec![app("Tips", "Microsoft.Getstarted"), App { recommended: false, ..app("Clock", "Microsoft.WindowsAlarms") }];
+        scan.apps = vec![
+            app("Tips", "Microsoft.Getstarted"),
+            App { recommended: false, ..app("Clock", "Microsoft.WindowsAlarms") },
+        ];
         scan.guides = vec![Guide { name: "Microsoft Edge".to_owned(), steps: String::new(), note: "" }];
         assert_eq!(scan.summary(), "3 apps can still be removed");
         assert_eq!(scan.breakdown(), "1 recommended · 1 more here · 1 in Settings");
@@ -1188,12 +1243,16 @@ mod tests {
     #[test]
     fn ignored_apps_are_neither_offered_nor_counted() {
         let scan = Scan {
-            apps: vec![app("Tips", "Microsoft.Getstarted"), App { recommended: false, ..app("Clock", "Microsoft.WindowsAlarms") }],
+            apps: vec![
+                app("Tips", "Microsoft.Getstarted"),
+                App { recommended: false, ..app("Clock", "Microsoft.WindowsAlarms") },
+            ],
             guides: vec![Guide { name: "Microsoft OneDrive".to_owned(), steps: String::new(), note: "" }],
             resume_off: true,
             startup_off: vec!["Steam"],
         };
-        let ignored: BTreeSet<String> = ["Microsoft.WindowsAlarms", "Microsoft OneDrive", "Microsoft.BingWeather"].map(str::to_owned).into();
+        let ignored: BTreeSet<String> =
+            ["Microsoft.WindowsAlarms", "Microsoft OneDrive", "Microsoft.BingWeather"].map(str::to_owned).into();
         let offered = scan.without(&ignored);
         assert_eq!(offered.apps, vec![app("Tips", "Microsoft.Getstarted")]);
         assert!(offered.guides.is_empty());

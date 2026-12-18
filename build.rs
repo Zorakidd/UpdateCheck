@@ -263,10 +263,7 @@ fn version_info(version: &str) -> Vec<u8> {
                 children: vec![Node {
                     key: "040904B0",
                     value: Value::None,
-                    children: strings
-                        .iter()
-                        .map(|(key, value)| leaf(key, Value::Text((*value).to_owned())))
-                        .collect(),
+                    children: strings.iter().map(|(key, value)| leaf(key, Value::Text((*value).to_owned()))).collect(),
                 }],
             },
             Node {

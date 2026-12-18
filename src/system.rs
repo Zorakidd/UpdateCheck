@@ -17,9 +17,9 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_BINARY, REG_DWORD,
-    REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_QWORD, RRF_RT_REG_SZ,
-    REG_OPTION_NON_VOLATILE, RRF_SUBKEY_WOW6464KEY, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW,
-    RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_QWORD, RRF_RT_REG_SZ,
+    RRF_SUBKEY_WOW6464KEY, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW,
+    RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -27,12 +27,12 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::Shell::{
-    QUERY_USER_NOTIFICATION_STATE, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
-    SHELLEXECUTEINFOW, SHQueryUserNotificationState, ShellExecuteExW,
+    QUERY_USER_NOTIFICATION_STATE, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    SHQueryUserNotificationState, ShellExecuteExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, MessageBoxW, SPI_GETWORKAREA, SW_RESTORE,
-    SW_HIDE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, SystemParametersInfoW,
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, MessageBoxW, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE,
+    SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, SystemParametersInfoW,
 };
 
 pub const APP_NAME: &str = "UpdateCheck";
@@ -118,7 +118,9 @@ pub unsafe fn from_wide_pointer(text: *const u16) -> String {
 
 /// Where Windows lives, normally C:\Windows.
 pub fn windows_dir() -> PathBuf {
-    std::env::var_os("SystemRoot").filter(|root| !root.is_empty()).map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+    std::env::var_os("SystemRoot")
+        .filter(|root| !root.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
 }
 
 /// A program of Windows', by its full path, so a file of the same name elsewhere on PATH is never run.
@@ -223,7 +225,15 @@ fn reg_value(hive: Hive, key: &str, value: &str, flags: u32) -> Option<Vec<u8>> 
     let mut size = 0u32;
     let flags = flags | RRF_SUBKEY_WOW6464KEY;
     let status = unsafe {
-        RegGetValueW(hive.handle(), key.as_ptr(), value.as_ptr(), flags, std::ptr::null_mut(), std::ptr::null_mut(), &mut size)
+        RegGetValueW(
+            hive.handle(),
+            key.as_ptr(),
+            value.as_ptr(),
+            flags,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
     };
     if status != 0 {
         return None;
@@ -421,7 +431,8 @@ fn write_dword(key: &Key, value: &str, data: u32) -> io::Result<()> {
 /// Sets a binary value, and creates the key first if it doesn't exist yet.
 pub fn create_reg_binary(hive: Hive, key: &str, value: &str, data: &[u8]) -> io::Result<()> {
     let key = create_key(hive, key)?;
-    let status = unsafe { RegSetValueExW(key.0, wide(value).as_ptr(), 0, REG_BINARY, data.as_ptr(), data.len() as u32) };
+    let status =
+        unsafe { RegSetValueExW(key.0, wide(value).as_ptr(), 0, REG_BINARY, data.as_ptr(), data.len() as u32) };
     if status == 0 { Ok(()) } else { Err(os_error(status)) }
 }
 
@@ -556,9 +567,8 @@ pub fn decode_oem(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
     }
-    let length = unsafe {
-        MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), bytes.len() as i32, std::ptr::null_mut(), 0)
-    };
+    let length =
+        unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), bytes.len() as i32, std::ptr::null_mut(), 0) };
     if length <= 0 {
         return String::from_utf8_lossy(bytes).into_owned();
     }
@@ -800,11 +810,7 @@ fn schtasks(args: &[&str], check: bool) -> Result<(), String> {
         return Ok(());
     }
     let message = decode_oem(&output.stderr).trim().to_owned();
-    Err(if message.is_empty() {
-        format!("schtasks exited with code {}", output.code.unwrap_or(-1))
-    } else {
-        message
-    })
+    Err(if message.is_empty() { format!("schtasks exited with code {}", output.code.unwrap_or(-1)) } else { message })
 }
 
 // Windows and instances.
@@ -864,9 +870,8 @@ pub fn focus_window(title: &str) -> bool {
         }
         let mut process_id = 0;
         unsafe { GetWindowThreadProcessId(window, &mut process_id) };
-        let same_program = process_image(process_id).is_some_and(|image| {
-            image.to_string_lossy().eq_ignore_ascii_case(&search.exe.to_string_lossy())
-        });
+        let same_program = process_image(process_id)
+            .is_some_and(|image| image.to_string_lossy().eq_ignore_ascii_case(&search.exe.to_string_lossy()));
         if same_program {
             search.found = window;
             return 0;
@@ -948,8 +953,10 @@ mod tests {
 
     #[test]
     fn command_lines_quote_like_the_c_runtime() {
-        assert_eq!(command_line(&[r"C:\Program Files\Update Check\UpdateCheck.exe", "--check"]),
-            r#""C:\Program Files\Update Check\UpdateCheck.exe" --check"#);
+        assert_eq!(
+            command_line(&[r"C:\Program Files\Update Check\UpdateCheck.exe", "--check"]),
+            r#""C:\Program Files\Update Check\UpdateCheck.exe" --check"#
+        );
         assert_eq!(command_line(&[r"C:\Tools\UpdateCheck.exe", "--check"]), r"C:\Tools\UpdateCheck.exe --check");
         assert_eq!(command_line(&["a b\\", "", r#"say "hi""#]), r#""a b\\" "" "say \"hi\"""#);
         assert_eq!(command_line(&[r"back\\slash"]), r"back\\slash");

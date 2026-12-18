@@ -74,7 +74,11 @@ fn print(text: &str, error: bool) {
     };
     let handle = unsafe { GetStdHandle(if error { STD_ERROR_HANDLE } else { STD_OUTPUT_HANDLE }) };
     if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
-        let _ = if error { std::io::stderr().write_all(text.as_bytes()) } else { std::io::stdout().write_all(text.as_bytes()) };
+        let _ = if error {
+            std::io::stderr().write_all(text.as_bytes())
+        } else {
+            std::io::stdout().write_all(text.as_bytes())
+        };
         return;
     }
     if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0

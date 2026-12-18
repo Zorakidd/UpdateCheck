@@ -127,7 +127,9 @@ impl App {
                     }
                     if last {
                         let devices = ui::button(ui, "Show connected devices", Look::Secondary);
-                        show_devices = devices.on_hover_text("Everything plugged into this PC or paired with it, by kind").clicked();
+                        show_devices = devices
+                            .on_hover_text("Everything plugged into this PC or paired with it, by kind")
+                            .clicked();
                     }
                 });
             });

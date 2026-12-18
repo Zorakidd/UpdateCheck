@@ -22,7 +22,8 @@ const FRESH_FOR: Duration = Duration::from_secs(5);
 const FOCUS_RESCAN: Duration = Duration::from_secs(60);
 /// The page in Settings that removes the apps the guides are about.
 const INSTALLED_APPS: &str = "ms-settings:appsfeatures";
-const IGNORE_HINT: &str = "Keep this app: the tab no longer offers it, and nothing counts it. It is listed at the end, to show again.";
+const IGNORE_HINT: &str =
+    "Keep this app: the tab no longer offers it, and nothing counts it. It is listed at the end, to show again.";
 
 /// What a button in the summary at the top ticks.
 #[derive(Clone, Copy)]
@@ -78,7 +79,10 @@ impl App {
     pub(super) fn apps_focus_gained(&mut self) {
         let on_tab = self.page == Page::Main && self.tab == Tab::Apps;
         let fresh = if on_tab { FRESH_FOR } else { FOCUS_RESCAN };
-        if self.apps_shown() && self.apps.scanning.is_none() && self.apps.scanned_at.is_none_or(|at| at.elapsed() > fresh) {
+        if self.apps_shown()
+            && self.apps.scanning.is_none()
+            && self.apps.scanned_at.is_none_or(|at| at.elapsed() > fresh)
+        {
             self.start_scan();
         }
     }
@@ -120,7 +124,10 @@ impl App {
                     let name = switch.name();
                     applog::warning("apps", format!("Couldn't turn on {name}: {error}"));
                     let them = if switch == apps::Switch::Startup { "them" } else { "it" };
-                    self.message(format!("Couldn't turn on {name}"), format!("Windows couldn't turn {them} on: {error}"));
+                    self.message(
+                        format!("Couldn't turn on {name}"),
+                        format!("Windows couldn't turn {them} on: {error}"),
+                    );
                 }
                 None => self.message("Couldn't turn it on", "Turning it on stopped unexpectedly."),
             }
@@ -167,7 +174,9 @@ impl App {
             Some(Ok(scan)) => scan
                 .apps
                 .iter()
-                .filter(|app| self.apps.selected.contains(&app.package) && !self.state.ignored_apps.contains(&app.package))
+                .filter(|app| {
+                    self.apps.selected.contains(&app.package) && !self.state.ignored_apps.contains(&app.package)
+                })
                 .cloned()
                 .collect(),
             _ => Vec::new(),
@@ -221,7 +230,15 @@ impl App {
             }
             match (&offered, &self.apps.scan) {
                 (None, Some(Err(error))) => {
-                    let row = super::button_row(ui, Id::unique("rescan"), "Couldn't look for apps", error, "Try again", Look::Secondary, !scanning);
+                    let row = super::button_row(
+                        ui,
+                        Id::unique("rescan"),
+                        "Couldn't look for apps",
+                        error,
+                        "Try again",
+                        Look::Secondary,
+                        !scanning,
+                    );
                     retry = row.clicked();
                 }
                 (None, _) => {
@@ -243,7 +260,8 @@ impl App {
                     let breakdown = scan.breakdown();
                     if !buttons.is_empty() {
                         let looks: Vec<_> = buttons.iter().map(|&(label, _)| (label, Look::Secondary)).collect();
-                        let responses = super::buttons_row(ui, Id::unique("select"), &scan.summary(), &breakdown, &looks, true);
+                        let responses =
+                            super::buttons_row(ui, Id::unique("select"), &scan.summary(), &breakdown, &looks, true);
                         let clicked = responses.iter().position(|response| response.clicked());
                         select = clicked.map(|index| buttons[index].1);
                     } else {
@@ -259,7 +277,8 @@ impl App {
                 ui.add_space(12.0);
                 ui.separator();
                 ui.add_space(8.0);
-                open_log = super::button_row(ui, Id::unique("open-log"), result, "", "Open log", Look::Secondary, true).clicked();
+                open_log = super::button_row(ui, Id::unique("open-log"), result, "", "Open log", Look::Secondary, true)
+                    .clicked();
             }
         });
 
@@ -270,7 +289,9 @@ impl App {
             self.actions.push(Action::OpenUrl(apps::log_path().display().to_string()));
         }
         match (select, &offered) {
-            (Some(Selection::All), Some(scan)) => self.apps.selected.extend(scan.apps.iter().map(|app| app.package.clone())),
+            (Some(Selection::All), Some(scan)) => {
+                self.apps.selected.extend(scan.apps.iter().map(|app| app.package.clone()))
+            }
             (Some(Selection::Recommended), _) => self.apps.selected.extend(recommended),
             (Some(Selection::Nothing), _) => self.apps.selected.clear(),
             _ => {}
@@ -282,7 +303,8 @@ impl App {
             _ => Vec::new(),
         };
         let mut ignore = None;
-        let (recommended, others): (Vec<apps::App>, Vec<apps::App>) = scan.apps.into_iter().partition(|app| app.recommended);
+        let (recommended, others): (Vec<apps::App>, Vec<apps::App>) =
+            scan.apps.into_iter().partition(|app| app.recommended);
         if !recommended.is_empty() {
             ui::section(ui, "Recommended to remove", 18.0);
             ignore = ignore.or(self.app_list(ui, &recommended, !removing));
@@ -448,7 +470,15 @@ impl App {
             (title, text)
         };
         let label = if count == 0 { "Remove selected".to_owned() } else { format!("Remove selected ({count})") };
-        let row = super::button_row(ui, Id::unique("remove-apps"), &title, text, &label, Look::Danger, count > 0 && !removing);
+        let row = super::button_row(
+            ui,
+            Id::unique("remove-apps"),
+            &title,
+            text,
+            &label,
+            Look::Danger,
+            count > 0 && !removing,
+        );
         if row.clicked() {
             self.actions.push(Action::AskRemoveApps(chosen));
         }

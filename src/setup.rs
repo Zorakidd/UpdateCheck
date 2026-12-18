@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
-use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+};
 
 use crate::graphics::{self, Vendor};
 use crate::system::{self, Hive};
@@ -135,7 +137,9 @@ fn is_set_under(values: &[(&str, &str, u32)], root: &str) -> bool {
 }
 
 fn set_under(values: &[(&str, &str, u32)], root: &str) -> std::io::Result<()> {
-    values.iter().try_for_each(|&(key, name, data)| system::create_reg_dword(Hive::CurrentUser, &under(root, key), name, data))
+    values
+        .iter()
+        .try_for_each(|&(key, name, data)| system::create_reg_dword(Hive::CurrentUser, &under(root, key), name, data))
 }
 
 /// Tells every window that a setting changed, as Settings does. A window that doesn't answer within a second is
@@ -144,7 +148,15 @@ fn announce(area: &str) {
     let area = system::wide(area);
     let mut result = 0usize;
     unsafe {
-        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, area.as_ptr() as isize, SMTO_ABORTIFHUNG, 1000, &mut result);
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            area.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            1000,
+            &mut result,
+        );
     }
 }
 
@@ -227,7 +239,8 @@ impl Found {
 
     /// The apps winget installs, by name.
     pub fn apps(&self) -> Vec<Offer> {
-        let mut apps: Vec<Offer> = self.offers().into_iter().filter(|offer| matches!(offer.source, Source::Winget(_))).collect();
+        let mut apps: Vec<Offer> =
+            self.offers().into_iter().filter(|offer| matches!(offer.source, Source::Winget(_))).collect();
         apps.sort_by_key(|offer| offer.name.to_lowercase());
         apps
     }
@@ -245,14 +258,49 @@ impl Found {
         };
         let winget = |id: &str| Source::Winget(id.to_owned());
         let firefox = Source::Winget(firefox_package(&self.language));
-        offer("firefox", "Firefox", "A browser to use instead of Edge.", firefox, &["Mozilla Firefox"], &["Mozilla.Firefox_"]);
+        offer(
+            "firefox",
+            "Firefox",
+            "A browser to use instead of Edge.",
+            firefox,
+            &["Mozilla Firefox"],
+            &["Mozilla.Firefox_"],
+        );
         offer("steam", "Steam", "Games, and the store they come from.", winget("Valve.Steam"), &["Steam"], &[]);
-        offer("discord", "Discord", "Chat and voice calls, mostly for games.", winget("Discord.Discord"), &["Discord"], &[]);
-        offer("spotify", "Spotify", "Music and podcasts.", winget("Spotify.Spotify"), &["Spotify"], &["SpotifyAB.SpotifyMusic_"]);
-        offer("ubisoft-connect", "Ubisoft Connect", "Only for games from Ubisoft.", winget("Ubisoft.Connect"), &["Ubisoft Connect"], &[]);
+        offer(
+            "discord",
+            "Discord",
+            "Chat and voice calls, mostly for games.",
+            winget("Discord.Discord"),
+            &["Discord"],
+            &[],
+        );
+        offer(
+            "spotify",
+            "Spotify",
+            "Music and podcasts.",
+            winget("Spotify.Spotify"),
+            &["Spotify"],
+            &["SpotifyAB.SpotifyMusic_"],
+        );
+        offer(
+            "ubisoft-connect",
+            "Ubisoft Connect",
+            "Only for games from Ubisoft.",
+            winget("Ubisoft.Connect"),
+            &["Ubisoft Connect"],
+            &[],
+        );
         if has_vendor(&self.devices, RAZER) {
             let note = "Settings and lighting for your Razer devices.";
-            offer("razer-synapse", "Razer Synapse", note, winget("RazerInc.RazerInstaller.Synapse4"), &["Razer Synapse"], &[]);
+            offer(
+                "razer-synapse",
+                "Razer Synapse",
+                note,
+                winget("RazerInc.RazerInstaller.Synapse4"),
+                &["Razer Synapse"],
+                &[],
+            );
         }
         if has_vendor(&self.devices, LOGITECH) {
             let note = "Settings and lighting for your Logitech G devices.";
@@ -261,7 +309,14 @@ impl Found {
         match self.processor {
             Some(Vendor::Amd) => {
                 let note = "Under Chipsets on AMD's page. Restart after installing.";
-                offer("amd-chipset", "AMD chipset driver", note, Source::Page(AMD_DRIVERS), &["AMD Chipset Software"], &[]);
+                offer(
+                    "amd-chipset",
+                    "AMD chipset driver",
+                    note,
+                    Source::Page(AMD_DRIVERS),
+                    &["AMD Chipset Software"],
+                    &[],
+                );
             }
             Some(Vendor::Intel) => {
                 let note = "Optional, as Windows has one. Restart after installing.";
@@ -276,21 +331,37 @@ impl Found {
             offer("nvidia-app", "NVIDIA App", note, Source::Page(NVIDIA_APP), &["NVIDIA App"], &[]);
         }
         if self.graphics.contains(&Vendor::Amd) {
-            offer("amd-software", "AMD Software: Adrenalin Edition", note, Source::Page(AMD_DRIVERS), &["AMD Software"], &[]);
+            offer(
+                "amd-software",
+                "AMD Software: Adrenalin Edition",
+                note,
+                Source::Page(AMD_DRIVERS),
+                &["AMD Software"],
+                &[],
+            );
         }
         offers
     }
 
     /// What to set in Windows, in the order Settings lists it, so the list goes through Settings once from the top.
     pub fn windows(&self) -> Vec<Setting> {
-        let tweak = |tweak| self.tweaks.iter().find(|(other, _)| *other == tweak).map(|&(tweak, set)| Setting::Made(tweak, set));
-        let guide = |key, title, text, target: &str| Some(Setting::ByHand(Guide { key, title, text, open: Some(target.to_owned()) }));
+        let tweak = |tweak| {
+            self.tweaks.iter().find(|(other, _)| *other == tweak).map(|&(tweak, set)| Setting::Made(tweak, set))
+        };
+        let guide = |key, title, text, target: &str| {
+            Some(Setting::ByHand(Guide { key, title, text, open: Some(target.to_owned()) }))
+        };
         [
             // System
             guide("night-light", "Night light", "Turn on Schedule night light.", "ms-settings:nightlight"),
             guide("sound", "Sound", "Choose the speakers and the microphone apps use.", "ms-settings:sound"),
             // Network & internet
-            guide("network", "Network", "Private only at home, to reach a printer or NAS. Public elsewhere.", "ms-settings:network"),
+            guide(
+                "network",
+                "Network",
+                "Private only at home, to reach a printer or NAS. Public elsewhere.",
+                "ms-settings:network",
+            ),
             // Personalization
             tweak(Tweak::DarkMode),
             // Themes, Desktop icon settings
@@ -400,18 +471,25 @@ pub fn install_command(packages: &[String]) -> String {
 /// Looks at the PC. Takes some milliseconds, and wakes no drive.
 pub fn look() -> Found {
     // Windows 10 has no label beside the search icon.
-    let windows_11 = system::reg_string(Hive::LocalMachine, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild")
-        .and_then(|build| build.parse::<u32>().ok())
-        .is_some_and(|build| build >= 22000);
+    let windows_11 =
+        system::reg_string(Hive::LocalMachine, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild")
+            .and_then(|build| build.parse::<u32>().ok())
+            .is_some_and(|build| build >= 22000);
     let tweaks = Tweak::ALL
         .into_iter()
         .filter(|tweak| windows_11 || *tweak != Tweak::SearchLabel)
         .map(|tweak| (tweak, tweak.is_set()))
         .collect();
-    let mut graphics: Vec<Vendor> = graphics::detect().unwrap_or_default().into_iter().map(|card| card.vendor).collect();
+    let mut graphics: Vec<Vendor> =
+        graphics::detect().unwrap_or_default().into_iter().map(|card| card.vendor).collect();
     graphics.dedup();
-    let vendor_apps = graphics.iter().filter_map(|&vendor| graphics::vendor_app(vendor).map(|app| (vendor, app.exe))).collect();
-    let processor = match system::reg_string(Hive::LocalMachine, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "VendorIdentifier") {
+    let vendor_apps =
+        graphics.iter().filter_map(|&vendor| graphics::vendor_app(vendor).map(|app| (vendor, app.exe))).collect();
+    let processor = match system::reg_string(
+        Hive::LocalMachine,
+        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+        "VendorIdentifier",
+    ) {
         Some(id) if id.contains("AMD") => Some(Vendor::Amd),
         Some(id) if id.contains("Intel") => Some(Vendor::Intel),
         _ => None,
@@ -503,7 +581,9 @@ mod tests {
     #[test]
     fn shortcut_arrows_are_hidden_with_an_empty_icon_of_windows() {
         let command = shortcut_arrows_command();
-        assert!(command.starts_with(r#"add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons" /v 29 "#));
+        assert!(
+            command.starts_with(r#"add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons" /v 29 "#)
+        );
         assert!(command.contains(" /t REG_SZ /d "));
         // ",-50" is the icon numbered 50, where ",50" would be the 51st icon in the file.
         assert!(command.ends_with(r#"\System32\shell32.dll,-50" /f"#), "{command}");
@@ -525,7 +605,10 @@ mod tests {
     fn device_makers_are_told_by_their_usb_vendor_id() {
         let devices = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
         assert!(has_vendor(&devices(&[r"USB\VID_1532&PID_0E03\5&2A6EC909&0&6"]), RAZER));
-        assert!(has_vendor(&devices(&[r"HID\{00001124-0000-1000-8000-00805f9b34fb}_VID&0002046d_PID&b023\9&1"]), LOGITECH));
+        assert!(has_vendor(
+            &devices(&[r"HID\{00001124-0000-1000-8000-00805f9b34fb}_VID&0002046d_PID&b023\9&1"]),
+            LOGITECH
+        ));
         assert!(!has_vendor(&devices(&[r"USB\VID_046E&PID_0001\1", r"PCI\VEN_1532&DEV_0001\3"]), RAZER));
         assert!(!has_vendor(&devices(&[r"USB\VID_046DA&PID_0001\1"]), LOGITECH));
         // What a Razer controller shows besides its own parts.
@@ -539,7 +622,8 @@ mod tests {
     #[test]
     fn installed_apps_are_found_by_name_or_store_package() {
         let mut found = found();
-        found.programs = vec!["Mozilla Firefox (x64 de)".into(), "Steam".into(), "Discord Helper".into(), "SteamVR".into()];
+        found.programs =
+            vec!["Mozilla Firefox (x64 de)".into(), "Steam".into(), "Discord Helper".into(), "SteamVR".into()];
         found.packages = vec!["SpotifyAB.SpotifyMusic_zpdnekdrzrea0".into()];
         let installed: Vec<&str> = found.apps().iter().filter(|offer| offer.installed).map(|offer| offer.key).collect();
         // "Discord Helper" begins with Discord and a space, as a program's name may go on with its version.
@@ -574,7 +658,8 @@ mod tests {
         let keys = |found: &Found| found.app_guides().iter().map(|guide| guide.key).collect::<Vec<_>>();
         assert_eq!(keys(&found), ["store-settings"]);
         found.programs = vec!["Steam".into()];
-        found.vendor_apps = vec![(Vendor::Nvidia, PathBuf::from(r"C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe"))];
+        found.vendor_apps =
+            vec![(Vendor::Nvidia, PathBuf::from(r"C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe"))];
         assert_eq!(keys(&found), ["store-settings", "nvidia-app-settings", "steam-settings"]);
     }
 
@@ -584,7 +669,10 @@ mod tests {
         found.tweaks = vec![(Tweak::DarkMode, true), (Tweak::ShortcutArrows, false), (Tweak::TaskView, false)];
         let keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
         // Without the search label, which Windows 10 doesn't have.
-        assert_eq!(keys, ["night-light", "sound", "network", "dark-mode", "shortcut-arrows", "task-view", "delivery-optimization"]);
+        assert_eq!(
+            keys,
+            ["night-light", "sound", "network", "dark-mode", "shortcut-arrows", "task-view", "delivery-optimization"]
+        );
         assert_eq!(found.windows()[3], Setting::Made(Tweak::DarkMode, true));
     }
 

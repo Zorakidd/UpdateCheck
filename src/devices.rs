@@ -42,8 +42,16 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] =
-        [Kind::Display, Kind::Input, Kind::Audio, Kind::Camera, Kind::Controller, Kind::Storage, Kind::Printer, Kind::Other];
+    pub const ALL: [Kind; 8] = [
+        Kind::Display,
+        Kind::Input,
+        Kind::Audio,
+        Kind::Camera,
+        Kind::Controller,
+        Kind::Storage,
+        Kind::Printer,
+        Kind::Other,
+    ];
 
     /// The heading of the kind's card on the page.
     pub fn title(self) -> &'static str {
@@ -156,9 +164,12 @@ pub fn signal() -> u32 {
 pub fn devices(containers: &[Container], parts: &[Part]) -> Vec<Device> {
     let mut devices: Vec<Device> = containers
         .iter()
-        .filter(|container| container.connected && !container.local && !container.id.eq_ignore_ascii_case(LOCAL_MACHINE))
+        .filter(|container| {
+            container.connected && !container.local && !container.id.eq_ignore_ascii_case(LOCAL_MACHINE)
+        })
         .filter_map(|container| {
-            let parts: Vec<&Part> = parts.iter().filter(|part| part.container.eq_ignore_ascii_case(&container.id)).collect();
+            let parts: Vec<&Part> =
+                parts.iter().filter(|part| part.container.eq_ignore_ascii_case(&container.id)).collect();
             if parts.iter().all(|part| on_bus(part, &SOFTWARE_BUSES)) {
                 return None;
             }
@@ -183,7 +194,10 @@ pub fn kind(parts: &[&Part]) -> Kind {
     if let Some((kind, _)) = KINDS.iter().find(|(_, classes)| has_class(parts, classes)) {
         return *kind;
     }
-    if parts.iter().any(|part| part.compatible.iter().any(|id| GAME_USAGES.iter().any(|usage| id.eq_ignore_ascii_case(usage)))) {
+    if parts
+        .iter()
+        .any(|part| part.compatible.iter().any(|id| GAME_USAGES.iter().any(|usage| id.eq_ignore_ascii_case(usage))))
+    {
         return Kind::Controller;
     }
     if has_class(parts, &STORAGE) { Kind::Storage } else { Kind::Other }
@@ -194,7 +208,11 @@ pub fn kind(parts: &[&Part]) -> Kind {
 pub fn name(container: &Container, kind: Kind) -> String {
     let name = container.name.trim();
     let model = container.model.trim();
-    if kind == Kind::Display && !model.is_empty() && name.len() > model.len() && name.to_lowercase().contains(&model.to_lowercase()) {
+    if kind == Kind::Display
+        && !model.is_empty()
+        && name.len() > model.len()
+        && name.to_lowercase().contains(&model.to_lowercase())
+    {
         return model.to_owned();
     }
     [name, model].into_iter().find(|name| !name.is_empty()).unwrap_or("Unnamed device").to_owned()
@@ -288,7 +306,8 @@ fn containers() -> Result<Vec<Container>, String> {
 }
 
 fn parts() -> Result<Vec<Part>, String> {
-    let keys = [DEVPKEY_Device_ContainerId, DEVPKEY_Device_Class, DEVPKEY_Device_CompatibleIds, DEVPKEY_Device_ProblemCode];
+    let keys =
+        [DEVPKEY_Device_ContainerId, DEVPKEY_Device_Class, DEVPKEY_Device_CompatibleIds, DEVPKEY_Device_ProblemCode];
     let objects = Objects::get(DevObjectTypeDevice, &keys, true)?;
     Ok(objects
         .iter()
@@ -313,13 +332,19 @@ struct Objects {
 impl Objects {
     /// Every object of the type with the properties of `keys`, only those present with `present`.
     fn get(kind: DEV_OBJECT_TYPE, keys: &[DEVPROPKEY], present: bool) -> Result<Objects, String> {
-        let keys: Vec<DEVPROPCOMPKEY> =
-            keys.iter().map(|key| DEVPROPCOMPKEY { Key: *key, Store: DEVPROP_STORE_SYSTEM, LocaleName: null() }).collect();
+        let keys: Vec<DEVPROPCOMPKEY> = keys
+            .iter()
+            .map(|key| DEVPROPCOMPKEY { Key: *key, Store: DEVPROP_STORE_SYSTEM, LocaleName: null() })
+            .collect();
         let mut yes: DEVPROP_BOOLEAN = DEVPROP_TRUE;
         let filter = DEVPROP_FILTER_EXPRESSION {
             Operator: DEVPROP_OPERATOR_EQUALS,
             Property: DEVPROPERTY {
-                CompKey: DEVPROPCOMPKEY { Key: DEVPKEY_Device_IsPresent, Store: DEVPROP_STORE_SYSTEM, LocaleName: null() },
+                CompKey: DEVPROPCOMPKEY {
+                    Key: DEVPKEY_Device_IsPresent,
+                    Store: DEVPROP_STORE_SYSTEM,
+                    LocaleName: null(),
+                },
                 Type: DEVPROP_TYPE_BOOLEAN,
                 BufferSize: size_of::<DEVPROP_BOOLEAN>() as u32,
                 Buffer: (&raw mut yes).cast(),
@@ -328,7 +353,16 @@ impl Objects {
         let (filters, filter) = if present { (1, &raw const filter) } else { (0, null()) };
         let mut objects = Objects { count: 0, objects: std::ptr::null_mut() };
         let result = unsafe {
-            DevGetObjects(kind, DevQueryFlagLocalize as u32, keys.len() as u32, keys.as_ptr(), filters, filter, &mut objects.count, &mut objects.objects)
+            DevGetObjects(
+                kind,
+                DevQueryFlagLocalize as u32,
+                keys.len() as u32,
+                keys.as_ptr(),
+                filters,
+                filter,
+                &mut objects.count,
+                &mut objects.objects,
+            )
         };
         if result < 0 {
             return Err(format!("Windows didn't list the devices: {}", crate::system::error_text(result as u32)));
@@ -337,8 +371,11 @@ impl Objects {
     }
 
     fn iter(&self) -> impl Iterator<Item = Object<'_>> {
-        let objects: &[DEV_OBJECT] =
-            if self.objects.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(self.objects, self.count as usize) } };
+        let objects: &[DEV_OBJECT] = if self.objects.is_null() {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(self.objects, self.count as usize) }
+        };
         objects.iter().map(|object| Object { object })
     }
 }
@@ -357,7 +394,11 @@ struct Object<'a> {
 
 fn same_key(a: &DEVPROPKEY, b: &DEVPROPKEY) -> bool {
     let (a_id, b_id) = (&a.fmtid, &b.fmtid);
-    a.pid == b.pid && a_id.data1 == b_id.data1 && a_id.data2 == b_id.data2 && a_id.data3 == b_id.data3 && a_id.data4 == b_id.data4
+    a.pid == b.pid
+        && a_id.data1 == b_id.data1
+        && a_id.data2 == b_id.data2
+        && a_id.data3 == b_id.data3
+        && a_id.data4 == b_id.data4
 }
 
 /// A GUID in braces and lower case, as Windows names containers.
@@ -383,7 +424,8 @@ impl Object<'_> {
         if self.object.pProperties.is_null() {
             return None;
         }
-        let properties = unsafe { std::slice::from_raw_parts(self.object.pProperties, self.object.cPropertyCount as usize) };
+        let properties =
+            unsafe { std::slice::from_raw_parts(self.object.pProperties, self.object.cPropertyCount as usize) };
         let property = properties.iter().find(|property| same_key(&property.CompKey.Key, key))?;
         if property.Type != kind || property.Buffer.is_null() {
             return None;
@@ -444,11 +486,18 @@ mod tests {
             container("{80134d7c-0ea3-11f1-bd54-806e6f6e6963}", "Razer Kiyo", "Razer Kiyo"),
             container("{87c75621-3253-542a-a3cb-16d9e769f89d}", "RAZER HUNTSMAN V3", "RAZER HUNTSMAN V3"),
             container("{d86431b6-a5f6-50f3-9f72-97be7a719893}", "Razer DeathAdder V3 Pro", "Razer DeathAdder V3 Pro"),
-            container("{a2ea6a8f-c9a6-11f1-bdd3-806e6f6e6963}", "HID-konformer Gamecontroller", "HID-konformer Gamecontroller"),
+            container(
+                "{a2ea6a8f-c9a6-11f1-bdd3-806e6f6e6963}",
+                "HID-konformer Gamecontroller",
+                "HID-konformer Gamecontroller",
+            ),
             container("{1c2fc2f0-0d8e-5d41-96f5-159b6787794b}", "Generic Monitor (BenQ GL2780)", "BenQ GL2780"),
             container("{09a767d4-b5c9-5032-bef1-ff372c662ad8}", "Elements 2621", "Elements 2621"),
             container("{d397268a-724c-b4ef-d641-c9234ba2948b}", "Microsoft Print to PDF", "Microsoft Print To PDF"),
-            Container { connected: false, ..container("{80134d7a-0ea3-11f1-bd54-806e6f6e6963}", "Razer BlackWidow V3 Pro", "") },
+            Container {
+                connected: false,
+                ..container("{80134d7a-0ea3-11f1-bd54-806e6f6e6963}", "Razer BlackWidow V3 Pro", "")
+            },
             container("{3d55a080-3487-596b-bf80-d5fd70781a20}", "LG ULTRAGEAR", "LG ULTRAGEAR"),
         ];
         let kiyo = "{80134D7C-0EA3-11F1-BD54-806E6F6E6963}";
@@ -540,11 +589,17 @@ mod tests {
 
     #[test]
     fn a_display_is_named_by_its_model() {
-        assert_eq!(name(&container("{c}", "Generic Monitor (BenQ GL2780)", "BenQ GL2780"), Kind::Display), "BenQ GL2780");
+        assert_eq!(
+            name(&container("{c}", "Generic Monitor (BenQ GL2780)", "BenQ GL2780"), Kind::Display),
+            "BenQ GL2780"
+        );
         // A model that isn't part of the name says less than the name.
         assert_eq!(name(&container("{c}", "LG ULTRAGEAR", "PnP-Monitor (Standard)"), Kind::Display), "LG ULTRAGEAR");
         // Other devices keep the name they were given, which may be the owner's own.
-        assert_eq!(name(&container("{c}", "Sam's Kiyo (Razer Kiyo)", "Razer Kiyo"), Kind::Camera), "Sam's Kiyo (Razer Kiyo)");
+        assert_eq!(
+            name(&container("{c}", "Sam's Kiyo (Razer Kiyo)", "Razer Kiyo"), Kind::Camera),
+            "Sam's Kiyo (Razer Kiyo)"
+        );
         assert_eq!(name(&container("{c}", " ", "Elements 2621"), Kind::Storage), "Elements 2621");
         assert_eq!(name(&container("{c}", "", ""), Kind::Other), "Unnamed device");
     }

@@ -70,7 +70,10 @@ pub fn self_update(data_dir: &Path) -> Outcome {
         let Some((tag, asset)) = find_update(VERSION)? else { return Ok(None) };
         if std::fs::read_to_string(&marker).is_ok_and(|installed| installed.trim() == tag) {
             // Without this, a release whose .exe reports an older version is downloaded on every start.
-            applog::error("updater", format!("Not reinstalling {tag}: it was installed before but reports version {VERSION}"));
+            applog::error(
+                "updater",
+                format!("Not reinstalling {tag}: it was installed before but reports version {VERSION}"),
+            );
             return Ok(None);
         }
         install(&asset, &exe)?;

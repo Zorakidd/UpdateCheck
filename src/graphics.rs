@@ -103,7 +103,8 @@ pub struct Adapter {
 impl Adapter {
     pub fn card(&self) -> Option<Card> {
         let vendor = self.vendor?;
-        let name = if self.driver_version.is_empty() { format!("{} graphics", vendor.name()) } else { self.name.clone() };
+        let name =
+            if self.driver_version.is_empty() { format!("{} graphics", vendor.name()) } else { self.name.clone() };
         Some(Card { vendor, name, driver_version: self.driver_version.clone() })
     }
 
@@ -147,7 +148,8 @@ fn parse_driver_date(text: &str) -> Option<NaiveDate> {
 
 /// Every graphics adapter that is present. Takes a few milliseconds.
 pub fn adapters() -> Result<Vec<Adapter>, String> {
-    let devices = unsafe { SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT) };
+    let devices =
+        unsafe { SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT) };
     if devices == -1 {
         return Err(system::error_text(system::last_error()));
     }
@@ -182,7 +184,9 @@ pub fn adapters() -> Result<Vec<Adapter>, String> {
                     system::reg_binary(Hive::LocalMachine, &key, "HardwareInformation.MemorySize")
                         .filter(|bytes| bytes.len() >= 4)
                         .map(|bytes| u64::from(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])))
-                        .or_else(|| system::reg_dword(Hive::LocalMachine, &key, "HardwareInformation.MemorySize").map(u64::from))
+                        .or_else(|| {
+                            system::reg_dword(Hive::LocalMachine, &key, "HardwareInformation.MemorySize").map(u64::from)
+                        })
                 })
                 .filter(|bytes| *bytes > 0)
         };
@@ -351,15 +355,16 @@ fn unquote(text: &str) -> String {
 }
 
 pub fn parse_nvidia_driver(response: &[u8]) -> Result<Option<Release>, String> {
-    let answer: Value = serde_json::from_slice(response).map_err(|_| "NVIDIA's answer isn't the expected JSON".to_owned())?;
+    let answer: Value =
+        serde_json::from_slice(response).map_err(|_| "NVIDIA's answer isn't the expected JSON".to_owned())?;
     let Some(drivers) = answer.get("IDS").and_then(Value::as_array).filter(|drivers| !drivers.is_empty()) else {
         return Ok(None);
     };
     let info = drivers[0].get("downloadInfo").ok_or("NVIDIA's answer has no downloadInfo")?;
     let version = info.get("Version").and_then(Value::as_str).unwrap_or_default();
-    let well_formed = version
-        .split_once('.')
-        .is_some_and(|(major, minor)| [major, minor].iter().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())));
+    let well_formed = version.split_once('.').is_some_and(|(major, minor)| {
+        [major, minor].iter().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    });
     if !well_formed {
         return Err(format!("Unexpected NVIDIA driver version {version:?}"));
     }
@@ -471,7 +476,10 @@ impl DriverChecks {
                     Ok(release) => Lookup::Found(release),
                     Err(error) => {
                         // NVIDIA's lookup isn't documented and may change: whatever goes wrong, the check failed.
-                        applog::warning("graphics", format!("Couldn't look up the latest driver for {}: {error}", card.name));
+                        applog::warning(
+                            "graphics",
+                            format!("Couldn't look up the latest driver for {}: {error}", card.name),
+                        );
                         Lookup::Failed
                     }
                 };
@@ -511,7 +519,9 @@ impl DriverChecks {
             None => DriverStatus::Checking,
             Some(Lookup::Failed) => DriverStatus::CheckFailed,
             Some(Lookup::Found(None)) => DriverStatus::NotChecked,
-            Some(Lookup::Found(Some(release))) if is_newer(release, card) => DriverStatus::UpdateAvailable(release.clone()),
+            Some(Lookup::Found(Some(release))) if is_newer(release, card) => {
+                DriverStatus::UpdateAvailable(release.clone())
+            }
             Some(Lookup::Found(Some(release))) => DriverStatus::UpToDate(release.clone()),
         }
     }
@@ -527,9 +537,7 @@ pub struct VendorApp {
 
 impl VendorApp {
     pub fn open(&self) -> Result<(), String> {
-        system::shell_execute("open", &self.exe.to_string_lossy(), None, false)
-            .map(|_| ())
-            .map_err(system::error_text)
+        system::shell_execute("open", &self.exe.to_string_lossy(), None, false).map(|_| ()).map_err(system::error_text)
     }
 }
 
@@ -541,7 +549,8 @@ pub fn vendor_app(vendor: Vendor) -> Option<VendorApp> {
         // The successor of Intel Graphics Command Center, which no longer tells about new drivers.
         Vendor::Intel => ("Intel Graphics Software", r"Intel\Intel Graphics Software\IntelGraphicsSoftware.exe"),
     };
-    let base = std::env::var_os("ProgramFiles").filter(|path| !path.is_empty()).unwrap_or_else(|| r"C:\Program Files".into());
+    let base =
+        std::env::var_os("ProgramFiles").filter(|path| !path.is_empty()).unwrap_or_else(|| r"C:\Program Files".into());
     let exe = PathBuf::from(base).join(exe);
     exe.is_file().then_some(VendorApp { name, exe })
 }
@@ -552,7 +561,11 @@ mod tests {
     use std::sync::Mutex;
 
     fn rtx_4070_laptop() -> Card {
-        Card { vendor: Vendor::Nvidia, name: "NVIDIA GeForce RTX 4070 Laptop GPU".into(), driver_version: "32.0.16.1692".into() }
+        Card {
+            vendor: Vendor::Nvidia,
+            name: "NVIDIA GeForce RTX 4070 Laptop GPU".into(),
+            driver_version: "32.0.16.1692".into(),
+        }
     }
 
     /// Asks NVIDIA for real, so it runs only when asked for: cargo test nvidia_online -- --ignored --nocapture
@@ -567,7 +580,11 @@ mod tests {
     }
 
     fn iris_xe() -> Card {
-        Card { vendor: Vendor::Intel, name: "Intel(R) Iris(R) Xe Graphics".into(), driver_version: "32.0.101.7084".into() }
+        Card {
+            vendor: Vendor::Intel,
+            name: "Intel(R) Iris(R) Xe Graphics".into(),
+            driver_version: "32.0.101.7084".into(),
+        }
     }
 
     fn latest() -> Release {
@@ -582,7 +599,10 @@ mod tests {
 <LookupValue ParentID="130"><Name>Quadro RTX 4000 &amp; more</Name><Value>9</Value></LookupValue>
 </LookupValues></LookupValueSearch>"#;
 
-    fn checks(cards: Arc<Mutex<Vec<Card>>>, look_up: impl Fn(&Card) -> Result<Option<Release>, String> + Send + Sync + 'static) -> DriverChecks {
+    fn checks(
+        cards: Arc<Mutex<Vec<Card>>>,
+        look_up: impl Fn(&Card) -> Result<Option<Release>, String> + Send + Sync + 'static,
+    ) -> DriverChecks {
         DriverChecks::new(Box::new(move || Ok(cards.lock().unwrap().clone())), Arc::new(look_up), Arc::new(|| {}))
     }
 
@@ -596,7 +616,9 @@ mod tests {
 
     #[test]
     fn nvidia_version_comes_from_the_windows_driver_version() {
-        for (driver_version, version) in [("32.0.16.1692", "616.92"), ("31.0.15.3623", "536.23"), ("30.0.14.7141", "471.41")] {
+        for (driver_version, version) in
+            [("32.0.16.1692", "616.92"), ("31.0.15.3623", "536.23"), ("30.0.14.7141", "471.41")]
+        {
             let card = Card { vendor: Vendor::Nvidia, name: "GPU".into(), driver_version: driver_version.into() };
             assert_eq!(card.version(), version);
         }

@@ -8,8 +8,8 @@ use eframe::egui;
 use egui::epaint::PathStroke;
 use egui::{
     Align2, Color32, Context, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Frame, Id,
-    Margin, Rect, Response, RichText, Role, Sense, Shadow, Stroke, StrokeKind, Style, TextStyle, Theme, Ui,
-    Vec2, WidgetInfo, pos2, vec2,
+    Margin, Rect, Response, RichText, Role, Sense, Shadow, Stroke, StrokeKind, Style, TextStyle, Theme, Ui, Vec2,
+    WidgetInfo, pos2, vec2,
 };
 
 use crate::system;
@@ -156,8 +156,10 @@ fn apply(style: &mut Style, p: &Palette, dark: bool) {
     visuals.window_fill = p.card;
     visuals.window_stroke = Stroke::new(1.0, p.border);
     visuals.window_corner_radius = CornerRadius::same(12);
-    visuals.window_shadow = Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(if dark { 110 } else { 40 }) };
-    visuals.popup_shadow = Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(if dark { 90 } else { 30 }) };
+    visuals.window_shadow =
+        Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(if dark { 110 } else { 40 }) };
+    visuals.popup_shadow =
+        Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(if dark { 90 } else { 30 }) };
     visuals.menu_corner_radius = CornerRadius::same(8);
     visuals.extreme_bg_color = p.bg;
     visuals.text_edit_bg_color = Some(p.bg);
@@ -281,7 +283,12 @@ fn paint_button(ui: &Ui, rect: Rect, response: &Response, text: &str, look: Look
 pub fn focus_ring(ui: &Ui, rect: Rect, response: &Response, radius: u8) {
     if response.has_focus() {
         let p = palette(ui.ctx());
-        ui.painter().rect_stroke(rect.expand(2.0), CornerRadius::same(radius + 2), Stroke::new(2.0, p.text), StrokeKind::Outside);
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            CornerRadius::same(radius + 2),
+            Stroke::new(2.0, p.text),
+            StrokeKind::Outside,
+        );
     }
 }
 
@@ -299,7 +306,12 @@ pub fn paint_check(ui: &Ui, rect: Rect, checked: bool, hovered: bool, fill: Colo
         let at = |x: f32, y: f32| pos2(rect.left() + rect.width() * x, rect.top() + rect.height() * y);
         painter.line(vec![at(0.27, 0.52), at(0.43, 0.68), at(0.74, 0.34)], PathStroke::new(2.2, Color32::WHITE));
     } else {
-        painter.rect_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, if hovered { p.text } else { p.muted }), StrokeKind::Inside);
+        painter.rect_stroke(
+            rect.shrink(1.0),
+            radius,
+            Stroke::new(2.0, if hovered { p.text } else { p.muted }),
+            StrokeKind::Inside,
+        );
     }
 }
 
@@ -367,7 +379,8 @@ fn paint_check_row(
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *checked, text));
     if ui.is_rect_visible(rect) {
         let first_line = title.rows.first().map_or(CHECK_SIZE, |row| row.height());
-        let check = Rect::from_min_size(pos2(rect.left(), top + (first_line - CHECK_SIZE) / 2.0), Vec2::splat(CHECK_SIZE));
+        let check =
+            Rect::from_min_size(pos2(rect.left(), top + (first_line - CHECK_SIZE) / 2.0), Vec2::splat(CHECK_SIZE));
         paint_check(ui, check, *checked, response.hovered(), p.accent);
         focus_ring(ui, check, &response, 6);
         let left = rect.left() + CHECK_SIZE + 12.0;
@@ -412,7 +425,10 @@ pub fn segmented(ui: &mut Ui, id: Id, options: &[&str], picked: usize) -> Option
     let width = (rect.width() - 6.0) / options.len().max(1) as f32;
     let mut clicked = None;
     for (index, option) in options.iter().enumerate() {
-        let segment = Rect::from_min_size(pos2(rect.left() + 3.0 + width * index as f32, rect.top() + 3.0), vec2(width, height - 6.0));
+        let segment = Rect::from_min_size(
+            pos2(rect.left() + 3.0 + width * index as f32, rect.top() + 3.0),
+            vec2(width, height - 6.0),
+        );
         let response = ui.interact(segment, id.with(index), Sense::click());
         response.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), index == picked, option));
         let chosen = index == picked;
