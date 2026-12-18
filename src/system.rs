@@ -196,9 +196,40 @@ pub fn program_data_dir() -> Option<PathBuf> {
 /// Whether the file belongs to the Administrators group or to Windows, so no user could have put it there
 /// without administrator rights. A file a user makes belongs to the user.
 pub fn owned_by_administrators(path: &Path) -> bool {
+    use windows_sys::Win32::Security::{IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid};
+    owner_is(path, |owner| {
+        // SAFETY: `owner` is a SID that stays valid during the call.
+        unsafe {
+            IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 || IsWellKnownSid(owner, WinLocalSystemSid) != 0
+        }
+    })
+}
+
+/// Whether the file belongs to TrustedInstaller, as the programs Windows brings do.
+pub fn owned_by_trusted_installer(path: &Path) -> bool {
+    use windows_sys::Win32::Security::{AllocateAndInitializeSid, EqualSid, FreeSid, PSID, SECURITY_NT_AUTHORITY};
+    // NT SERVICE\TrustedInstaller: S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464.
+    let [a, b, c, d, e, f] = [80, 956_008_885, 3_418_522_649, 1_831_038_044, 1_853_292_631, 2_271_478_464];
+    let mut trusted_installer: PSID = std::ptr::null_mut();
+    // SAFETY: The authority is a constant, six of the eight parts are used, and the out-parameter is a local.
+    if unsafe { AllocateAndInitializeSid(&SECURITY_NT_AUTHORITY, 6, a, b, c, d, e, f, 0, 0, &mut trusted_installer) }
+        == 0
+    {
+        return false;
+    }
+    let owned = owner_is(path, |owner| {
+        // SAFETY: Both are SIDs that stay valid during the call.
+        unsafe { EqualSid(owner, trusted_installer) != 0 }
+    });
+    // SAFETY: The SID came from AllocateAndInitializeSid and is freed only here.
+    unsafe { FreeSid(trusted_installer) };
+    owned
+}
+
+/// Whether the owner of the file passes `check`, which gets it as a SID that stays valid while it runs.
+fn owner_is(path: &Path, check: impl FnOnce(windows_sys::Win32::Security::PSID) -> bool) -> bool {
     use windows_sys::Win32::Security::{
-        GetFileSecurityW, GetSecurityDescriptorOwner, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSID,
-        WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        GetFileSecurityW, GetSecurityDescriptorOwner, OWNER_SECURITY_INFORMATION, PSID,
     };
     let path = wide(path);
     let mut needed = 0u32;
@@ -224,8 +255,8 @@ pub fn owned_by_administrators(path: &Path) -> bool {
     {
         return false;
     }
-    // SAFETY: `owner` points into `descriptor`, which is neither changed nor dropped before the function returns.
-    unsafe { IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 || IsWellKnownSid(owner, WinLocalSystemSid) != 0 }
+    // `owner` points into `descriptor`, which is neither changed nor dropped before the function returns.
+    check(owner)
 }
 
 /// Where an open file really is, links and mounted folders on the way followed. `volume` is how the path begins:
@@ -1255,6 +1286,12 @@ mod tests {
         assert!(owned_by_administrators(&program_data_dir().unwrap()));
         assert!(!owned_by_administrators(&system32("cmd.exe")));
         assert!(!owned_by_administrators(&system32("no such file.exe")));
+        assert!(owned_by_trusted_installer(&system32("cmd.exe")));
+        assert!(!owned_by_trusted_installer(&program_data_dir().unwrap()));
+        assert!(!owned_by_trusted_installer(&system32("no such file.exe")));
+        // A file the user makes.
+        assert!(!owned_by_trusted_installer(&std::env::current_exe().unwrap()));
+        assert!(!owned_by_administrators(&std::env::current_exe().unwrap()));
     }
 
     #[test]
