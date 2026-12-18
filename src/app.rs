@@ -41,7 +41,7 @@ use usb_page::UsbPage;
 
 const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/window-icon.png"));
 
-/// How often the window looks whether a new week has begun.
+/// How often the window looks whether a new week has begun and whether a failed lookup is due again.
 const TICK: Duration = Duration::from_secs(60);
 /// Focus also comes back from the window's own dialogs and pop-ups, so it starts the checks again at most this
 /// often.
@@ -650,6 +650,10 @@ impl App {
         if self.new_week_if_due() {
             self.save();
         }
+        // A count that couldn't be looked up, as at sign-in before the PC is online, is tried again by itself,
+        // also while the window keeps the focus.
+        let ids = self.wanted();
+        self.pending.refresh(ids.iter().map(String::as_str), false);
     }
 
     /// Starts a new week if one has begun, which the caller saves. Returns whether it did.

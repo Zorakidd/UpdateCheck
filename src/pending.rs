@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{Local, NaiveDate, TimeZone, Utc};
@@ -27,8 +27,11 @@ const IMPLAUSIBLE: usize = 1000;
 /// How much shorter than the table a row may end: by as much as its source's name, such as "winget", is
 /// shorter than the last column, which is as wide as the longest source name or the column's translated heading.
 const SOURCE_SLACK: usize = 12;
-/// How long a failed lookup waits before it is tried again, for example once the PC is back online.
+/// How long a failed lookup, or one whose answer couldn't be read, waits before it is tried again, for example
+/// once the PC is back online. Each failure in a row doubles the wait, up to `RETRY_AT_MOST_EVERY`, so a PC that
+/// stays offline doesn't run winget every minute.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+const RETRY_AT_MOST_EVERY: Duration = Duration::from_secs(16 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -336,7 +339,7 @@ fn search_with_com() -> Result<WindowsUpdateSearch, ComFailure> {
 /// Whether COM refused the search for something about this process, such as how COM is set up in it or an
 /// interface it can't reach the way it asks, which PowerShell, a process of its own that goes through
 /// IDispatch, might not run into. Windows Update's own errors, such as no network or its service turned off,
-/// would only come again there, and a failed search is tried again every minute.
+/// would only come again there, and the checklist tries a failed search again by itself, a minute later at first.
 fn refused_here(code: windows::core::HRESULT) -> bool {
     use windows::Win32::Foundation::{
         CO_E_NOTINITIALIZED, E_ACCESSDENIED, E_NOINTERFACE, REGDB_E_IIDNOTREG, RPC_E_CHANGED_MODE,
@@ -358,31 +361,71 @@ fn search_with_powershell(timeout: Duration) -> Option<WindowsUpdateSearch> {
     parse_search(&String::from_utf8_lossy(&output.stdout))
 }
 
+/// A search's answer, with when it came.
+type Answer<T> = (Instant, T);
+
+/// The Windows Update search that ran past its time and is still running: COM has no way to call it off.
+static UNFINISHED_SEARCH: Mutex<Option<Receiver<Answer<Option<WindowsUpdateSearch>>>>> = Mutex::new(None);
+
 /// What Windows Update has waiting. A search that hangs is given up on after two minutes.
 pub fn search_windows_update() -> Option<WindowsUpdateSearch> {
     let started = Instant::now();
+    let search = move || match search_with_com() {
+        Ok(result) => Some(result),
+        Err(error) if refused_here(error.code) => {
+            applog::info(
+                "pending",
+                format!("Windows Update's COM search was refused ({}); trying PowerShell", error.text),
+            );
+            search_with_powershell(WINDOWS_UPDATE_TIMEOUT.saturating_sub(started.elapsed()))
+        }
+        Err(error) => {
+            applog::info("pending", format!("Windows Update's search failed: {}", error.text));
+            None
+        }
+    };
+    search_in_time(&UNFINISHED_SEARCH, "windows-update", WINDOWS_UPDATE_TIMEOUT, search).flatten()
+}
+
+/// The answer of `search`, run on a thread of its own and given up on after `timeout`. A search that runs past
+/// its time is kept in `unfinished` and waited for by the next call, rather than started a second time beside
+/// it, where it would only hang the same way.
+fn search_in_time<T: Send + 'static>(
+    unfinished: &Mutex<Option<Receiver<Answer<T>>>>,
+    name: &str,
+    timeout: Duration,
+    search: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let started = Instant::now();
+    let mut unfinished = unfinished.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(earlier) = unfinished.take() {
+        match earlier.recv_timeout(timeout) {
+            // Where searches take longer than `timeout`, a new one could never answer in time, so an answer that
+            // came less than that long ago is the newest there can be. An older one is searched again.
+            Ok((came, answer)) if came.elapsed() < timeout => return Some(answer),
+            Ok(_) | Err(RecvTimeoutError::Disconnected) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                *unfinished = Some(earlier);
+                return None;
+            }
+        }
+    }
     let (sender, receiver) = channel();
     std::thread::Builder::new()
-        .name("windows-update".into())
+        .name(name.to_owned())
         .spawn(move || {
-            let result = match search_with_com() {
-                Ok(result) => Some(result),
-                Err(error) if refused_here(error.code) => {
-                    applog::info(
-                        "pending",
-                        format!("Windows Update's COM search was refused ({}); trying PowerShell", error.text),
-                    );
-                    search_with_powershell(WINDOWS_UPDATE_TIMEOUT.saturating_sub(started.elapsed()))
-                }
-                Err(error) => {
-                    applog::info("pending", format!("Windows Update's search failed: {}", error.text));
-                    None
-                }
-            };
-            let _ = sender.send(result);
+            let answer = search();
+            let _ = sender.send((Instant::now(), answer));
         })
         .ok()?;
-    receiver.recv_timeout(WINDOWS_UPDATE_TIMEOUT).ok().flatten()
+    match receiver.recv_timeout(timeout.saturating_sub(started.elapsed())) {
+        Ok((_, answer)) => Some(answer),
+        Err(RecvTimeoutError::Timeout) => {
+            *unfinished = Some(receiver);
+            None
+        }
+        Err(RecvTimeoutError::Disconnected) => None,
+    }
 }
 
 type Search = Box<dyn Fn() -> Option<WindowsUpdateSearch> + Send + Sync>;
@@ -465,8 +508,16 @@ pub fn describe(step_id: &str, count: usize) -> String {
 
 #[derive(Clone)]
 enum Lookup {
+    /// What the tool answered, or None if its answer couldn't be read, such as from a search that failed.
     Found(Option<Found>),
     Failed,
+}
+
+impl Lookup {
+    /// Whether the count is still unknown, so the lookup is tried again a while later.
+    fn failed(&self) -> bool {
+        matches!(self, Lookup::Failed | Lookup::Found(None))
+    }
 }
 
 /// Counts of what each step has waiting, looked up in background threads.
@@ -476,7 +527,8 @@ enum Lookup {
 pub struct PendingChecks {
     lookups: HashMap<&'static str, LookupFn>,
     results: HashMap<String, Lookup>,
-    failed_at: HashMap<String, Instant>,
+    /// When a step's lookup last failed, and how many times in a row it has.
+    failed: HashMap<String, (Instant, u32)>,
     running: HashSet<String>,
     /// What a step's Open button left waiting, such as the packages `winget upgrade --all` skips: still named
     /// under the step, but no longer counted. A newer version makes a package a different entry, which counts.
@@ -496,7 +548,7 @@ impl PendingChecks {
         PendingChecks {
             lookups,
             results: HashMap::new(),
-            failed_at: HashMap::new(),
+            failed: HashMap::new(),
             running: HashSet::new(),
             skipped: HashMap::new(),
             compare: HashMap::new(),
@@ -525,8 +577,8 @@ impl PendingChecks {
             if self.running.contains(step_id) {
                 continue;
             }
-            let retry = matches!(self.results.get(step_id), Some(Lookup::Failed))
-                && self.failed_at.get(step_id).is_some_and(|when| when.elapsed() >= RETRY_AFTER);
+            let retry = self.results.get(step_id).is_some_and(Lookup::failed)
+                && self.failed.get(step_id).is_some_and(|(when, times)| when.elapsed() >= retry_after(*times));
             if !(recheck || !self.results.contains_key(step_id) || retry) {
                 continue;
             }
@@ -553,7 +605,7 @@ impl PendingChecks {
             if started.is_err() {
                 self.running.remove(step_id);
                 self.results.insert(step_id.to_owned(), Lookup::Failed);
-                self.failed_at.insert(step_id.to_owned(), Instant::now());
+                self.note_failure(step_id);
             }
             changed = true;
         }
@@ -567,21 +619,26 @@ impl PendingChecks {
             self.running.remove(&step_id);
             let before = self.before.remove(&step_id);
             match &result {
-                Lookup::Failed => {
-                    self.failed_at.insert(step_id.clone(), Instant::now());
+                Lookup::Failed | Lookup::Found(None) => self.note_failure(&step_id),
+                Lookup::Found(Some(found)) => {
+                    self.failed.remove(&step_id);
+                    if names_all(found) {
+                        let skipped = self.skipped.entry(step_id.clone()).or_default();
+                        skipped.extend(before.into_iter().flatten().filter(|item| found.items.contains(item)));
+                        // Whatever is no longer waiting, or now waits with a newer version, needn't be remembered.
+                        skipped.retain(|item| found.items.contains(item));
+                    }
                 }
-                Lookup::Found(Some(found)) if names_all(found) => {
-                    let skipped = self.skipped.entry(step_id.clone()).or_default();
-                    skipped.extend(before.into_iter().flatten().filter(|item| found.items.contains(item)));
-                    // Whatever is no longer waiting, or now waits with a newer version, needn't be remembered.
-                    skipped.retain(|item| found.items.contains(item));
-                }
-                Lookup::Found(_) => {}
             }
             self.results.insert(step_id, result);
             collected = true;
         }
         collected
+    }
+
+    fn note_failure(&mut self, step_id: &str) {
+        let times = self.failed.get(step_id).map_or(0, |(_, times)| *times);
+        self.failed.insert(step_id.to_owned(), (Instant::now(), times.saturating_add(1)));
     }
 
     pub fn status(&self, step_id: &str) -> Status {
@@ -647,6 +704,12 @@ impl PendingChecks {
     pub fn compare_next_lookup(&mut self, step_id: &str, items: Vec<String>) {
         self.compare.insert(step_id.to_owned(), items);
     }
+}
+
+/// How long a lookup that failed `times` in a row waits before it is tried again.
+fn retry_after(times: u32) -> Duration {
+    let doubled = RETRY_AFTER.saturating_mul(2u32.saturating_pow(times.saturating_sub(1)));
+    doubled.min(RETRY_AT_MOST_EVERY)
 }
 
 /// Whether a lookup named everything it counted, so that what it names can be left out of the count.
@@ -1051,13 +1114,121 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         assert!(checks.remembered_skips(WINGET).is_empty());
     }
 
+    /// Lets the step's last failure have happened `ago`.
+    fn failed_ago(checks: &mut PendingChecks, step: &str, ago: Duration) {
+        let (when, _) = checks.failed.get_mut(step).unwrap();
+        *when = Instant::now() - ago;
+    }
+
     #[test]
     fn failed_lookup_is_retried_after_a_while() {
         let mut checks = checks(WINGET, || Err("offline".to_owned()));
         checks.refresh([WINGET], false);
         wait_for(&mut checks);
         assert!(!checks.refresh([WINGET], false));
-        checks.failed_at.insert(WINGET.to_owned(), Instant::now() - RETRY_AFTER);
+        failed_ago(&mut checks, WINGET, RETRY_AFTER);
         assert!(checks.refresh([WINGET], false));
+    }
+
+    #[test]
+    fn an_answer_that_couldn_t_be_read_is_asked_for_again_after_a_while() {
+        // Such as Windows Update's search at sign-in, before the PC is online.
+        let mut checks = checks(WINDOWS_UPDATE, || Ok(None));
+        checks.refresh([WINDOWS_UPDATE], false);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINDOWS_UPDATE), Status::CheckFailed);
+        assert!(!checks.refresh([WINDOWS_UPDATE], false));
+        failed_ago(&mut checks, WINDOWS_UPDATE, RETRY_AFTER);
+        assert!(checks.refresh([WINDOWS_UPDATE], false));
+    }
+
+    #[test]
+    fn each_failure_in_a_row_waits_longer_and_an_answer_starts_over() {
+        let answer = Arc::new(Mutex::new(None));
+        let given = answer.clone();
+        let mut checks = checks(WINGET, move || Ok(given.lock().unwrap().clone()));
+        checks.refresh([WINGET], false);
+        wait_for(&mut checks);
+        failed_ago(&mut checks, WINGET, RETRY_AFTER);
+        assert!(checks.refresh([WINGET], false));
+        wait_for(&mut checks);
+        // Failed twice now: a minute isn't long enough.
+        failed_ago(&mut checks, WINGET, RETRY_AFTER);
+        assert!(!checks.refresh([WINGET], false));
+        failed_ago(&mut checks, WINGET, 2 * RETRY_AFTER);
+        *answer.lock().unwrap() = Some(Found::count(3));
+        assert!(checks.refresh([WINGET], false));
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::Pending(3));
+        assert!(!checks.failed.contains_key(WINGET));
+
+        // The next failure waits a minute again, not four.
+        *answer.lock().unwrap() = None;
+        checks.refresh([WINGET], true);
+        wait_for(&mut checks);
+        failed_ago(&mut checks, WINGET, RETRY_AFTER);
+        assert!(checks.refresh([WINGET], false));
+    }
+
+    #[test]
+    fn retries_slow_down_to_a_limit() {
+        assert_eq!(retry_after(1), RETRY_AFTER);
+        assert_eq!(retry_after(2), 2 * RETRY_AFTER);
+        assert_eq!(retry_after(3), 4 * RETRY_AFTER);
+        assert_eq!(retry_after(5), RETRY_AT_MOST_EVERY);
+        assert_eq!(retry_after(6), RETRY_AT_MOST_EVERY);
+        assert_eq!(retry_after(u32::MAX), RETRY_AT_MOST_EVERY);
+    }
+
+    /// A search that counts its starts and answers `answer` once `gate` lets it.
+    fn gated_search(starts: &Arc<AtomicU64>, gate: Receiver<()>, answer: u32) -> impl FnOnce() -> u32 + Send + 'static {
+        let starts = starts.clone();
+        move || {
+            starts.fetch_add(1, Ordering::SeqCst);
+            let _ = gate.recv();
+            answer
+        }
+    }
+
+    #[test]
+    fn a_search_that_runs_past_its_time_is_waited_for_and_not_started_again() {
+        let unfinished = Mutex::new(None);
+        let starts = Arc::new(AtomicU64::new(0));
+        let (open, gate) = channel();
+        let short = Duration::from_millis(50);
+        assert_eq!(search_in_time(&unfinished, "test-search", short, gated_search(&starts, gate, 1)), None);
+        // Still running: asking again waits for that one.
+        let (_never, never_opens) = channel();
+        assert_eq!(search_in_time(&unfinished, "test-search", short, gated_search(&starts, never_opens, 2)), None);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+
+        open.send(()).unwrap();
+        let (_never, never_opens) = channel();
+        let long = Duration::from_secs(5);
+        assert_eq!(search_in_time(&unfinished, "test-search", long, gated_search(&starts, never_opens, 3)), Some(1));
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        assert!(unfinished.lock().unwrap().is_none());
+
+        // Once that answer is in, the next call searches anew.
+        let (open, gate) = channel();
+        open.send(()).unwrap();
+        assert_eq!(search_in_time(&unfinished, "test-search", long, gated_search(&starts, gate, 4)), Some(4));
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn an_old_answer_of_a_search_that_ran_past_its_time_is_searched_again() {
+        let unfinished = Mutex::new(None);
+        let starts = Arc::new(AtomicU64::new(0));
+        let timeout = Duration::from_millis(300);
+        let (open, gate) = channel();
+        assert_eq!(search_in_time(&unfinished, "test-search", timeout, gated_search(&starts, gate, 1)), None);
+        open.send(()).unwrap();
+        // The answer comes, then grows older than a search may take.
+        std::thread::sleep(2 * timeout);
+        let (open, gate) = channel();
+        open.send(()).unwrap();
+        assert_eq!(search_in_time(&unfinished, "test-search", timeout, gated_search(&starts, gate, 2)), Some(2));
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
     }
 }
