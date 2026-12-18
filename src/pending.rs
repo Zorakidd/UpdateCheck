@@ -316,12 +316,23 @@ fn search_with_com() -> windows::core::Result<WindowsUpdateSearch> {
     }
 }
 
-/// The same search through PowerShell, should Windows Update's COM interface refuse this process.
-fn search_with_powershell() -> Option<WindowsUpdateSearch> {
+/// Whether COM refused the search for something about this process, such as how COM is set up in it or an
+/// interface it can't reach the way it asks, which PowerShell, a process of its own that goes through
+/// IDispatch, might not run into. Windows Update's own errors, such as no network or its service turned off,
+/// would only come again there, and a failed search is tried again every minute.
+fn refused_here(error: &windows::core::Error) -> bool {
+    use windows::Win32::Foundation::{
+        CO_E_NOTINITIALIZED, E_ACCESSDENIED, E_NOINTERFACE, REGDB_E_IIDNOTREG, RPC_E_CHANGED_MODE,
+    };
+    [E_ACCESSDENIED, E_NOINTERFACE, REGDB_E_IIDNOTREG, CO_E_NOTINITIALIZED, RPC_E_CHANGED_MODE].contains(&error.code())
+}
+
+/// The same search through PowerShell, given as long as is left of the time for the whole search.
+fn search_with_powershell(timeout: Duration) -> Option<WindowsUpdateSearch> {
     let output = system::run_hidden(
         &system::powershell(),
         &["-NoProfile", "-NonInteractive", "-Command", SEARCH_SCRIPT],
-        WINDOWS_UPDATE_TIMEOUT,
+        timeout,
     )
     .ok()?;
     if output.code != Some(0) {
@@ -332,15 +343,23 @@ fn search_with_powershell() -> Option<WindowsUpdateSearch> {
 
 /// What Windows Update has waiting. A search that hangs is given up on after two minutes.
 pub fn search_windows_update() -> Option<WindowsUpdateSearch> {
+    let started = Instant::now();
     let (sender, receiver) = channel();
     std::thread::Builder::new()
         .name("windows-update".into())
         .spawn(move || {
             let result = match search_with_com() {
                 Ok(result) => Some(result),
+                Err(error) if refused_here(&error) => {
+                    applog::info(
+                        "pending",
+                        format!("Windows Update's COM search was refused ({error}); trying PowerShell"),
+                    );
+                    search_with_powershell(WINDOWS_UPDATE_TIMEOUT.saturating_sub(started.elapsed()))
+                }
                 Err(error) => {
-                    applog::info("pending", format!("Windows Update's COM search failed ({error}); trying PowerShell"));
-                    search_with_powershell()
+                    applog::info("pending", format!("Windows Update's search failed: {error}"));
+                    None
                 }
             };
             let _ = sender.send(result);
@@ -779,6 +798,18 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         assert_eq!(parse_search("0 0 -"), Some(WindowsUpdateSearch { software: 0, drivers: 0, last_installed: None }));
         for output in ["", "Zugriff verweigert", "3 1", "5000 0 2026-11-03", "-1 0 -"] {
             assert_eq!(parse_search(output), None, "{output:?}");
+        }
+    }
+
+    #[test]
+    fn powershell_searches_again_only_when_com_refused_this_process() {
+        use windows::Win32::Foundation::{E_ACCESSDENIED, RPC_E_CHANGED_MODE};
+        use windows::core::{Error, HRESULT};
+        assert!(refused_here(&Error::from(E_ACCESSDENIED)));
+        assert!(refused_here(&Error::from(RPC_E_CHANGED_MODE)));
+        // Its service turned off, no network, a search Windows Update itself gave up on.
+        for code in [0x8007_0422_u32, 0x8024_402C, 0x8024_0FFF] {
+            assert!(!refused_here(&Error::from(HRESULT(code as i32))), "{code:#x}");
         }
     }
 
