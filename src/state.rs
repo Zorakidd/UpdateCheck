@@ -493,7 +493,7 @@ fn file_name(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use chrono::NaiveTime;
 
@@ -517,10 +517,27 @@ mod tests {
         )
     }
 
-    fn temp_dir(name: &str) -> PathBuf {
+    /// A folder of the test's own in the temporary folder, removed with all in it once the test is done.
+    pub struct TestDir(PathBuf);
+
+    impl std::ops::Deref for TestDir {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub fn temp_dir(name: &str) -> TestDir {
         let dir = std::env::temp_dir().join(format!("update-check-test-{name}-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        TestDir(dir)
     }
 
     #[test]
@@ -604,7 +621,8 @@ mod tests {
 
     #[test]
     fn save_and_load_round_trip() {
-        let path = temp_dir("round-trip").join("nested").join("state.json");
+        let dir = temp_dir("round-trip");
+        let path = dir.join("nested").join("state.json");
         let mut state = make_state(4, 18);
         state.settings.appearance = "Dark".to_owned();
         state.settings.autostart = Some(false);
@@ -622,7 +640,8 @@ mod tests {
 
     #[test]
     fn a_checklist_saved_as_it_already_is_leaves_the_file_alone() {
-        let path = temp_dir("unchanged").join("state.json");
+        let dir = temp_dir("unchanged");
+        let path = dir.join("state.json");
         let mut state = make_state(0, 10);
         save(&state, &path).unwrap();
         let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
@@ -639,7 +658,8 @@ mod tests {
 
     #[test]
     fn loads_cycle_start_saved_as_timestamp() {
-        let path = temp_dir("timestamp").join("state.json");
+        let dir = temp_dir("timestamp");
+        let path = dir.join("state.json");
         save(&make_state(0, 10), &path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("\"cycle_start\": null", "\"cycle_start\": \"2026-09-14T10:00:00\""))
@@ -658,7 +678,8 @@ mod tests {
 
     #[test]
     fn an_answer_about_the_reminder_is_kept() {
-        let path = temp_dir("answer").join("state.json");
+        let dir = temp_dir("answer");
+        let path = dir.join("state.json");
         let mut state = make_state(0, 10);
         state.settings.autostart = Some(true);
         save(&state, &path).unwrap();
@@ -676,7 +697,8 @@ mod tests {
 
     #[test]
     fn checklist_saved_before_a_new_default_step_gets_it_once() {
-        let path = temp_dir("new-default").join("state.json");
+        let dir = temp_dir("new-default");
+        let path = dir.join("state.json");
         let mut state = State::default();
         state.steps.retain(|step| step.id != GRAPHICS_STEP);
         save(&state, &path).unwrap();
@@ -729,7 +751,8 @@ mod tests {
         state.roll_over(&at(14, 10, 0));
         state.set_done("a", true, &at(14, 11, 0));
         state.set_done("b", true, &at(14, 11, 0));
-        let path = temp_dir("streak-trip").join("state.json");
+        let dir = temp_dir("streak-trip");
+        let path = dir.join("state.json");
         save(&state, &path).unwrap();
 
         let loaded = load(&path).unwrap();
@@ -742,7 +765,8 @@ mod tests {
 
     #[test]
     fn a_checklist_from_before_these_were_recorded_still_loads() {
-        let path = temp_dir("old").join("state.json");
+        let dir = temp_dir("old");
+        let path = dir.join("state.json");
         std::fs::write(&path, r#"{"steps": [], "settings": {}}"#).unwrap();
         let state = load(&path).unwrap();
         assert!(state.last_done.is_empty());
@@ -769,7 +793,8 @@ mod tests {
   "last_done": {"backup": "2026-10-01", "winget": "2026-11-03"},
   "completed_weeks": ["2026-10-26", "2026-11-02"]
 }"#;
-        let path = temp_dir("python").join("state.json");
+        let dir = temp_dir("python");
+        let path = dir.join("state.json");
         std::fs::write(&path, text).unwrap();
         let state = load(&path).unwrap();
         let ids: Vec<&str> = state.steps.iter().map(|step| step.id.as_str()).collect();
@@ -793,7 +818,8 @@ mod tests {
 
     #[test]
     fn odd_values_fall_back_to_their_defaults() {
-        let path = temp_dir("odd").join("state.json");
+        let dir = temp_dir("odd");
+        let path = dir.join("state.json");
         std::fs::write(
             &path,
             r#"{"steps": [{"title": "Kept"}, {"detail": "no title"}, 5], "settings": {"weekday": 9, "hour": "ten", "appearance": "Neon"}}"#,

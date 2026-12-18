@@ -195,7 +195,8 @@ pub fn update_due(data_dir: &Path, now: &Now) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{Settings, local_now, new_id};
+    use crate::state::tests::temp_dir;
+    use crate::state::{Settings, local_now};
 
     #[derive(Default)]
     struct Fake {
@@ -239,12 +240,6 @@ mod tests {
         }
     }
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("update-check-test-{name}-{}", new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     fn opened(start: &Start) -> Option<bool> {
         match start {
             Start::Window { reminder, .. } => Some(*reminder),
@@ -259,7 +254,8 @@ mod tests {
 
     #[test]
     fn the_first_start_sets_nothing_up_before_asking() {
-        let path = temp_dir("first").join("data").join("state.json");
+        let dir = temp_dir("first");
+        let path = dir.join("data").join("state.json");
         let mut host = Fake::default();
         let start = prepare(&mut host, &path, &local_now(), false, true).unwrap();
         assert!(host.registered.is_empty());
@@ -270,7 +266,8 @@ mod tests {
 
     #[test]
     fn later_starts_apply_the_answer() {
-        let path = temp_dir("later").join("state.json");
+        let dir = temp_dir("later");
+        let path = dir.join("state.json");
         saved(&path, Some(false));
         let mut host = Fake::default();
         prepare(&mut host, &path, &local_now(), false, true).unwrap();
@@ -279,7 +276,8 @@ mod tests {
 
     #[test]
     fn where_an_administrator_rolls_out_versions_github_isnt_asked() {
-        let path = temp_dir("policy").join("state.json");
+        let dir = temp_dir("policy");
+        let path = dir.join("state.json");
         let mut host = Fake { policy_forbids_updates: true, ..Fake::default() };
         prepare(&mut host, &path, &local_now(), false, true).unwrap();
         assert_eq!(host.asked, 0);
@@ -287,7 +285,8 @@ mod tests {
 
     #[test]
     fn an_installed_update_restarts_and_a_failed_one_carries_on() {
-        let path = temp_dir("update").join("state.json");
+        let dir = temp_dir("update");
+        let path = dir.join("state.json");
         let mut host = Fake { update: Some(Outcome::Installed), ..Fake::default() };
         assert!(matches!(prepare(&mut host, &path, &local_now(), false, true).unwrap(), Start::Restart));
         let mut host = Fake { update: Some(Outcome::Failed), ..Fake::default() };
@@ -296,7 +295,8 @@ mod tests {
 
     #[test]
     fn a_background_check_leaves_the_update_for_later_while_a_game_is_full_screen() {
-        let path = temp_dir("busy-update").join("state.json");
+        let dir = temp_dir("busy-update");
+        let path = dir.join("state.json");
         let mut host = Fake { busy: true, update: Some(Outcome::Installed), ..Fake::default() };
         assert!(matches!(prepare(&mut host, &path, &local_now(), true, true).unwrap(), Start::Done));
         assert_eq!(host.asked, 0);
@@ -307,7 +307,8 @@ mod tests {
 
     #[test]
     fn a_reminder_waits_while_a_game_or_presentation_is_full_screen() {
-        let path = temp_dir("busy").join("state.json");
+        let dir = temp_dir("busy");
+        let path = dir.join("state.json");
         saved(&path, Some(true));
         let mut host = Fake { busy: true, ..Fake::default() };
         assert!(matches!(prepare(&mut host, &path, &local_now(), true, true).unwrap(), Start::Done));
@@ -320,7 +321,8 @@ mod tests {
 
     #[test]
     fn a_second_copy_brings_the_first_to_the_front_only_when_asked_to() {
-        let path = temp_dir("second").join("state.json");
+        let dir = temp_dir("second");
+        let path = dir.join("state.json");
         saved(&path, Some(true));
         let mut host = Fake::default();
         assert!(matches!(prepare(&mut host, &path, &local_now(), false, false).unwrap(), Start::Done));
