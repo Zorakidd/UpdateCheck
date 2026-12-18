@@ -49,6 +49,7 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 /// The user cancelled a prompt, such as the one asking for administrator rights.
 pub const ERROR_CANCELLED: u32 = 1223;
+const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_MORE_DATA: u32 = 234;
@@ -857,7 +858,8 @@ fn schtasks(args: &[&str], check: bool) -> Result<(), String> {
 
 // Windows and instances.
 
-/// Holds the app's single-instance lock until dropped.
+/// Holds the app's single-instance lock until dropped. Without a handle, Windows had no lock to give, and the
+/// app carries on without one: two windows are the worst that can happen.
 pub struct InstanceLock(HANDLE);
 
 // The mutex handle is only closed, from whichever thread drops the lock.
@@ -865,19 +867,27 @@ unsafe impl Send for InstanceLock {}
 
 impl Drop for InstanceLock {
     fn drop(&mut self) {
-        close_handle(self.0);
+        if !self.0.is_null() {
+            close_handle(self.0);
+        }
     }
 }
 
 /// The lock that keeps a second copy of the app from opening, or None if another copy holds it.
 pub fn claim_single_instance() -> Option<InstanceLock> {
-    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wide(INSTANCE_MUTEX).as_ptr()) };
-    if handle.is_null() {
-        // Without a lock the app still works; two windows are the worst that can happen.
-        return Some(InstanceLock(handle));
-    }
-    if last_error() == ERROR_ALREADY_EXISTS {
-        close_handle(handle);
+    claim(INSTANCE_MUTEX)
+}
+
+fn claim(name: &str) -> Option<InstanceLock> {
+    let name = wide(name);
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    // Read at once, before anything else can change it.
+    let error = last_error();
+    // A copy started as administrator holds a lock that this one may not open.
+    if error == ERROR_ALREADY_EXISTS || (handle.is_null() && error == ERROR_ACCESS_DENIED) {
+        if !handle.is_null() {
+            close_handle(handle);
+        }
         return None;
     }
     Some(InstanceLock(handle))
@@ -1027,5 +1037,16 @@ mod tests {
         assert!(drive.len() == 2 && drive.ends_with(':') && windows_dir().starts_with(format!(r"{drive}\")), "{drive}");
         assert!(program_files_dir().is_dir());
         assert!(roaming_app_data_dir().is_some_and(|dir| dir.is_dir()));
+    }
+
+    #[test]
+    fn only_one_copy_holds_the_lock_until_it_lets_go() {
+        // A name of its own, so a running copy of the app doesn't hold it.
+        let name = format!(r"Local\UpdateCheck.Test.{}", crate::state::new_id());
+        let first = claim(&name).expect("nobody holds a new lock");
+        assert!(!first.0.is_null());
+        assert!(claim(&name).is_none(), "a second copy finds the lock taken");
+        drop(first);
+        assert!(claim(&name).is_some(), "the lock is free once its holder lets go");
     }
 }
