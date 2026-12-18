@@ -210,7 +210,9 @@ pub struct App {
 /// How an app goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Removal {
-    /// Its packages are removed: one per version or processor type the app is installed in.
+    /// Its packages are removed, named by their family: the package's name and publisher, which stay the same
+    /// when the Store updates the app. The full names, with the version in them, are looked up at removal, so
+    /// an update since the scan doesn't leave the app behind as gone.
     Packages(Vec<String>),
     /// It is part of Windows, so it is turned off instead. For the startup apps, it is the ones named, which the
     /// tab showed.
@@ -335,10 +337,13 @@ pub fn scan() -> Result<Scan, String> {
         if package.SignatureKind().is_ok_and(|kind| kind == PackageSignatureKind::System) {
             continue;
         }
-        let Ok(full_name) = id.FullName().map(|name| name.to_string()) else { continue };
+        let Ok(family) = id.FamilyName().map(|name| name.to_string()) else { continue };
+        // One package per version or processor type the app is installed in, all of one family.
         if let Some(app) = apps.iter_mut().find(|app| app.package == name) {
-            if let Removal::Packages(full_names) = &mut app.removal {
-                full_names.push(full_name);
+            if let Removal::Packages(families) = &mut app.removal
+                && !families.contains(&family)
+            {
+                families.push(family);
             }
             continue;
         }
@@ -353,7 +358,7 @@ pub fn scan() -> Result<Scan, String> {
             note: known.note.to_owned(),
             recommended: known.recommended,
             package: name,
-            removal: Removal::Packages(vec![full_name]),
+            removal: Removal::Packages(vec![family]),
         });
     }
     let mut resume_off = false;
@@ -941,14 +946,41 @@ fn remove_package(manager: &PackageManager, full_name: &str) -> Result<(), (HRES
     }
 }
 
+/// The full names of the family's packages installed for this account, as they are now.
+fn packages_of(manager: &PackageManager, family: &str) -> windows::core::Result<Vec<String>> {
+    let packages = manager.FindPackagesByUserSecurityIdPackageFamilyNameWithPackageTypes(
+        &HSTRING::new(),
+        &HSTRING::from(family),
+        PackageTypes::Main,
+    )?;
+    let mut full_names = Vec::new();
+    for package in packages {
+        full_names.push(package.Id()?.FullName()?.to_string());
+    }
+    Ok(full_names)
+}
+
 /// Remove an app for this account.
 pub fn remove(manager: &PackageManager, app: &App) -> Outcome {
-    let full_names = match &app.removal {
-        Removal::Packages(full_names) => full_names,
+    let families = match &app.removal {
+        Removal::Packages(families) => families,
         Removal::TurnOff { switch, startup } => return turn_off(*switch, startup),
     };
+    let mut full_names = Vec::new();
+    for family in families {
+        match packages_of(manager, family) {
+            Ok(found) => full_names.extend(found),
+            Err(error) => {
+                applog::warning("apps", format!("Couldn't look up {family}: {}", error.message()));
+                return Outcome::NotRemoved(format!(
+                    "Windows couldn't find the app. (error 0x{:08X})",
+                    error.code().0 as u32
+                ));
+            }
+        }
+    }
     let mut removed = false;
-    for full_name in full_names {
+    for full_name in &full_names {
         match remove_package(manager, full_name) {
             Ok(()) => removed = true,
             Err((PACKAGE_NOT_FOUND, _, _)) => {}
@@ -1419,6 +1451,20 @@ mod tests {
         let listed = [("Microsoft.WindowsAlarms", "Clock"), ("Microsoft OneDrive", "Microsoft OneDrive")];
         assert_eq!(scan.ignored(&ignored), listed.map(|(key, name)| (key.to_owned(), name.to_owned())));
         assert_eq!(scan.without(&BTreeSet::new()), scan);
+    }
+
+    /// An app is looked up by its family when it goes, and found as it is installed now. Nothing is removed.
+    #[test]
+    fn packages_are_found_by_their_family() {
+        let manager = PackageManager::new().unwrap();
+        assert_eq!(packages_of(&manager, "Nobody.NoSuchApp_8wekyb3d8bbwe").unwrap(), Vec::<String>::new());
+        let packages =
+            manager.FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main).unwrap();
+        // The Windows Server of a build machine may have no apps for its account.
+        let Some(package) = packages.into_iter().next() else { return };
+        let id = package.Id().unwrap();
+        let found = packages_of(&manager, &id.FamilyName().unwrap().to_string()).unwrap();
+        assert!(found.contains(&id.FullName().unwrap().to_string()), "{found:?}");
     }
 
     /// Lists what this PC has, without removing anything: `cargo test scan_this_pc -- --ignored --nocapture`.
