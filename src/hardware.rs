@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose,
     GetVolumeInformationW, GetVolumePathNamesForVolumeNameW, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, OPEN_EXISTING,
@@ -527,11 +527,24 @@ pub fn disks() -> Vec<Disk> {
     (0..64).filter_map(|number| disk(number, &mut volumes)).collect()
 }
 
+/// A disk's STORAGE_DEVICE_DESCRIPTOR, whole: `room` bytes are asked for first, and more if its header says it is
+/// longer.
+fn device_descriptor(device: &Device, room: usize) -> Option<Vec<u8>> {
+    let mut buffer = vec![0u8; room.max(8)];
+    let mut length = control(device, IOCTL_STORAGE_QUERY_PROPERTY, &property_query(0), &mut buffer)?;
+    // The header: the version, then the size of the whole descriptor.
+    let size = buffer.get(4..8).and_then(|bytes| bytes.try_into().ok()).map_or(0, u32::from_le_bytes) as usize;
+    if length >= 8 && size > buffer.len() && size <= 64 * 1024 {
+        buffer = vec![0u8; size];
+        length = control(device, IOCTL_STORAGE_QUERY_PROPERTY, &property_query(0), &mut buffer)?;
+    }
+    buffer.truncate(length);
+    Some(buffer)
+}
+
 fn disk(number: u32, volumes: &mut HashMap<u32, Vec<Volume>>) -> Option<Disk> {
     let device = open_device(&format!(r"\\.\PhysicalDrive{number}"))?;
-    let mut buffer = vec![0u8; 1024];
-    let length = control(&device, IOCTL_STORAGE_QUERY_PROPERTY, &property_query(0), &mut buffer)?;
-    let descriptor = &buffer[..length.min(buffer.len())];
+    let descriptor = &device_descriptor(&device, 1024)?[..];
     let read_u32 = |at: usize| descriptor.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
     let text_at = |field: usize| -> String {
         let offset = read_u32(field).unwrap_or(0) as usize;
@@ -653,19 +666,35 @@ pub fn disks_holding(path: &std::path::Path) -> Option<Vec<u32>> {
     volume_disks(&open_device(volume)?)
 }
 
+/// The drive letters and folders a volume is mounted at. `room` UTF-16 units are tried first, and as many as the
+/// list needs if that is too few.
+fn volume_paths(name: &[u16], room: usize) -> Vec<String> {
+    let mut names = vec![0u16; room.max(1)];
+    // A drive can be mounted in another folder between two calls.
+    for _ in 0..4 {
+        let mut needed = 0u32;
+        // SAFETY: The volume's name ends with a zero, and `names` is as long as the length passed, in UTF-16 units.
+        let ok = unsafe {
+            GetVolumePathNamesForVolumeNameW(name.as_ptr(), names.as_mut_ptr(), names.len() as u32, &mut needed)
+        };
+        if ok != 0 {
+            return names
+                .split(|unit| *unit == 0)
+                .filter(|name| !name.is_empty())
+                .map(String::from_utf16_lossy)
+                .collect();
+        }
+        if system::last_error() != ERROR_MORE_DATA || needed as usize <= names.len() {
+            break;
+        }
+        names = vec![0u16; needed as usize];
+    }
+    Vec::new()
+}
+
 fn volume(path: &str) -> Volume {
     let path_text = wide(path);
-    let mut names = vec![0u16; 1024];
-    let mut needed = 0u32;
-    // SAFETY: The volume's name ends with a zero, and `names` is as long as the length passed, in UTF-16 units.
-    let paths = if unsafe {
-        GetVolumePathNamesForVolumeNameW(path_text.as_ptr(), names.as_mut_ptr(), names.len() as u32, &mut needed)
-    } != 0
-    {
-        names.split(|unit| *unit == 0).filter(|name| !name.is_empty()).map(String::from_utf16_lossy).collect()
-    } else {
-        Vec::new()
-    };
+    let paths = volume_paths(&path_text, 1024);
     let mut label = [0u16; 261];
     let mut file_system = [0u16; 261];
     // SAFETY: The name ends with a zero, both buffers are as long as the lengths passed in UTF-16 units, and the
@@ -921,6 +950,34 @@ mod tests {
             disks.iter().any(|disk| disk.letters().iter().any(|letter| letter.eq_ignore_ascii_case(&system))),
             "no disk holds {system}: {disks:?}"
         );
+    }
+
+    #[test]
+    fn a_disks_description_is_read_whole_however_short_the_first_try() {
+        let mut read = 0;
+        for number in 0..64 {
+            let Some(device) = open_device(&format!(r"\\.\PhysicalDrive{number}")) else { continue };
+            let Some(whole) = device_descriptor(&device, 1024) else { continue };
+            assert!(whole.len() > 8, "disk {number}: {whole:?}");
+            assert_eq!(device_descriptor(&device, 8).as_ref(), Some(&whole), "disk {number}");
+            read += 1;
+        }
+        assert!(read >= 1, "no disk described itself");
+    }
+
+    #[test]
+    fn a_volumes_drive_letters_are_read_however_short_the_first_try() {
+        use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
+        let root = format!("{}\\", system::system_drive());
+        let mut name = [0u16; 64];
+        // SAFETY: The root ends with a zero and outlives the call, and the length is that of `name` in UTF-16 units.
+        let found =
+            unsafe { GetVolumeNameForVolumeMountPointW(wide(&root).as_ptr(), name.as_mut_ptr(), name.len() as u32) };
+        assert_ne!(found, 0, "no volume at {root}");
+        let name = wide(from_wide(&name));
+        let paths = volume_paths(&name, 1024);
+        assert!(paths.iter().any(|path| path.eq_ignore_ascii_case(&root)), "{root} not in {paths:?}");
+        assert_eq!(volume_paths(&name, 1), paths);
     }
 
     #[test]

@@ -52,6 +52,7 @@ pub const ERROR_CANCELLED: u32 = 1223;
 const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 const ERROR_INVALID_PARAMETER: u32 = 87;
 const ERROR_MORE_DATA: u32 = 234;
 
@@ -1189,18 +1190,33 @@ fn claim(name: &str) -> Option<InstanceLock> {
 
 /// The full path of the program a process runs.
 fn process_image(process_id: u32) -> Option<PathBuf> {
+    process_image_from(process_id, 1024)
+}
+
+/// The same, with room for `room` UTF-16 units at first. The manifest lets this app run from a path longer than
+/// MAX_PATH, so there is more room up to the longest path Windows has if that is too little.
+fn process_image_from(process_id: u32, mut room: usize) -> Option<PathBuf> {
+    const LONGEST: usize = 32 * 1024;
     // SAFETY: Takes any process id. A null handle is handled, and an open one is closed once below.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
     if process.is_null() {
         return None;
     }
-    let mut path = [0u16; 1024];
-    let mut length = path.len() as u32;
-    // SAFETY: `process` is open with the right this needs, and `length` is the buffer's size in u16s.
-    let ok = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length) };
+    let image = loop {
+        let mut path = vec![0u16; room.clamp(1, LONGEST)];
+        let mut length = path.len() as u32;
+        // SAFETY: `process` is open with the right this needs, and `length` is the buffer's size in u16s.
+        if unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length) } != 0 {
+            break Some(PathBuf::from(String::from_utf16_lossy(&path[..length as usize])));
+        }
+        if last_error() != ERROR_INSUFFICIENT_BUFFER || path.len() >= LONGEST {
+            break None;
+        }
+        room = path.len() * 4;
+    };
     // SAFETY: `process` was opened above and isn't used after this.
     unsafe { close_handle(process) };
-    (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&path[..length as usize])))
+    image
 }
 
 /// Bring the window of the copy of this app that is already open to the front.
@@ -1469,5 +1485,13 @@ mod tests {
         assert!(claim(&name).is_none(), "a second copy finds the lock taken");
         drop(first);
         assert!(claim(&name).is_some(), "the lock is free once its holder lets go");
+    }
+
+    #[test]
+    fn a_programs_path_is_read_however_long_it_is() {
+        let own = process_image(std::process::id()).expect("this test's own path");
+        let real = |path: &Path| path.canonicalize().unwrap();
+        assert_eq!(real(&own), real(&std::env::current_exe().unwrap()));
+        assert_eq!(process_image_from(std::process::id(), 4), Some(own));
     }
 }
