@@ -2,11 +2,23 @@
 //! changed or opened for a day. Files an app still holds open can't be deleted and are left, and so are links,
 //! which may lead out of the folder.
 
-use std::fs::{self, Metadata};
+use std::ffi::OsString;
+use std::fs::{self, File};
 use std::io;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FileDispositionInfo, FileDispositionInfoEx, GetFinalPathNameByHandleW,
+    SetFileInformationByHandle, VOLUME_NAME_DOS,
+};
 
 /// Files this new may belong to an installer that is still running, or one waiting for a restart, even when
 /// nothing holds them open.
@@ -58,6 +70,9 @@ pub fn delete() -> Tally {
 /// keeps `root` itself, and doesn't go into links.
 fn walk(root: &Path, cutoff: SystemTime, delete: bool) -> Tally {
     let mut tally = Tally::default();
+    // Where the folder really is, which a file must still be in when it is deleted. Nothing is deleted without it.
+    let inside = if delete { fs::canonicalize(root).ok() } else { None };
+    let removed = |path: &Path| inside.as_deref().is_some_and(|inside| delete_inside(inside, path).is_ok());
     // Folders in the order they were found, each before the ones inside it, and whether it is old enough to go
     // once empty. A list rather than recursion, since folders can nest deeper than a thread's stack goes.
     let mut folders: Vec<(PathBuf, bool)> = vec![(root.to_owned(), false)];
@@ -78,7 +93,7 @@ fn walk(root: &Path, cutoff: SystemTime, delete: bool) -> Tally {
                 found.push((entry.path(), [meta.created(), meta.modified()].iter().all(|time| before(time, cutoff))));
             } else if [meta.created(), meta.modified(), meta.accessed()].iter().all(|time| before(time, cutoff)) {
                 tally.found += meta.len();
-                if delete && remove_file(&entry.path(), &meta).is_ok() {
+                if delete && removed(&entry.path()) {
                     tally.deleted += meta.len();
                 }
             }
@@ -90,7 +105,7 @@ fn walk(root: &Path, cutoff: SystemTime, delete: bool) -> Tally {
         // The ones inside first. A folder still holding a file isn't removed.
         for (folder, old) in folders.iter().rev() {
             if *old {
-                let _ = fs::remove_dir(folder);
+                removed(folder);
             }
         }
     }
@@ -102,19 +117,66 @@ fn before(time: &io::Result<SystemTime>, cutoff: SystemTime) -> bool {
     time.as_ref().is_ok_and(|time| *time < cutoff)
 }
 
-/// Deletes a file, read-only too, as Storage Sense does. One that can't be deleted stays read-only.
-fn remove_file(path: &Path, meta: &Metadata) -> io::Result<()> {
-    let read_only = meta.permissions();
-    if !read_only.readonly() {
-        return fs::remove_file(path);
+/// Deletes a file, read-only too, as Storage Sense does, or a folder if it is empty, as long as it is still in
+/// `inside` and no link once it is open. A folder on the way may have become a link since it was looked at, and
+/// the path would follow it out of the temp folder; what is open is what gets deleted. On a drive that only
+/// knows the older way to delete, a read-only file stays.
+fn delete_inside(inside: &Path, path: &Path) -> io::Result<()> {
+    let file = File::options()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        // The link itself rather than where it leads, and a folder as well as a file.
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::other("a link"));
     }
-    let mut writable = read_only.clone();
-    #[allow(clippy::permissions_set_readonly_false, reason = "Windows has no other permission bits to widen")]
-    writable.set_readonly(false);
-    fs::set_permissions(path, writable)?;
-    fs::remove_file(path).inspect_err(|_| {
-        let _ = fs::set_permissions(path, read_only);
-    })
+    if !final_path(&file)?.starts_with(inside) {
+        return Err(io::Error::other("no longer in the temp folder"));
+    }
+    let handle = file.as_raw_handle();
+    let flags = FILE_DISPOSITION_FLAG_DELETE
+        | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+        | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
+    let info = FILE_DISPOSITION_INFO_EX { Flags: flags };
+    let size = size_of::<FILE_DISPOSITION_INFO_EX>() as u32;
+    if unsafe { SetFileInformationByHandle(handle, FileDispositionInfoEx, (&raw const info).cast(), size) } != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    // FAT drives, and Windows before 10 version 1809, know only the older way.
+    let older = [ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_INVALID_FUNCTION];
+    if !error.raw_os_error().is_some_and(|code| older.contains(&(code as u32))) {
+        return Err(error);
+    }
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let size = size_of::<FILE_DISPOSITION_INFO>() as u32;
+    match unsafe { SetFileInformationByHandle(handle, FileDispositionInfo, (&raw const info).cast(), size) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// Where an open file really is, links on the way followed, in the form [`fs::canonicalize`] gives.
+fn final_path(file: &File) -> io::Result<PathBuf> {
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let len = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+            )
+        } as usize;
+        match len {
+            0 => return Err(io::Error::last_os_error()),
+            // Without the null at its end.
+            len if len < buffer.len() => return Ok(PathBuf::from(OsString::from_wide(&buffer[..len]))),
+            // Too small, and `len` is the room it needs.
+            len => buffer.resize(len, 0),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -203,6 +265,41 @@ mod tests {
         set_read_only(&open, false);
 
         fs::remove_dir(root.join("link")).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// A folder that became a link after the walk looked into it leads no deletion out of the temp folder.
+    #[test]
+    fn nothing_is_deleted_through_a_folder_that_became_a_link() {
+        let root = std::env::temp_dir().join(format!("update-check-test-temp-swap-{}", std::process::id()));
+        let outside = root.with_extension("outside");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+        let day = Duration::from_secs(24 * 60 * 60);
+        file(&outside.join("keep.txt"), 7, 3 * day);
+        fs::create_dir_all(outside.join("empty")).unwrap();
+        file(&root.join("old.tmp"), 1, 3 * day);
+        fs::create_dir_all(root.join("empty")).unwrap();
+        // What the walk found in "folder" while it was a folder, deleted once it is a link.
+        std::os::windows::fs::symlink_dir(&outside, root.join("folder"))
+            .or_else(|_| junction(&outside, &root.join("folder")))
+            .unwrap();
+        let inside = fs::canonicalize(&root).unwrap();
+
+        assert!(delete_inside(&inside, &root.join("folder").join("keep.txt")).is_err());
+        assert!(delete_inside(&inside, &root.join("folder").join("empty")).is_err());
+        assert!(delete_inside(&inside, &root.join("folder")).is_err());
+        assert!(outside.join("keep.txt").exists());
+        assert!(outside.join("empty").exists());
+        assert!(fs::symlink_metadata(root.join("folder")).is_ok());
+        // What is still inside goes.
+        delete_inside(&inside, &root.join("old.tmp")).unwrap();
+        delete_inside(&inside, &root.join("empty")).unwrap();
+        assert!(!root.join("old.tmp").exists());
+        assert!(!root.join("empty").exists());
+
+        fs::remove_dir(root.join("folder")).unwrap();
         fs::remove_dir_all(&root).unwrap();
         fs::remove_dir_all(&outside).unwrap();
     }
