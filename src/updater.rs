@@ -99,6 +99,7 @@ fn find_update(installed: &str) -> Result<Option<(String, Asset)>, String> {
         &releases_url(),
         &[("Accept", "application/vnd.github+json")],
         Duration::from_secs(5),
+        Duration::from_secs(30),
         4 * 1024 * 1024,
     )?;
     if response.status == 404 {
@@ -151,7 +152,10 @@ fn with_suffix(path: &Path, suffix: &str) -> std::path::PathBuf {
 fn install(asset: &Asset, exe: &Path) -> Result<(), String> {
     let new = with_suffix(exe, ".new");
     let old = with_suffix(exe, ".old");
-    let response = crate::http::get(&asset.url, &[], Duration::from_secs(60), DOWNLOAD_LIMIT)?;
+    // A download that grows past the size GitHub gave stops there.
+    let limit =
+        asset.size.map_or(DOWNLOAD_LIMIT, |size| usize::try_from(size).unwrap_or(usize::MAX).min(DOWNLOAD_LIMIT));
+    let response = crate::http::get(&asset.url, &[], Duration::from_secs(60), Duration::from_secs(600), limit)?;
     if response.status != 200 {
         return Err(format!("the download of {} answered with HTTP status {}", asset.name, response.status));
     }

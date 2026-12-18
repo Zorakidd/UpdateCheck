@@ -237,7 +237,7 @@ pub fn is_newer(release: &Release, card: &Card) -> bool {
 }
 
 fn download(url: &str) -> Result<Vec<u8>, String> {
-    let get = || crate::http::get(url, &[], Duration::from_secs(15), 16 * 1024 * 1024);
+    let get = || crate::http::get(url, &[], Duration::from_secs(15), Duration::from_secs(60), 16 * 1024 * 1024);
     // NVIDIA's driver lookup at times takes seconds to answer, or none at all; a second try mostly gets through.
     let response = get().or_else(|_| get())?;
     if response.status != 200 {

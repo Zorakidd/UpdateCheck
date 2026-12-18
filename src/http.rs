@@ -2,7 +2,7 @@
 //! Windows' own store and follows the PC's proxy settings, and it keeps a TLS library out of the app.
 
 use std::ffi::c_void;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Networking::WinHttp::{
     URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
@@ -48,9 +48,17 @@ fn check(ok: i32) -> Result<(), String> {
     if ok != 0 { Ok(()) } else { Err(describe(last_error())) }
 }
 
-/// Fetch `url` with GET, giving up after `timeout` for each step of the exchange, and on answers larger than
-/// `limit` bytes. Redirects are followed; any HTTP status comes back as a response.
-pub fn get(url: &str, headers: &[(&str, &str)], timeout: Duration, limit: usize) -> Result<Response, String> {
+/// Fetch `url` with GET, giving up after `timeout` for any one step of the exchange, once the answer has taken
+/// longer than `total` to arrive, and on answers larger than `limit` bytes. Redirects are followed; any HTTP
+/// status comes back as a response.
+pub fn get(
+    url: &str,
+    headers: &[(&str, &str)],
+    timeout: Duration,
+    total: Duration,
+    limit: usize,
+) -> Result<Response, String> {
+    let started = Instant::now();
     let url_text = wide(url);
     let mut parts: URL_COMPONENTS = unsafe { std::mem::zeroed() };
     parts.dwStructSize = std::mem::size_of::<URL_COMPONENTS>() as u32;
@@ -146,6 +154,10 @@ pub fn get(url: &str, headers: &[(&str, &str)], timeout: Duration, limit: usize)
         if body.len() + available as usize > limit {
             return Err(format!("the answer is larger than the {} MB expected", limit.div_ceil(1024 * 1024)));
         }
+        // A server that sends a little now and then would never run into `timeout`.
+        if started.elapsed() > total {
+            return Err(format!("the answer took longer than {} seconds to arrive", total.as_secs()));
+        }
         let start = body.len();
         body.resize(start + available as usize, 0);
         let mut read = 0u32;
@@ -156,4 +168,50 @@ pub fn get(url: &str, headers: &[(&str, &str)], timeout: Duration, limit: usize)
         }
     }
     Ok(Response { status, body })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// The address of a server on this PC that answers one request with `body`: all at once, or one byte every
+    /// `pause`.
+    fn serve(body: Vec<u8>, pause: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            if pause.is_zero() {
+                let _ = stream.write_all(&body);
+                return;
+            }
+            for byte in body {
+                std::thread::sleep(pause);
+                if stream.write_all(&[byte]).is_err() {
+                    break;
+                }
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn a_whole_answer_comes_back() {
+        let url = serve(b"hello".to_vec(), Duration::ZERO);
+        let response = get(&url, &[], Duration::from_secs(5), Duration::from_secs(30), 1024).unwrap();
+        assert_eq!((response.status, response.body.as_slice()), (200, b"hello".as_slice()));
+    }
+
+    #[test]
+    fn a_server_that_sends_a_little_now_and_then_is_given_up_on() {
+        let url = serve(vec![b'x'; 300], Duration::from_millis(100));
+        let started = Instant::now();
+        let error = get(&url, &[], Duration::from_secs(5), Duration::from_secs(2), 1024).err().unwrap();
+        assert!(error.contains("took longer than 2 seconds"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+    }
 }
