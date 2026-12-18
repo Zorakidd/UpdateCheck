@@ -3,7 +3,7 @@
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, Hasher};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -468,15 +468,23 @@ pub fn load(path: &Path) -> io::Result<State> {
     }
 }
 
-/// Save atomically: a crash or a full disk midway leaves the previous file as it was.
+/// Save atomically: a crash, a power cut or a full disk midway leaves the previous file as it was. A checklist
+/// that is saved as it already is leaves the file alone.
 pub fn save(state: &State, path: &Path) -> io::Result<()> {
+    let mut text = serde_json::to_string_pretty(&state.to_json()).map_err(io::Error::other)?;
+    text.push('\n');
+    if std::fs::read(path).is_ok_and(|saved| saved == text.as_bytes()) {
+        return Ok(());
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let temporary = path.with_file_name(format!("{}.tmp", file_name(path)));
-    let mut text = serde_json::to_string_pretty(&state.to_json()).map_err(io::Error::other)?;
-    text.push('\n');
-    std::fs::write(&temporary, text)?;
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(text.as_bytes())?;
+    // NTFS keeps the rename safe across a power cut, but not what is written: that has to be on the disk first.
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&temporary, path)
 }
 
@@ -609,6 +617,23 @@ mod tests {
         state.setup_done = ["night-light".to_owned(), "steam-settings".to_owned()].into();
 
         save(&state, &path).unwrap();
+        assert_eq!(load(&path).unwrap(), state);
+    }
+
+    #[test]
+    fn a_checklist_saved_as_it_already_is_leaves_the_file_alone() {
+        let path = temp_dir("unchanged").join("state.json");
+        let mut state = make_state(0, 10);
+        save(&state, &path).unwrap();
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+
+        save(&state, &path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), long_ago);
+
+        state.set_done("a", true, &at(14, 11, 0));
+        save(&state, &path).unwrap();
+        assert_ne!(std::fs::metadata(&path).unwrap().modified().unwrap(), long_ago);
         assert_eq!(load(&path).unwrap(), state);
     }
 
