@@ -278,8 +278,21 @@ fn ole_date(value: f64) -> Option<NaiveDate> {
     (day > NaiveDate::from_ymd_opt(2000, 12, 31)?).then_some(day)
 }
 
+/// Why the COM search failed. It is taken out of COM's error while COM still runs, since that error may hold one of
+/// COM's objects, which mustn't be let go of once COM has stopped.
+struct ComFailure {
+    code: windows::core::HRESULT,
+    text: String,
+}
+
+impl From<windows::core::Error> for ComFailure {
+    fn from(error: windows::core::Error) -> Self {
+        ComFailure { code: error.code(), text: error.to_string() }
+    }
+}
+
 /// Ask the Windows Update Agent directly, as a standard user can.
-fn search_with_com() -> windows::core::Result<WindowsUpdateSearch> {
+fn search_with_com() -> Result<WindowsUpdateSearch, ComFailure> {
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     };
@@ -287,12 +300,12 @@ fn search_with_com() -> windows::core::Result<WindowsUpdateSearch> {
     use windows::Win32::System::Variant::VT_DATE;
     use windows::core::BSTR;
 
-    // SAFETY: COM is started on this thread of its own and stopped only if it started, after the last interface was
-    // dropped. The date is read only from a VARIANT that says it holds one. An error may still carry an IErrorInfo
-    // past CoUninitialize, which this doesn't yet prevent.
+    // SAFETY: COM is started on this thread of its own and stopped only if it started, after the last interface and
+    // the last error, which may hold an object of COM's, were dropped. The date is read only from a VARIANT that
+    // says it holds one.
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let result = (|| {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(ComFailure::from)?;
+        let result = (|| -> windows::core::Result<WindowsUpdateSearch> {
             let session: IUpdateSession = CoCreateInstance(&UpdateSession, None, CLSCTX_ALL)?;
             let updates =
                 session.CreateUpdateSearcher()?.Search(&BSTR::from("IsInstalled=0 and IsHidden=0"))?.Updates()?;
@@ -313,7 +326,8 @@ fn search_with_com() -> windows::core::Result<WindowsUpdateSearch> {
             .ok()
             .flatten();
             Ok(WindowsUpdateSearch { software, drivers, last_installed })
-        })();
+        })()
+        .map_err(ComFailure::from);
         CoUninitialize();
         result
     }
@@ -323,11 +337,11 @@ fn search_with_com() -> windows::core::Result<WindowsUpdateSearch> {
 /// interface it can't reach the way it asks, which PowerShell, a process of its own that goes through
 /// IDispatch, might not run into. Windows Update's own errors, such as no network or its service turned off,
 /// would only come again there, and a failed search is tried again every minute.
-fn refused_here(error: &windows::core::Error) -> bool {
+fn refused_here(code: windows::core::HRESULT) -> bool {
     use windows::Win32::Foundation::{
         CO_E_NOTINITIALIZED, E_ACCESSDENIED, E_NOINTERFACE, REGDB_E_IIDNOTREG, RPC_E_CHANGED_MODE,
     };
-    [E_ACCESSDENIED, E_NOINTERFACE, REGDB_E_IIDNOTREG, CO_E_NOTINITIALIZED, RPC_E_CHANGED_MODE].contains(&error.code())
+    [E_ACCESSDENIED, E_NOINTERFACE, REGDB_E_IIDNOTREG, CO_E_NOTINITIALIZED, RPC_E_CHANGED_MODE].contains(&code)
 }
 
 /// The same search through PowerShell, given as long as is left of the time for the whole search.
@@ -353,15 +367,15 @@ pub fn search_windows_update() -> Option<WindowsUpdateSearch> {
         .spawn(move || {
             let result = match search_with_com() {
                 Ok(result) => Some(result),
-                Err(error) if refused_here(&error) => {
+                Err(error) if refused_here(error.code) => {
                     applog::info(
                         "pending",
-                        format!("Windows Update's COM search was refused ({error}); trying PowerShell"),
+                        format!("Windows Update's COM search was refused ({}); trying PowerShell", error.text),
                     );
                     search_with_powershell(WINDOWS_UPDATE_TIMEOUT.saturating_sub(started.elapsed()))
                 }
                 Err(error) => {
-                    applog::info("pending", format!("Windows Update's search failed: {error}"));
+                    applog::info("pending", format!("Windows Update's search failed: {}", error.text));
                     None
                 }
             };
@@ -807,12 +821,21 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
     #[test]
     fn powershell_searches_again_only_when_com_refused_this_process() {
         use windows::Win32::Foundation::{E_ACCESSDENIED, RPC_E_CHANGED_MODE};
-        use windows::core::{Error, HRESULT};
-        assert!(refused_here(&Error::from(E_ACCESSDENIED)));
-        assert!(refused_here(&Error::from(RPC_E_CHANGED_MODE)));
+        use windows::core::HRESULT;
+        assert!(refused_here(E_ACCESSDENIED));
+        assert!(refused_here(RPC_E_CHANGED_MODE));
         // Its service turned off, no network, a search Windows Update itself gave up on.
         for code in [0x8007_0422_u32, 0x8024_402C, 0x8024_0FFF] {
-            assert!(!refused_here(&Error::from(HRESULT(code as i32))), "{code:#x}");
+            assert!(!refused_here(HRESULT(code as i32)), "{code:#x}");
+        }
+    }
+
+    #[test]
+    #[ignore = "asks this PC's Windows Update, which takes a while"]
+    fn search_this_pc() {
+        match search_with_com() {
+            Ok(search) => println!("{search:?}"),
+            Err(failure) => println!("{:#x}: {}", failure.code.0, failure.text),
         }
     }
 
