@@ -3,6 +3,7 @@
 
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -55,8 +56,16 @@ pub enum Outcome {
     Failed,
 }
 
+/// Set once an update has replaced the .exe, which this process keeps running from until it restarts.
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+
 /// Replace the running .exe with a newer release. `Installed` means the caller should restart.
 pub fn self_update(data_dir: &Path) -> Outcome {
+    // Asked again before the restart, GitHub would offer the same release, and this process, which still
+    // reports the old version, would take it for a release that reports the wrong version.
+    if INSTALLED.load(Ordering::SeqCst) {
+        return Outcome::Installed;
+    }
     if !system::is_release() {
         return Outcome::UpToDate;
     }
@@ -81,6 +90,7 @@ pub fn self_update(data_dir: &Path) -> Outcome {
     })();
     match result {
         Ok(Some(tag)) => {
+            INSTALLED.store(true, Ordering::SeqCst);
             applog::info("updater", format!("Updated from {VERSION} to {tag}"));
             Outcome::Installed
         }
@@ -228,6 +238,15 @@ mod tests {
             size: Some(content.len() as u64),
             digest: Some(format!("sha256:{digest}")),
         }
+    }
+
+    #[test]
+    fn once_installed_the_update_is_not_looked_for_again_before_the_restart() {
+        // Also in a development build, which otherwise never updates, and without a data folder to read.
+        INSTALLED.store(true, Ordering::SeqCst);
+        let outcome = self_update(Path::new("Z:\\no such folder"));
+        INSTALLED.store(false, Ordering::SeqCst);
+        assert_eq!(outcome, Outcome::Installed);
     }
 
     #[test]

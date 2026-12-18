@@ -331,6 +331,8 @@ impl App {
         let p = ui::palette(ui.ctx());
         ui::section(ui, "This app", 18.0);
         let checking = self.settings.update.is_some();
+        // Until the restart, there is nothing newer to look for.
+        let installed = matches!(self.settings.update_text, Some((_, true)));
         let mut check = false;
         let mut restart = false;
         ui::card(p).show(ui, |ui| {
@@ -351,7 +353,7 @@ impl App {
                 text,
                 label,
                 Look::Secondary,
-                allowed && !checking,
+                allowed && !checking && !installed,
             )
             .clicked();
             if let Some((text, installed)) = &self.settings.update_text {
@@ -372,7 +374,7 @@ impl App {
                 }
             }
         });
-        if check && self.settings.update.is_none() {
+        if check && !checking && !installed {
             self.settings.update_text = None;
             let data_dir = self.path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
             self.settings.update = Some(Task::spawn(&self.ctx, "self update", move || updater::self_update(&data_dir)));
