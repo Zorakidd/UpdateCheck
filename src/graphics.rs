@@ -123,13 +123,15 @@ impl Drop for DeviceList {
     }
 }
 
-fn device_property(devices: isize, info: &SP_DEVINFO_DATA, property: u32) -> String {
+/// One of a device's properties, or nothing if it has none. `info` is to be one of the entries of `devices`.
+fn device_property(devices: &DeviceList, info: &SP_DEVINFO_DATA, property: u32) -> String {
     let mut buffer = [0u16; 1024];
-    // SAFETY: The buffer's size is given in bytes, as the call counts it, `info` is an entry of `devices`, and both
+    // SAFETY: The list stays open while it is borrowed, `info` is one of its entries, filled in by
+    // SetupDiEnumDeviceInfo in `adapters`, the buffer's size is given in bytes, as the call counts it, and both
     // out-parameters left out may be null.
     let found = unsafe {
         SetupDiGetDeviceRegistryPropertyW(
-            devices,
+            devices.0,
             info,
             property,
             std::ptr::null_mut(),
@@ -167,9 +169,9 @@ pub fn adapters() -> Result<Vec<Adapter>, String> {
         if unsafe { SetupDiEnumDeviceInfo(devices.0, index, &mut info) } == 0 {
             break;
         }
-        let vendor = vendor_of(&device_property(devices.0, &info, SPDRP_HARDWAREID));
-        let description = device_property(devices.0, &info, SPDRP_DEVICEDESC);
-        let driver_key = device_property(devices.0, &info, SPDRP_DRIVER);
+        let vendor = vendor_of(&device_property(&devices, &info, SPDRP_HARDWAREID));
+        let description = device_property(&devices, &info, SPDRP_DEVICEDESC);
+        let driver_key = device_property(&devices, &info, SPDRP_DRIVER);
         let key = format!(r"SYSTEM\CurrentControlSet\Control\Class\{driver_key}");
         let read = |value: &str| {
             if driver_key.is_empty() { None } else { system::reg_string(Hive::LocalMachine, &key, value) }
