@@ -968,12 +968,20 @@ pub fn is_uri(action: &str) -> bool {
     false
 }
 
+/// Whether the shell opens `action` as a web address, settings page, file or folder. A file only by its full
+/// path: a name on its own would be looked for in the folder this app is in, often Downloads, where any download
+/// can put a script of that name.
+fn opened_by_the_shell(action: &str) -> bool {
+    let path = Path::new(action);
+    is_uri(action) || (path.is_absolute() && path.exists())
+}
+
 /// Do what a step's Open button promises: open a web address, settings page, file or folder, or else run the
 /// action as a command in a console window that stays open, so its output can be read. Returns that console,
 /// so the window can tell when it has been closed.
 pub fn open_action(action: &str) -> Result<Option<Child>, String> {
     let action = action.trim();
-    if is_uri(action) || Path::new(action).exists() {
+    if opened_by_the_shell(action) {
         return shell_execute("open", action, None).map(|()| None).map_err(error_text);
     }
     Command::new(system32("cmd.exe"))
@@ -1444,6 +1452,17 @@ mod tests {
         assert!(!is_uri("winget upgrade --all"));
         assert!(!is_uri(r"C:\Windows"));
         assert!(!is_uri(""));
+    }
+
+    #[test]
+    fn only_a_file_named_by_its_full_path_is_opened_as_a_file() {
+        assert!(opened_by_the_shell("ms-settings:windowsupdate"));
+        assert!(opened_by_the_shell(&windows_dir().to_string_lossy()));
+        // The tests run in the folder with Cargo.toml. A step's action is run as a command there instead.
+        assert!(Path::new("Cargo.toml").is_file());
+        assert!(!opened_by_the_shell("Cargo.toml"));
+        assert!(opened_by_the_shell(&Path::new("Cargo.toml").canonicalize().unwrap().to_string_lossy()));
+        assert!(!opened_by_the_shell("winget upgrade --all"));
     }
 
     #[test]
