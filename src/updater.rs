@@ -15,11 +15,9 @@ pub const GITHUB_REPO: &str = "Zorakidd/UpdateCheck";
 /// A release's .exe is a few megabytes; anything near this is not one.
 const DOWNLOAD_LIMIT: usize = 100 * 1024 * 1024;
 
+/// Always GitHub's: the release found there also brings the digest its download is checked against.
 fn releases_url() -> String {
-    std::env::var("UPDATE_CHECK_RELEASES_URL")
-        .ok()
-        .filter(|url| !url.is_empty())
-        .unwrap_or_else(|| format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest"))
+    format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
 }
 
 /// The numbers of a version such as "v0.2.0", without trailing zeros, so 0.1 and 0.1.0 are the same.
@@ -252,6 +250,11 @@ mod tests {
         assert!(parse_version(VERSION).is_some(), "{VERSION}");
         assert!(is_newer("v999.0.0", VERSION));
         assert!(!is_newer(&format!("v{VERSION}"), VERSION));
+    }
+
+    #[test]
+    fn updates_come_only_from_the_apps_own_releases() {
+        assert_eq!(releases_url(), "https://api.github.com/repos/Zorakidd/UpdateCheck/releases/latest");
     }
 
     #[test]

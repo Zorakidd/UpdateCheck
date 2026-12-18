@@ -16,9 +16,8 @@ comment why it is sound; clippy warns about one that doesn't.
 A debug build never updates itself or registers with Windows startup on its own, and doesn't ask about the
 reminder on its first start; the footer switch still works. For testing the window without disturbing the
 desktop, `UPDATE_CHECK_WINDOW_POS=x,y` opens it at that position without taking the focus (for example
-`-20000,-20000`, off screen), `UPDATE_CHECK_RELEASES_URL` points the updater elsewhere,
-`UPDATE_CHECK_DATA` uses a different state file and `UPDATE_CHECK_TAB` opens a tab by its name (`Apps`,
-`PC info`) or one of the pages `Settings`, `Usb` and `Devices`.
+`-20000,-20000`, off screen), `UPDATE_CHECK_DATA` uses a different state file and `UPDATE_CHECK_TAB`
+opens a tab by its name (`Apps`, `PC info`) or one of the pages `Settings`, `Usb` and `Devices`.
 
 The tests marked `#[ignore]` read this PC (its apps, devices, temp folder, what starts with Windows and
 what the setup would offer), ask Windows Update or NVIDIA's lookup, or run the USB reset script for a disk
