@@ -537,7 +537,7 @@ pub struct VendorApp {
 
 impl VendorApp {
     pub fn open(&self) -> Result<(), String> {
-        system::shell_execute("open", &self.exe.to_string_lossy(), None, false).map(|_| ()).map_err(system::error_text)
+        system::shell_execute("open", &self.exe.to_string_lossy(), None).map_err(system::error_text)
     }
 }
 

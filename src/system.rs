@@ -830,14 +830,14 @@ pub fn command_line<S: AsRef<str>>(args: &[S]) -> String {
 // The shell.
 
 /// Open a file, folder, web address or settings page the way Explorer would, or run a program with `verb`
-/// "runas" as administrator. Returns the started process when `wait` asks for it.
-pub fn shell_execute(verb: &str, file: &str, parameters: Option<&str>, wait: bool) -> Result<Option<HANDLE>, u32> {
+/// "runas" as administrator, without waiting for it.
+pub fn shell_execute(verb: &str, file: &str, parameters: Option<&str>) -> Result<(), u32> {
     let verb = wide(verb);
     let file = wide(file);
     let parameters = parameters.map(wide);
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-    info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | if wait { SEE_MASK_NOCLOSEPROCESS } else { 0 };
+    info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
     info.lpVerb = verb.as_ptr();
     info.lpFile = file.as_ptr();
     info.lpParameters = parameters.as_ref().map_or(std::ptr::null(), |parameters| parameters.as_ptr());
@@ -845,7 +845,7 @@ pub fn shell_execute(verb: &str, file: &str, parameters: Option<&str>, wait: boo
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         return Err(last_error());
     }
-    Ok((!info.hProcess.is_null()).then_some(info.hProcess))
+    Ok(())
 }
 
 pub fn close_handle(handle: HANDLE) {
@@ -876,7 +876,7 @@ pub fn is_uri(action: &str) -> bool {
 pub fn open_action(action: &str) -> Result<Option<Child>, String> {
     let action = action.trim();
     if is_uri(action) || Path::new(action).exists() {
-        return shell_execute("open", action, None, false).map(|_| None).map_err(error_text);
+        return shell_execute("open", action, None).map(|()| None).map_err(error_text);
     }
     Command::new(system32("cmd.exe"))
         .raw_arg(format!("/k {action}"))
@@ -890,7 +890,7 @@ pub fn open_action(action: &str) -> Result<Option<Child>, String> {
 }
 
 pub fn open_url(url: &str) -> Result<(), String> {
-    shell_execute("open", url, None, false).map(|_| ()).map_err(error_text)
+    shell_execute("open", url, None).map_err(error_text)
 }
 
 const REPAIR_SCRIPT: &str = "title Repair Windows & echo Step 1 of 2: Repairing the Windows image with DISM... & \
@@ -914,8 +914,8 @@ pub fn check_system_files() -> Result<bool, String> {
 }
 
 fn run_as_admin_console(script: &str) -> Result<bool, String> {
-    match shell_execute("runas", &system32("cmd.exe").to_string_lossy(), Some(&format!("/k {script}")), false) {
-        Ok(_) => Ok(true),
+    match shell_execute("runas", &system32("cmd.exe").to_string_lossy(), Some(&format!("/k {script}"))) {
+        Ok(()) => Ok(true),
         Err(ERROR_CANCELLED) => Ok(false),
         Err(code) => Err(error_text(code)),
     }
