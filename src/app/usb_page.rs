@@ -57,6 +57,10 @@ impl UsbPage {
     fn pick(&mut self, disk: Option<Disk>) {
         self.picked = disk;
         // What was confirmed was about the drive picked before.
+        self.unconfirm();
+    }
+
+    fn unconfirm(&mut self) {
         self.copied = false;
         self.typed.clear();
     }
@@ -84,11 +88,6 @@ fn drive_signal() -> (u32, u32) {
     (letters, if result == CR_SUCCESS { length } else { 0 })
 }
 
-/// Whether two listings are of the same drive, as after its files changed.
-fn same_disk(a: &Disk, b: &Disk) -> bool {
-    a.number == b.number && a.size == b.size && a.model == b.model && a.bus == b.bus && a.serial == b.serial
-}
-
 /// The name the drive gets: the one typed, as far as the file system takes it, or else its own or "USB".
 fn label_for(name: &str, disk: &Disk, file_system: FileSystem) -> String {
     let label = usb::clean_label(name, file_system);
@@ -111,6 +110,8 @@ impl App {
         if self.usb.reset.is_none() {
             self.usb.result = None;
         }
+        // Coming back is a new start: the drive may hold new files since, so it is confirmed again.
+        self.usb.unconfirm();
         // Started before the drives are listed, so nothing plugged in meanwhile is missed.
         self.usb.watch = Some(Watch::start(&self.ctx, "usb-watch", POLL, drive_signal));
         self.load_drives();
@@ -160,7 +161,7 @@ impl App {
                 Vec::new()
             });
             let page = &mut self.usb;
-            let still = page.picked.as_ref().and_then(|picked| drives.iter().find(|disk| same_disk(picked, disk)));
+            let still = page.picked.as_ref().and_then(|picked| drives.iter().find(|disk| usb::same_disk(picked, disk)));
             match still {
                 // Its files may have changed, which the page says.
                 Some(disk) => page.picked = Some(disk.clone()),
@@ -283,7 +284,7 @@ impl App {
             if index > 0 {
                 ui.add_space(8.0);
             }
-            let chosen = self.usb.picked.as_ref().is_some_and(|other| same_disk(other, disk));
+            let chosen = self.usb.picked.as_ref().is_some_and(|other| usb::same_disk(other, disk));
             if drive_row(ui, disk, chosen).clicked() && !chosen {
                 picked = Some(disk.clone());
             }
@@ -416,16 +417,6 @@ mod tests {
                 space: Some((51_530_000_000, 61_530_000_000)),
             }],
         }
-    }
-
-    #[test]
-    fn a_drive_whose_files_changed_is_still_the_same_drive() {
-        let mut later = stick();
-        later.volumes[0].space = Some((1_000, 61_530_000_000));
-        assert!(same_disk(&stick(), &later));
-        let mut other = stick();
-        other.serial = "4C530002".to_owned();
-        assert!(!same_disk(&stick(), &other));
     }
 
     #[test]

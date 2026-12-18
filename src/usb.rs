@@ -110,6 +110,12 @@ pub fn candidates() -> Vec<Disk> {
     hardware::disks().into_iter().filter(|disk| is_candidate(disk, &protected)).collect()
 }
 
+/// Whether two listings are of the same drive, as after its files changed: the same number, size, name, bus and
+/// serial number.
+pub fn same_disk(a: &Disk, b: &Disk) -> bool {
+    a.number == b.number && a.size == b.size && a.model == b.model && a.bus == b.bus && a.serial == b.serial
+}
+
 /// How much is stored on the drive, as far as Windows can read it.
 pub fn used(disk: &Disk) -> u64 {
     disk.volumes.iter().filter_map(|volume| volume.space).map(|(free, total)| total.saturating_sub(free)).sum()
@@ -143,8 +149,8 @@ const EXIT_CHANGED: u32 = 3;
 const EXIT_READ_ONLY: u32 = 4;
 
 /// The PowerShell script that erases the drive and sets it up again. Before it touches anything, it checks
-/// again that the disk is still the USB drive or memory card that was picked, by its number, bus and exact
-/// size, and that neither Windows nor a protected drive letter is on it. Any error message goes to
+/// again that the disk is still the USB drive or memory card that was picked, by its number, bus, exact size
+/// and serial number, and that neither Windows nor a protected drive letter is on it. Any error message goes to
 /// `message_file`, since a program run as administrator has no output this app can read.
 pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[String], message_file: &Path) -> String {
     let protected: String = protected
@@ -154,6 +160,15 @@ pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[St
             format!(" -or (Get-Partition -DriveLetter {letter} -ErrorAction SilentlyContinue).DiskNumber -eq $n")
         })
         .collect();
+    // Windows pads the serial number with spaces, which the listing here leaves out, so the script does too. A
+    // serial number that isn't plain text may read differently there and is left to the check before the script
+    // runs, as is a disk Windows reports none for.
+    let plain = |char: char| char == ' ' || (char.is_ascii_graphic() && char != '"');
+    let serial = if !disk.serial.is_empty() && disk.serial.chars().all(plain) {
+        format!(" -or ($d.SerialNumber -and ((-split $d.SerialNumber) -join ' ') -ne {})", quote(&disk.serial))
+    } else {
+        String::new()
+    };
     let (style, mbr_type) = if disk.size > MBR_LIMIT {
         ("GPT", String::new())
     } else {
@@ -163,7 +178,7 @@ pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[St
     let message_file = quote(&message_file.to_string_lossy());
     format!(
         "$ErrorActionPreference='Stop';$n={number};try{{$d=Get-Disk -Number $n;\
-         if($d.BusType -notin 'USB','SD','MMC' -or $d.Size -ne {size} -or $d.IsBoot -or $d.IsSystem{protected}){{exit {EXIT_CHANGED}}}\
+         if($d.BusType -notin 'USB','SD','MMC' -or $d.Size -ne {size}{serial} -or $d.IsBoot -or $d.IsSystem{protected}){{exit {EXIT_CHANGED}}}\
          if($d.IsReadOnly){{try{{Set-Disk -Number $n -IsReadOnly $false}}catch{{}};if((Get-Disk -Number $n).IsReadOnly){{exit {EXIT_READ_ONLY}}}}}\
          if($d.IsOffline){{Set-Disk -Number $n -IsOffline $false}}\
          if($d.PartitionStyle -ne 'RAW'){{Clear-Disk -Number $n -RemoveData -RemoveOEM -Confirm:$false}}\
@@ -208,9 +223,7 @@ fn failure(code: u32, message: &str) -> String {
 /// has given it one yet, or that the user said no to administrator rights; `Err` is for failures.
 pub fn reset(picked: &Disk, file_system: FileSystem, label: &str) -> Result<ResetOutcome, String> {
     let protected = protected_letters();
-    let still_there = hardware::disks().into_iter().find(|disk| {
-        disk.number == picked.number && disk.size == picked.size && disk.model == picked.model && disk.bus == picked.bus
-    });
+    let still_there = hardware::disks().into_iter().find(|disk| same_disk(disk, picked));
     let Some(disk) = still_there.filter(|disk| is_candidate(disk, &protected)) else {
         return Err(format!("The drive isn't there anymore, or it changed. {NOTHING_CHANGED}"));
     };
@@ -355,6 +368,30 @@ mod tests {
     }
 
     #[test]
+    fn the_script_checks_the_serial_number_where_both_can_read_it() {
+        let protected = ["C:".to_owned()];
+        let script_for = |serial: &str| {
+            let disk = Disk { serial: serial.to_owned(), ..stick("E:") };
+            script(&disk, FileSystem::ExFat, "", &protected, Path::new("m.txt"))
+        };
+        let text = script_for("4C530001 12'3");
+        let check = text.find("((-split $d.SerialNumber) -join ' ') -ne '4C530001 12''3')").unwrap();
+        assert!(check < text.find("{exit 3}").unwrap());
+        assert!(!script_for("").contains("SerialNumber"));
+        assert!(!script_for("AB\"CD").contains("SerialNumber"));
+        assert!(!script_for("AB\u{fffd}CD").contains("SerialNumber"));
+    }
+
+    #[test]
+    fn a_drive_whose_files_changed_is_still_the_same_drive() {
+        let mut later = stick("E:");
+        later.volumes[0].space = Some((1_000, 61_000_000_000));
+        assert!(same_disk(&stick("E:"), &later));
+        let other = Disk { serial: "4C530002".to_owned(), ..stick("E:") };
+        assert!(!same_disk(&stick("E:"), &other));
+    }
+
+    #[test]
     fn external_disks_and_big_drives_get_a_backup_warning() {
         assert!(!looks_like_backup(&stick("E:")));
         assert!(looks_like_backup(&Disk { removable_media: false, ..stick("E:") }));
@@ -394,7 +431,7 @@ mod dry_run {
         let disk = crate::hardware::Disk {
             number: 63,
             model: "None".to_owned(),
-            serial: String::new(),
+            serial: "DRY RUN'1".to_owned(),
             size: 1,
             bus: crate::hardware::BUS_USB,
             removable_media: true,
