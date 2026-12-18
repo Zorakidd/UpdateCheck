@@ -94,12 +94,13 @@ impl Tweak {
     pub fn set(self) -> Result<(), String> {
         // What the notice that a setting changed names, so that Explorer and the apps look again.
         let area = match self {
-            Tweak::DarkMode => "ImmersiveColorSet",
-            Tweak::SearchLabel | Tweak::TaskView => "TraySettings",
+            Tweak::DarkMode => windows_sys::w!("ImmersiveColorSet"),
+            Tweak::SearchLabel | Tweak::TaskView => windows_sys::w!("TraySettings"),
             Tweak::ShortcutArrows => return hide_shortcut_arrows(),
         };
         set_under(self.values(), "").map_err(|error| error.to_string())?;
-        announce(area);
+        // SAFETY: `w!` makes a constant that ends with a zero, so it is there for as long as the app runs.
+        unsafe { announce(area) };
         Ok(())
     }
 }
@@ -145,21 +146,16 @@ fn set_under(values: &[(&str, &str, u32)], root: &str) -> std::io::Result<()> {
 
 /// Tells every window that a setting changed, as Settings does. A window that doesn't answer within a second is
 /// left to notice later.
-fn announce(area: &str) {
-    let area = system::wide(area);
+///
+/// # Safety
+///
+/// `area` ends with a zero and stays as long as the app runs. Other programs get a copy of it, but the app's own
+/// window gets the pointer and may still be reading it after the second is up.
+unsafe fn announce(area: *const u16) {
     let mut result = 0usize;
-    // SAFETY: `area` ends with a zero and lives until the call returns; other processes get a copy of it. Not safe
-    // yet: a window of this process still handling the message when the second is up could read it once freed.
+    // SAFETY: The caller vouches for `area`, and `result` is a local out-parameter.
     unsafe {
-        SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            0,
-            area.as_ptr() as isize,
-            SMTO_ABORTIFHUNG,
-            1000,
-            &mut result,
-        );
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, area as isize, SMTO_ABORTIFHUNG, 1000, &mut result);
     }
 }
 
