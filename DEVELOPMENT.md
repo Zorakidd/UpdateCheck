@@ -4,20 +4,34 @@
 cargo run
 cargo test
 cargo clippy --all-targets
+cargo fmt
+cargo deny check
 ```
 
 It builds with stable Rust (edition 2024) and either Windows toolchain; [.cargo/config.toml](.cargo/config.toml)
-explains the linker the GNU one needs. The window is drawn with egui on Direct3D 12.
+explains the linker the GNU one needs and why the MSVC one links the C runtime in. Either way the .exe needs
+nothing but Windows. The window is drawn with egui on Direct3D 12. Every `unsafe` block says in a `SAFETY`
+comment why it is sound; clippy warns about one that doesn't.
 
 A debug build never updates itself or registers with Windows startup on its own, and doesn't ask about the
 reminder on its first start; the footer switch still works. For testing the window without disturbing the
 desktop, `UPDATE_CHECK_WINDOW_POS=x,y` opens it at that position without taking the focus (for example
-`-20000,-20000`, off screen), `UPDATE_CHECK_RELEASES_URL` points the updater elsewhere, and
-`UPDATE_CHECK_DATA` uses a different state file.
+`-20000,-20000`, off screen), `UPDATE_CHECK_RELEASES_URL` points the updater elsewhere,
+`UPDATE_CHECK_DATA` uses a different state file and `UPDATE_CHECK_TAB` opens a tab by its name (`Apps`,
+`PC info`) or one of the pages `Settings`, `Usb` and `Devices`.
+
+The tests marked `#[ignore]` read this PC (its apps, devices, temp folder, what starts with Windows and
+what the setup would offer), ask Windows Update or NVIDIA's lookup, or run the USB reset script for a disk
+that doesn't exist, so it stops at its first check. Run one by name, for example
+`cargo test dry_run -- --ignored`.
 
 The icon, [icon.ico](assets/icon.ico), is drawn by `uv run --no-project --with pillow python tools/make_icon.py`.
 [build.rs](build.rs) embeds it in the .exe with the version information and the application manifest,
 without a resource compiler.
+
+The .exe is often run from Downloads, where a file named like one of Windows' DLLs may lie next to it.
+So it loads DLLs from System32 only: the ones it links to through a flag build.rs gives the MSVC linker,
+and all others through `load_dlls_from_system32_only` in [system.rs](src/system.rs), which runs first thing.
 
 ## How the app reads Windows
 
@@ -41,8 +55,12 @@ without a resource compiler.
   the one before, and a build of a commit has the same version on every PC. Raise the major or minor version
   in `Cargo.toml` only for a big change.
 - **Every push to `main` that changes the app is released.** The [release workflow](.github/workflows/release.yml)
-  runs the tests, builds the .exe and publishes it as the release `v<version>`, which the copies people run
-  install within a day. A push that changes only documentation or notes releases nothing.
+  checks the formatting, runs the tests, builds the .exe and publishes it as the release `v<version>`, which
+  the copies people run install within a day. A push that changes only documentation or notes releases
+  nothing.
+- The build job can only read the repository; a second job, which runs none of its code, publishes. It
+  refuses a version that isn't higher than the latest release, since the copies only ever look at the
+  latest one. The actions it uses are pinned to commits.
 - The repository has to stay public, since the updater doesn't authenticate, and the README's download
   button points at the latest release's `UpdateCheck.exe`.
 - `cargo build --release` builds the same .exe locally, at `target/release/UpdateCheck.exe`.
