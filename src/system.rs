@@ -830,16 +830,18 @@ pub fn decode_oem(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
     }
-    // SAFETY: Pointer and length come from one slice, assumed shorter than 2 GiB so the i32 is exact. With no
-    // output buffer only the size is worked out.
-    let length =
-        unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), bytes.len() as i32, std::ptr::null_mut(), 0) };
+    let Ok(count) = i32::try_from(bytes.len()) else {
+        return String::from_utf8_lossy(bytes).into_owned();
+    };
+    // SAFETY: Pointer and length come from one slice. With no output buffer only the size is worked out.
+    let length = unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), count, std::ptr::null_mut(), 0) };
     if length <= 0 {
         return String::from_utf8_lossy(bytes).into_owned();
     }
     let mut text = vec![0u16; length as usize];
     // SAFETY: The same input as above, and the output buffer holds the `length` u16s it said it needs.
-    unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), bytes.len() as i32, text.as_mut_ptr(), length) };
+    let written = unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), count, text.as_mut_ptr(), length) };
+    text.truncate(usize::try_from(written).unwrap_or(0));
     String::from_utf16_lossy(&text)
 }
 
@@ -1012,7 +1014,8 @@ pub fn run_elevated(program: &Path, parameters: &str, timeout: Duration) -> Resu
     if info.hProcess.is_null() {
         return Ok(None);
     }
-    let milliseconds = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+    // u32::MAX would be INFINITE.
+    let milliseconds = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX).min(u32::MAX - 1);
     // SAFETY: SEE_MASK_NOCLOSEPROCESS made the process handle ours, and it is closed only below.
     let waited = unsafe { WaitForSingleObject(info.hProcess, milliseconds) };
     let mut code = 0u32;
@@ -1319,6 +1322,18 @@ mod tests {
         assert_eq!(size(954 * gb), "954 GB");
         assert_eq!(size(1862 * gb), "1.82 TB");
         assert_eq!(size(512 * 1024 * 1024), "512 MB");
+    }
+
+    #[test]
+    fn console_text_is_read_in_the_oem_code_page() {
+        use windows_sys::Win32::Globalization::GetOEMCP;
+        assert_eq!(decode_oem(b""), "");
+        assert_eq!(decode_oem(b"FEHLER: Zugriff verweigert\r\n"), "FEHLER: Zugriff verweigert\r\n");
+        // 0x81 is ü in the code pages of English and Western European Windows.
+        // SAFETY: The call only returns a value.
+        if [437, 850].contains(&unsafe { GetOEMCP() }) {
+            assert_eq!(decode_oem(&[b'F', 0x81, b'r']), "Für");
+        }
     }
 
     #[test]
