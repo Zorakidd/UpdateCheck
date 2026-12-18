@@ -330,12 +330,30 @@ enum Action {
 /// A console a step's Open button started, such as the one running `winget upgrade --all`.
 struct Console {
     step: String,
-    process: Child,
+    /// Whether the console is still open, and whether it runs a program, looked at every second on a thread of
+    /// its own. None until that thread has looked.
+    watch: Watch<Option<(bool, bool)>>,
     /// Whether the console has run a program, such as winget, since the step was last looked up again.
     busy: bool,
     rechecked: bool,
     /// What the step had waiting when its command started, if the command upgrades all of it.
     before: Option<Vec<String>>,
+}
+
+impl Console {
+    fn start(ctx: &egui::Context, step: &str, mut process: Child, before: Option<Vec<String>>) -> Console {
+        let id = process.id();
+        let mut looked = false;
+        let watch = Watch::start(ctx, "console", CONSOLE_POLL, move || {
+            // The first look, which the watch makes on the window's thread, is left to its own thread.
+            if !std::mem::replace(&mut looked, true) {
+                return None;
+            }
+            let open = matches!(process.try_wait(), Ok(None));
+            Some((open, open && system::runs_a_program(id)))
+        });
+        Console { step: step.to_owned(), watch, busy: false, rechecked: false, before }
+    }
 }
 
 /// A step whose Open button handed over to another program, such as Settings for Windows Update. What it had
@@ -394,7 +412,6 @@ pub struct App {
     stale: Vec<Stale>,
     /// The consoles Open buttons started, such as winget's.
     consoles: Vec<Console>,
-    consoles_checked: Instant,
     dialogs: VecDeque<Dialog>,
     dialog_focus_pending: bool,
     actions: Vec<Action>,
@@ -466,7 +483,6 @@ impl App {
             vendor_apps: BTreeMap::new(),
             stale: Vec::new(),
             consoles: Vec::new(),
-            consoles_checked: now,
             dialogs: VecDeque::new(),
             dialog_focus_pending: false,
             actions: Vec::new(),
@@ -588,16 +604,12 @@ impl App {
     }
 
     fn poll_consoles(&mut self) {
-        if self.consoles.is_empty() || self.consoles_checked.elapsed() < CONSOLE_POLL {
-            return;
-        }
-        self.consoles_checked = Instant::now();
         let mut done = Vec::new();
         self.consoles.retain_mut(|console| {
-            let open = matches!(console.process.try_wait(), Ok(None));
+            let Some(Some((open, runs_a_program))) = console.watch.changed() else { return true };
             // cmd.exe keeps the window open once the command is through, so the step is looked up again as soon
             // as the command ends, such as `winget upgrade --all`, and once more on closing if it hadn't ended.
-            if open && system::runs_a_program(console.process.id()) {
+            if runs_a_program {
                 console.busy = true;
             } else if console.busy || (!open && !console.rechecked) {
                 console.busy = false;
@@ -775,14 +787,7 @@ impl App {
             Ok(Some(console)) => {
                 let before = (id == pending::WINGET && upgrades_everything(&action))
                     .then(|| self.pending.items(id).into_iter().map(str::to_owned).collect());
-                self.consoles.push(Console {
-                    step: id.to_owned(),
-                    process: console,
-                    busy: false,
-                    rechecked: false,
-                    before,
-                });
-                self.consoles_checked = Instant::now();
+                self.consoles.push(Console::start(&self.ctx, id, console, before));
             }
             Ok(None) => self.mark_stale(id),
             Err(error) => {
@@ -1180,9 +1185,6 @@ impl App {
         consider(self.undo.as_ref().map(|undo| undo.until));
         consider(self.info.copied_until);
         consider(self.devices.copied.map(|(_, until)| until));
-        if !self.consoles.is_empty() {
-            consider(Some(self.consoles_checked + CONSOLE_POLL));
-        }
         if self.page == Page::Devices {
             consider(self.devices_poll_at());
         }
@@ -1505,6 +1507,29 @@ mod tests {
         );
         state.roll_over(&at(2026, 11, 4, 12));
         state
+    }
+
+    #[test]
+    fn a_console_is_watched_until_its_command_ends() {
+        use std::os::windows::process::CommandExt;
+        let ping = system::system32("ping.exe");
+        let process = std::process::Command::new(system::system32("cmd.exe"))
+            .raw_arg(format!(r#"/c "{}" -n 3 127.0.0.1 >nul"#, ping.display()))
+            .creation_flags(system::CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let console = Console::start(&egui::Context::default(), "step", process, None);
+        let mut seen = Vec::new();
+        let started = Instant::now();
+        while seen.last() != Some(&(false, false)) && started.elapsed() < Duration::from_secs(10) {
+            if let Some(Some(state)) = console.watch.changed() {
+                seen.push(state);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Open and running ping.exe, then closed.
+        assert_eq!(seen.first(), Some(&(true, true)), "{seen:?}");
+        assert_eq!(seen.last(), Some(&(false, false)), "{seen:?}");
     }
 
     #[test]

@@ -235,14 +235,7 @@ impl App {
         applog::info("setup", format!("Installing {}.", packages.join(", ")));
         match system::open_action(&command) {
             Ok(Some(process)) => {
-                self.consoles.push(Console {
-                    step: SETUP.to_owned(),
-                    process,
-                    busy: false,
-                    rechecked: false,
-                    before: None,
-                });
-                self.consoles_checked = Instant::now();
+                self.consoles.push(Console::start(&self.ctx, SETUP, process, None));
                 self.setup.selected.clear();
             }
             Ok(None) => {}
