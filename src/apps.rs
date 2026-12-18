@@ -212,8 +212,9 @@ pub struct App {
 enum Removal {
     /// Its packages are removed: one per version or processor type the app is installed in.
     Packages(Vec<String>),
-    /// It is part of Windows, so it is turned off instead.
-    TurnOff(Switch),
+    /// It is part of Windows, so it is turned off instead. For the startup apps, it is the ones named, which the
+    /// tab showed.
+    TurnOff { switch: Switch, startup: Vec<&'static str> },
 }
 
 impl App {
@@ -225,7 +226,7 @@ impl App {
     /// What is turned off instead of removed, for a part of Windows.
     pub fn switch(&self) -> Option<Switch> {
         match self.removal {
-            Removal::TurnOff(switch) => Some(switch),
+            Removal::TurnOff { switch, .. } => Some(switch),
             Removal::Packages(_) => None,
         }
     }
@@ -364,7 +365,10 @@ pub fn scan() -> Result<Scan, String> {
                 note,
                 recommended: switch != Switch::Resume,
                 package: switch.key().to_owned(),
-                removal: Removal::TurnOff(switch),
+                removal: Removal::TurnOff {
+                    switch,
+                    startup: if switch == Switch::Startup { startup.on.clone() } else { Vec::new() },
+                },
             }),
             // Windows ads, once off, are gone like a removed app.
             Some((false, _)) => resume_off |= switch == Switch::Resume,
@@ -441,14 +445,23 @@ impl Switch {
         }
     }
 
-    /// Turns it on or off. Resume takes administrator rights, which Windows asks for unless the app already has
-    /// them; [`declined`] tells whether the user said no.
-    pub fn set(self, on: bool) -> io::Result<()> {
-        match (self, on) {
-            (Switch::Ads, _) => set_ads(on),
-            (Switch::Resume, _) => set_resume(on),
-            (Switch::Startup, true) => startup_apps::turn_on(),
-            (Switch::Startup, false) => startup_apps::turn_off(),
+    /// Turns it off, and of the startup apps the ones in `startup`. Resume takes administrator rights, which
+    /// Windows asks for unless the app already has them; [`declined`] tells whether the user said no.
+    fn turn_off(self, startup: &[&str]) -> io::Result<()> {
+        match self {
+            Switch::Ads => turn_off_ads(),
+            Switch::Resume => set_resume(false),
+            Switch::Startup => startup_apps::turn_off(startup),
+        }
+    }
+
+    /// Turns Resume or the startup apps turned off here on again, as the end of the tab offers. Windows ads,
+    /// once off, are gone like a removed app, and Settings turns them on.
+    pub fn turn_on(self) -> io::Result<()> {
+        match self {
+            Switch::Ads => Err(io::Error::other("Windows ads are turned on again in Settings")),
+            Switch::Resume => set_resume(true),
+            Switch::Startup => startup_apps::turn_on(),
         }
     }
 }
@@ -509,17 +522,11 @@ fn ads_on() -> Option<bool> {
     Some(ADS.iter().any(|(key, value, off)| system::reg_dword(Hive::CurrentUser, key, value) != Some(*off)))
 }
 
-/// Sets all of the switches, and goes on past one that fails. The error is the first one. Turning on removes
-/// the values Windows reads the other way round, as Settings does.
-fn set_ads(on: bool) -> io::Result<()> {
+/// Turns all of the switches off, and goes on past one that fails. The error is the first one.
+fn turn_off_ads() -> io::Result<()> {
     let mut result = Ok(());
     for (key, value, off) in ADS {
-        let done = match (on, off) {
-            (true, OPT_OUT) => system::delete_reg_value(Hive::CurrentUser, key, value),
-            (true, _) => system::create_reg_dword(Hive::CurrentUser, key, value, 1),
-            (false, _) => system::create_reg_dword(Hive::CurrentUser, key, value, off),
-        };
-        if let Err(error) = done {
+        if let Err(error) = system::create_reg_dword(Hive::CurrentUser, key, value, off) {
             applog::warning("apps", format!("Couldn't set {value} in {key}: {error}"));
             if result.is_ok() {
                 result = Err(error);
@@ -712,9 +719,10 @@ pub fn declined(error: &io::Error) -> bool {
     error.raw_os_error() == Some(system::ERROR_CANCELLED as i32)
 }
 
-/// Turns a part of Windows off. For Resume, it also ends CrossDeviceResume.exe, which Windows then no longer starts.
-fn turn_off(switch: Switch) -> Outcome {
-    if let Err(error) = switch.set(false) {
+/// Turns a part of Windows off, and of the startup apps the ones in `startup`. For Resume, it also ends
+/// CrossDeviceResume.exe, which Windows then no longer starts.
+fn turn_off(switch: Switch, startup: &[&str]) -> Outcome {
+    if let Err(error) = switch.turn_off(startup) {
         applog::warning("apps", format!("Couldn't turn off {}: {error}", switch.name()));
         return Outcome::NotRemoved(match declined(&error) {
             true => "It needs administrator rights, and Windows didn't get them.".to_owned(),
@@ -787,7 +795,7 @@ fn remove_package(manager: &PackageManager, full_name: &str) -> Result<(), (HRES
 pub fn remove(manager: &PackageManager, app: &App) -> Outcome {
     let full_names = match &app.removal {
         Removal::Packages(full_names) => full_names,
-        Removal::TurnOff(switch) => return turn_off(*switch),
+        Removal::TurnOff { switch, startup } => return turn_off(*switch, startup),
     };
     let mut removed = false;
     for full_name in full_names {
@@ -818,11 +826,11 @@ pub fn remove_all(apps: &[App], progress: impl Fn(usize)) -> Vec<Outcome> {
         .enumerate()
         .map(|(index, app)| {
             progress(index);
-            match (&manager, app.switch()) {
+            match (&manager, &app.removal) {
                 // Parts of Windows are turned off without the package manager.
-                (_, Some(switch)) => turn_off(switch),
-                (Ok(manager), None) => remove(manager, app),
-                (Err(reason), None) => Outcome::NotRemoved(reason.clone()),
+                (_, Removal::TurnOff { switch, startup }) => turn_off(*switch, startup),
+                (Ok(manager), Removal::Packages(_)) => remove(manager, app),
+                (Err(reason), Removal::Packages(_)) => Outcome::NotRemoved(reason.clone()),
             }
         })
         .collect();

@@ -240,13 +240,14 @@ fn status_in(places: &Places) -> Status {
     Status { on: names(to_turn_off(places, &entries)), turned_off: names(turned_off) }
 }
 
-/// Turns off the entries that are on, writes them down, and goes on past one that fails. The error is the
-/// first one.
-fn turn_off_in(places: &Places) -> io::Result<()> {
+/// Turns off the entries of the apps `named` that are on, writes them down, and goes on past one that fails.
+/// The error is the first one. An app not named, such as one that began to start with Windows after the Apps
+/// tab showed the others, stays on.
+fn turn_off_in(places: &Places, named: &[&str]) -> io::Result<()> {
     let _record = hold_record();
     let (entries, mut record) = read(places);
     let mut result = Ok(());
-    for entry in to_turn_off(places, &entries) {
+    for entry in to_turn_off(places, &entries).into_iter().filter(|entry| named.contains(&entry.name)) {
         match set(places, entry, false) {
             Ok(()) => {
                 applog::info("apps", format!("Turned off {} at startup ({})", entry.name, entry.key()));
@@ -289,8 +290,8 @@ pub fn status() -> Status {
     status_in(&windows())
 }
 
-pub fn turn_off() -> io::Result<()> {
-    turn_off_in(&windows())
+pub fn turn_off(named: &[&str]) -> io::Result<()> {
+    turn_off_in(&windows(), named)
 }
 
 pub fn turn_on() -> io::Result<()> {
@@ -401,7 +402,7 @@ mod tests {
 
         assert_eq!(status_in(&places), status(&["Discord", "Spotify"], &[]));
 
-        turn_off_in(&places).unwrap();
+        turn_off_in(&places, &["Discord", "Spotify"]).unwrap();
         assert_eq!(status_in(&places), status(&[], &["Discord", "Spotify"]));
         assert!(!approved(system::reg_binary(user, &places.approved, "Discord").as_deref()));
         assert_eq!(system::reg_dword(user, &spotify, "State"), Some(TASK_OFF_BY_USER));
@@ -427,7 +428,7 @@ mod tests {
         system::create_reg_string(USER, &places.run, "Discord", DISCORD).unwrap();
         let family = format!(r"{}\SpotifyAB.SpotifyMusic_zpdnekdrzrea0", places.tasks);
         system::create_reg_dword(USER, &format!(r"{family}\Spotify"), "State", TASK_ON).unwrap();
-        turn_off_in(&places).unwrap();
+        turn_off_in(&places, &["Discord", "Spotify"]).unwrap();
 
         set_approved(&places, "Discord", true);
         assert_eq!(status_in(&places), status(&["Discord"], &["Spotify"]));
@@ -452,7 +453,7 @@ mod tests {
         system::create_reg_string(USER, &places.run, "OneDrive", onedrive).unwrap();
         system::create_reg_string(USER, &places.run, "Discord", DISCORD).unwrap();
         assert_eq!(status_in(&places), status(&["Discord", "OneDrive"], &[]));
-        turn_off_in(&places).unwrap();
+        turn_off_in(&places, &["Discord", "OneDrive"]).unwrap();
         assert_eq!(status_in(&places), status(&[], &["Discord", "OneDrive"]));
 
         let account = format!(r"{}\Personal", places.accounts);
@@ -462,9 +463,23 @@ mod tests {
         assert_eq!(status_in(&places), status(&["Discord"], &[]));
         assert!(approved(system::reg_binary(USER, &places.approved, "OneDrive").as_deref()));
 
-        turn_off_in(&places).unwrap();
+        // Even named, as from a list shown before signing in.
+        turn_off_in(&places, &["Discord", "OneDrive"]).unwrap();
         assert_eq!(status_in(&places), status(&[], &["Discord"]));
         assert!(approved(system::reg_binary(USER, &places.approved, "OneDrive").as_deref()));
+
+        clean_up(&root, &places);
+    }
+
+    /// Steam began to start with Windows after the tab showed only Discord, so it stays on.
+    #[test]
+    fn only_the_apps_shown_are_turned_off() {
+        let (root, places) = places("startup-apps-shown");
+        system::create_reg_string(USER, &places.run, "Discord", DISCORD).unwrap();
+        system::create_reg_string(USER, &places.run, "Steam", r#""C:\Steam\steam.exe" -silent"#).unwrap();
+        turn_off_in(&places, &["Discord"]).unwrap();
+        assert_eq!(status_in(&places), status(&["Steam"], &["Discord"]));
+        assert_eq!(system::reg_binary(USER, &places.approved, "Steam"), None);
 
         clean_up(&root, &places);
     }

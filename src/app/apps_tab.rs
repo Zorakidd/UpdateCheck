@@ -413,7 +413,7 @@ impl App {
     /// rights for Resume.
     fn turn_on(&mut self, switch: apps::Switch) {
         if self.apps.turning_on.is_none() {
-            let work = move || (switch, switch.set(true));
+            let work = move || (switch, switch.turn_on());
             self.apps.turning_on = Some(Task::spawn(&self.ctx, &format!("turning on {}", switch.name()), work));
         }
     }
