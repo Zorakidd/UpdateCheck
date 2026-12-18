@@ -174,9 +174,7 @@ impl App {
             Some(Ok(scan)) => scan
                 .apps
                 .iter()
-                .filter(|app| {
-                    self.apps.selected.contains(&app.package) && !self.state.ignored_apps.contains(&app.package)
-                })
+                .filter(|app| self.apps.selected.contains(&app.package) && !app.is_ignored(&self.state.ignored_apps))
                 .cloned()
                 .collect(),
             _ => Vec::new(),
@@ -190,8 +188,10 @@ impl App {
         self.save();
     }
 
-    fn offer_again(&mut self, key: &str) {
-        self.state.ignored_apps.remove(key);
+    fn offer_again(&mut self, keys: &[String]) {
+        for key in keys {
+            self.state.ignored_apps.remove(key);
+        }
         self.save();
     }
 
@@ -388,12 +388,12 @@ impl App {
             ui.add_space(6.0);
             ui::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                for (index, (key, name)) in ignored.iter().enumerate() {
+                for (index, (keys, name)) in ignored.iter().enumerate() {
                     if index > 0 {
                         ui.add_space(8.0);
                     }
-                    if ignored_row(ui, Id::unique(("show-again", key)), name) {
-                        show_again = Some(key.clone());
+                    if ignored_row(ui, Id::unique(("show-again", keys)), name) {
+                        show_again = Some(keys.clone());
                     }
                 }
             });
@@ -401,8 +401,8 @@ impl App {
         if let Some(key) = ignore {
             self.ignore_app(key);
         }
-        if let Some(key) = show_again {
-            self.offer_again(&key);
+        if let Some(keys) = show_again {
+            self.offer_again(&keys);
         }
         if let Some(switch) = turn_on {
             self.turn_on(switch);

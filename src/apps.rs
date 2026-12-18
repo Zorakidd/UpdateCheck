@@ -204,6 +204,9 @@ pub struct App {
     pub recommended: bool,
     /// The package's name, which the log records.
     pub package: String,
+    /// The packages of the same name merged into it, such as Game Bar's two. Ignore may have set the app aside
+    /// under one of them.
+    merged: Vec<String>,
     removal: Removal,
 }
 
@@ -231,6 +234,16 @@ impl App {
             Removal::TurnOff { switch, .. } => Some(switch),
             Removal::Packages(_) => None,
         }
+    }
+
+    /// Its package and those merged into it, any of which Ignore may have set it aside under.
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.package).chain(&self.merged)
+    }
+
+    /// Whether it was set aside with Ignore.
+    pub fn is_ignored(&self, ignored: &BTreeSet<String>) -> bool {
+        self.keys().any(|key| ignored.contains(key))
     }
 }
 
@@ -293,26 +306,26 @@ impl Scan {
     /// names of those only Settings removes.
     pub fn without(&self, ignored: &BTreeSet<String>) -> Scan {
         Scan {
-            apps: self.apps.iter().filter(|app| !ignored.contains(&app.package)).cloned().collect(),
+            apps: self.apps.iter().filter(|app| !app.is_ignored(ignored)).cloned().collect(),
             guides: self.guides.iter().filter(|guide| !ignored.contains(&guide.name)).cloned().collect(),
             resume_off: self.resume_off,
             startup_off: self.startup_off.clone(),
         }
     }
 
-    /// The apps set aside with Ignore that are still installed, as their key in `ignored` and their name, in
-    /// the order the tab lists them.
-    pub fn ignored(&self, ignored: &BTreeSet<String>) -> Vec<(String, String)> {
+    /// The apps set aside with Ignore that are still installed, as the keys to take out of `ignored` to offer
+    /// them again and their name, in the order the tab lists them.
+    pub fn ignored(&self, ignored: &BTreeSet<String>) -> Vec<(Vec<String>, String)> {
         let apps = self
             .apps
             .iter()
-            .filter(|app| ignored.contains(&app.package))
-            .map(|app| (app.package.clone(), app.name.clone()));
+            .filter(|app| app.is_ignored(ignored))
+            .map(|app| (app.keys().cloned().collect(), app.name.clone()));
         let guides = self
             .guides
             .iter()
             .filter(|guide| ignored.contains(&guide.name))
-            .map(|guide| (guide.name.clone(), guide.name.clone()));
+            .map(|guide| (vec![guide.name.clone()], guide.name.clone()));
         apps.chain(guides).collect()
     }
 }
@@ -358,6 +371,7 @@ pub fn scan() -> Result<Scan, String> {
             note: known.note.to_owned(),
             recommended: known.recommended,
             package: name,
+            merged: Vec::new(),
             removal: Removal::Packages(vec![family]),
         });
     }
@@ -370,6 +384,7 @@ pub fn scan() -> Result<Scan, String> {
                 note,
                 recommended: switch != Switch::Resume,
                 package: switch.key().to_owned(),
+                merged: Vec::new(),
                 removal: Removal::TurnOff {
                     switch,
                     startup: if switch == Switch::Startup { startup.on.clone() } else { Vec::new() },
@@ -382,18 +397,31 @@ pub fn scan() -> Result<Scan, String> {
     }
     // Also for Game Bar removed some other way, or installed again from the Store.
     sync_game_bar_links(game_bar);
-    // Two packages can be the same app under an old and a new name, such as Microsoft News.
+    sort_and_merge(&mut apps);
+    Ok(Scan { apps, guides: guides(), resume_off, startup_off: startup.turned_off })
+}
+
+/// Put the apps in the order the tab lists them, and make one app of the packages that are the same app under
+/// an old and a new name, such as Microsoft News. The one that stays is the same at every scan, whatever order
+/// Windows listed the packages in, so what is selected keeps to it.
+fn sort_and_merge(apps: &mut Vec<App>) {
     apps.sort_by(|a, b| {
-        b.recommended.cmp(&a.recommended).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        b.recommended
+            .cmp(&a.recommended)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.package.cmp(&b.package))
     });
     apps.dedup_by(|a, b| {
         let same = a.name == b.name;
-        if same && let (Removal::Packages(from), Removal::Packages(into)) = (&mut a.removal, &mut b.removal) {
-            into.append(from);
+        if same {
+            b.merged.push(std::mem::take(&mut a.package));
+            b.merged.append(&mut a.merged);
+            if let (Removal::Packages(from), Removal::Packages(into)) = (&mut a.removal, &mut b.removal) {
+                into.append(from);
+            }
         }
         same
     });
-    Ok(Scan { apps, guides: guides(), resume_off, startup_off: startup.turned_off })
 }
 
 // What is turned off instead of removed.
@@ -1248,6 +1276,7 @@ mod tests {
             note: String::new(),
             recommended: true,
             package: package.to_owned(),
+            merged: Vec::new(),
             removal: Removal::Packages(Vec::new()),
         }
     }
@@ -1465,8 +1494,31 @@ mod tests {
         assert_eq!(offered.summary(), "1 app can still be removed");
         // Only what is still installed is listed as ignored.
         let listed = [("Microsoft.WindowsAlarms", "Clock"), ("Microsoft OneDrive", "Microsoft OneDrive")];
-        assert_eq!(scan.ignored(&ignored), listed.map(|(key, name)| (key.to_owned(), name.to_owned())));
+        assert_eq!(scan.ignored(&ignored), listed.map(|(key, name)| (vec![key.to_owned()], name.to_owned())));
         assert_eq!(scan.without(&BTreeSet::new()), scan);
+    }
+
+    #[test]
+    fn an_app_of_two_packages_stays_ignored_whichever_order_windows_lists_them_in() {
+        let gaming = || app("Game Bar", "Microsoft.XboxGamingOverlay");
+        let game = || app("Game Bar", "Microsoft.XboxGameOverlay");
+        let mut one = vec![app("Tips", "Microsoft.Getstarted"), gaming(), game()];
+        let mut other = vec![game(), app("Tips", "Microsoft.Getstarted"), gaming()];
+        sort_and_merge(&mut one);
+        sort_and_merge(&mut other);
+        assert_eq!(one, other);
+        let names: Vec<_> = one.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["Game Bar", "Tips"]);
+        assert_eq!(one[0].keys().collect::<Vec<_>>(), ["Microsoft.XboxGameOverlay", "Microsoft.XboxGamingOverlay"]);
+        let scan = Scan { apps: one, ..Scan::default() };
+        // Set aside under either package, as an earlier version may have kept the other one.
+        for key in ["Microsoft.XboxGameOverlay", "Microsoft.XboxGamingOverlay"] {
+            let ignored = BTreeSet::from([key.to_owned()]);
+            assert_eq!(scan.without(&ignored).apps, vec![app("Tips", "Microsoft.Getstarted")]);
+            let listed = scan.ignored(&ignored);
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].0, ["Microsoft.XboxGameOverlay", "Microsoft.XboxGamingOverlay"]);
+        }
     }
 
     /// An app is looked up by its family when it goes, and found as it is installed now. Nothing is removed.
