@@ -193,14 +193,18 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `startup-apps.txt` beside the checklist. Turning off Resume sets the policy `Connectivity/DisableCrossDeviceResume` to `1` with
   `reg.exe`, both its current value (`HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\Connectivity`,
   `DisableCrossDeviceResume`) and its default (`...\PolicyManager\default\Connectivity\DisableCrossDeviceResume`,
-  `value`). The policy alone doesn't stop Windows from starting it, and renaming the file makes Windows complain
-  at every sign-in, so it also replaces
-  `C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\CrossDeviceResume.exe` with a program that
-  does nothing (`tools/noop.rs`), after taking the file over from TrustedInstaller and keeping the original in
-  `%ProgramData%\UpdateCheck`. **Turn on** sets both policy values to `0` and copies the original back. A Windows
-  update or `sfc /scannow` may restore the original file. **Clean up** under Free up space deletes the files in
-  `%TEMP%` created, changed and last opened more than a day ago, and the folders that leaves empty. It doesn't
-  follow links, and leaves `%TEMP%` alone unless it is a folder named `Temp` or `Tmp`, or one inside it.
+  `value`). The policy alone doesn't stop Windows from starting it, and without the file Windows complains at
+  every sign-in, so it also puts a program that does nothing (`tools/noop.rs`) in place of
+  `C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\CrossDeviceResume.exe`. The original is
+  renamed to `CrossDeviceResume.exe.original` in the same folder, not overwritten: it is the same file as
+  Windows' own copy in WinSxS. The stub is checked against its SHA-256 before it goes in, and the original is
+  given back to TrustedInstaller afterwards. **Turn on** sets both policy values to `0` and renames the original
+  back. Versions up to 0.2.66 wrote the stub into the file, and with it into the copy in WinSxS, and kept the
+  original in `%ProgramData%\UpdateCheck`; **Turn on** writes that original back, which mends the copy in WinSxS
+  too. A Windows update or `sfc /scannow` may restore the original file. **Clean up** under Free up space
+  deletes the files in `%TEMP%` created, changed and last opened more than a day ago, and the folders that
+  leaves empty. It doesn't follow links, and leaves `%TEMP%` alone unless it is a folder named `Temp` or `Tmp`,
+  or one inside it.
   On **Set up**, dark mode sets `AppsUseLightTheme` and `SystemUsesLightTheme` in
   `HKCU\...\CurrentVersion\Themes\Personalize` to `0`, the search label `SearchboxTaskbarMode` in
   `HKCU\...\CurrentVersion\Search` to `3`, and Task view `ShowTaskViewButton` in

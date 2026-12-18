@@ -174,6 +174,42 @@ pub fn program_files_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
 }
 
+/// The folder programs keep data in for all users, normally C:\ProgramData.
+pub fn program_data_dir() -> Option<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramData)
+}
+
+/// Whether the file belongs to the Administrators group or to Windows, so no user could have put it there
+/// without administrator rights. A file a user makes belongs to the user.
+pub fn owned_by_administrators(path: &Path) -> bool {
+    use windows_sys::Win32::Security::{
+        GetFileSecurityW, GetSecurityDescriptorOwner, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSID,
+        WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    };
+    let path = wide(path);
+    let mut needed = 0u32;
+    // Asked with no room, Windows tells how much the owner takes.
+    unsafe { GetFileSecurityW(path.as_ptr(), OWNER_SECURITY_INFORMATION, std::ptr::null_mut(), 0, &mut needed) };
+    if needed == 0 {
+        return false;
+    }
+    // In u64s, for the alignment the descriptor needs.
+    let mut descriptor = vec![0u64; (needed as usize).div_ceil(8)];
+    let size = (descriptor.len() * 8) as u32;
+    let read = unsafe {
+        GetFileSecurityW(path.as_ptr(), OWNER_SECURITY_INFORMATION, descriptor.as_mut_ptr().cast(), size, &mut needed)
+    };
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut defaulted = 0;
+    if read == 0
+        || unsafe { GetSecurityDescriptorOwner(descriptor.as_mut_ptr().cast(), &mut owner, &mut defaulted) } == 0
+        || owner.is_null()
+    {
+        return false;
+    }
+    unsafe { IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 || IsWellKnownSid(owner, WinLocalSystemSid) != 0 }
+}
+
 /// Whether a process is running a program it started, leaving out the host of its console window: for a
 /// console Update Check opened, whether the command typed or given to it is still going.
 pub fn runs_a_program(process_id: u32) -> bool {
@@ -1032,6 +1068,14 @@ pub fn window_height(designed: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ProgramData belongs to SYSTEM, and the programs in System32 to TrustedInstaller, which isn't one of them.
+    #[test]
+    fn files_of_administrators_are_told_from_others() {
+        assert!(owned_by_administrators(&program_data_dir().unwrap()));
+        assert!(!owned_by_administrators(&system32("cmd.exe")));
+        assert!(!owned_by_administrators(&system32("no such file.exe")));
+    }
 
     #[test]
     fn a_console_runs_a_program_until_its_command_ends() {
