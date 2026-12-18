@@ -127,9 +127,11 @@ pub fn prepare(host: &mut impl Host, path: &Path, now: &Now, check_only: bool, f
     let data_dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(data_dir)?;
     // Holding the lock means no other copy runs from the .exe that an update replaces. Once a day is often
-    // enough to ask.
+    // enough to ask. A background check doesn't download anything during a full-screen game, and asks again at
+    // the next sign-in or daily check.
     if host.release()
         && host.self_update_allowed()
+        && !(check_only && host.user_is_busy())
         && host.update_due(data_dir, now)
         && host.self_update(data_dir) == Outcome::Installed
     {
@@ -289,6 +291,17 @@ mod tests {
         assert!(matches!(prepare(&mut host, &path, &local_now(), false, true).unwrap(), Start::Restart));
         let mut host = Fake { update: Some(Outcome::Failed), ..Fake::default() };
         assert_eq!(opened(&prepare(&mut host, &path, &local_now(), false, true).unwrap()), Some(false));
+    }
+
+    #[test]
+    fn a_background_check_leaves_the_update_for_later_while_a_game_is_full_screen() {
+        let path = temp_dir("busy-update").join("state.json");
+        let mut host = Fake { busy: true, update: Some(Outcome::Installed), ..Fake::default() };
+        assert!(matches!(prepare(&mut host, &path, &local_now(), true, true).unwrap(), Start::Done));
+        assert_eq!(host.asked, 0);
+        // Started by hand, it updates all the same.
+        assert!(matches!(prepare(&mut host, &path, &local_now(), false, true).unwrap(), Start::Restart));
+        assert_eq!(host.asked, 1);
     }
 
     #[test]
