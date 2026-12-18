@@ -98,8 +98,12 @@ pub fn protected_letters() -> Vec<String> {
     letters
 }
 
+/// Whether the drive may be offered for a reset: a USB drive or a memory card that neither Windows nor this app
+/// runs from. A memory chip soldered into the PC, as small laptops and tablets have instead of an SSD, is on the
+/// same bus as a card but can't be taken out, and is left.
 pub fn is_candidate(disk: &Disk, protected: &[String]) -> bool {
-    matches!(disk.bus, BUS_USB | BUS_SD | BUS_MMC)
+    let card = matches!(disk.bus, BUS_SD | BUS_MMC) && disk.removable_media;
+    (disk.bus == BUS_USB || card)
         && disk.size > 0
         && !disk.letters().iter().any(|letter| protected.iter().any(|other| other.eq_ignore_ascii_case(letter)))
 }
@@ -307,11 +311,17 @@ mod tests {
         let protected = ["C:".to_owned(), "D:".to_owned()];
         assert!(is_candidate(&stick("E:"), &protected));
         assert!(is_candidate(&Disk { bus: BUS_SD, ..stick("F:") }, &protected));
+        assert!(is_candidate(&Disk { bus: BUS_MMC, ..stick("F:") }, &protected));
         assert!(!is_candidate(&stick("C:"), &protected));
         assert!(!is_candidate(&stick("d:"), &protected));
         assert!(!is_candidate(&Disk { bus: BUS_NVME, ..stick("E:") }, &protected));
         // A card reader without a card in it.
         assert!(!is_candidate(&Disk { size: 0, volumes: Vec::new(), ..stick("E:") }, &protected));
+        // The memory soldered into a small laptop, on the bus cards use.
+        assert!(!is_candidate(&Disk { bus: BUS_SD, removable_media: false, ..stick("F:") }, &protected));
+        assert!(!is_candidate(&Disk { bus: BUS_MMC, removable_media: false, ..stick("F:") }, &protected));
+        // A USB disk whose medium can't be taken out is still a USB disk.
+        assert!(is_candidate(&Disk { removable_media: false, ..stick("E:") }, &protected));
     }
 
     #[test]
@@ -396,7 +406,7 @@ mod tests {
         assert!(!looks_like_backup(&stick("E:")));
         assert!(looks_like_backup(&Disk { removable_media: false, ..stick("E:") }));
         assert!(looks_like_backup(&Disk { size: 1_000_000_000_000, ..stick("E:") }));
-        assert!(!looks_like_backup(&Disk { bus: BUS_SD, removable_media: false, ..stick("E:") }));
+        assert!(!looks_like_backup(&Disk { bus: BUS_SD, ..stick("E:") }));
     }
 
     #[test]
