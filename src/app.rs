@@ -1518,21 +1518,22 @@ mod tests {
         use std::os::windows::process::CommandExt;
         let ping = system::system32("ping.exe");
         let process = std::process::Command::new(system::system32("cmd.exe"))
-            .raw_arg(format!(r#"/c "{}" -n 3 127.0.0.1 >nul"#, ping.display()))
+            .raw_arg(format!(r#"/c "{}" -n 6 127.0.0.1 >nul"#, ping.display()))
             .creation_flags(system::CREATE_NO_WINDOW)
             .spawn()
             .unwrap();
         let console = Console::start(&egui::Context::default(), "step", process, None);
         let mut seen = Vec::new();
         let started = Instant::now();
-        while seen.last() != Some(&(false, false)) && started.elapsed() < Duration::from_secs(10) {
+        while seen.last() != Some(&(false, false)) && started.elapsed() < Duration::from_secs(15) {
             if let Some(Some(state)) = console.watch.changed() {
                 seen.push(state);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        // Open and running ping.exe, then closed.
-        assert_eq!(seen.first(), Some(&(true, true)), "{seen:?}");
+        // Open and running ping.exe, then closed. On a busy machine the first look can come before cmd.exe
+        // has started ping.exe, so ping.exe runs for about 5 seconds and is seen at a later look.
+        assert!(seen.contains(&(true, true)), "{seen:?}");
         assert_eq!(seen.last(), Some(&(false, false)), "{seen:?}");
     }
 

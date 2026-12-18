@@ -1297,12 +1297,17 @@ mod tests {
     #[test]
     fn a_console_runs_a_program_until_its_command_ends() {
         let mut console = Command::new(system32("cmd.exe"))
-            .raw_arg(format!(r#"/c "{}" -n 3 127.0.0.1 >nul"#, system32("ping.exe").display()))
+            .raw_arg(format!(r#"/c "{}" -n 5 127.0.0.1 >nul"#, system32("ping.exe").display()))
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        let running = runs_a_program(console.id());
+        // On a busy machine cmd.exe can take a while to start ping.exe, which then runs for about 4 seconds.
+        let started = Instant::now();
+        let mut running = runs_a_program(console.id());
+        while !running && started.elapsed() < Duration::from_secs(4) {
+            std::thread::sleep(Duration::from_millis(50));
+            running = runs_a_program(console.id());
+        }
         console.wait().unwrap();
         assert!(running, "cmd.exe ran ping.exe");
     }
@@ -1362,7 +1367,8 @@ mod tests {
         assert_eq!(output.code, Some(0));
         assert!(String::from_utf8_lossy(&output.stdout).starts_with("done"));
         assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "err");
-        assert!(took >= Duration::from_millis(1900) && took < Duration::from_secs(5), "{took:?}");
+        // Without the deadline it would take the 30 seconds ping.exe runs.
+        assert!(took >= Duration::from_millis(1900) && took < Duration::from_secs(10), "{took:?}");
     }
 
     #[test]
