@@ -1,0 +1,36 @@
+# `cargo deny check`: known holes, licences and sources of what the .exe is built from.
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+unmaintained = "all"
+ignore = [
+    # The suggested replacements read the time zone from their own copy of the tz database, while chrono asks
+    # Windows, so only chrono's local time always matches the clock in the taskbar. Nothing is known to be wrong
+    # with it.
+    { id = "RUSTSEC-2026-0543", reason = "chrono asks Windows for the local time; see the comment above" },
+]
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "MIT",
+    # egui's fallback fonts, built into the .exe with their licence in each font file.
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+# The app itself is not published to crates.io.
+private = { ignore = true }
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
