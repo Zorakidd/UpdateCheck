@@ -1626,10 +1626,15 @@ mod tests {
     }
 
     /// Runs the chain as the app does, only not as administrator. Returns cmd.exe's exit code.
+    ///
+    /// The cmd.exe started as administrator gets the user's environment, in which COMSPEC may name any program,
+    /// and cmd.exe starts a side of a pipe that isn't a program of its own, such as `echo`, with that one. Here
+    /// COMSPEC names none, so a chain that needed it would fail.
     fn run(chain: &str) -> i32 {
         use std::os::windows::process::CommandExt;
         let output = std::process::Command::new(system::system32("cmd.exe"))
             .raw_arg(cmd_line(chain))
+            .env("COMSPEC", r"C:\no such folder\cmd.exe")
             .creation_flags(system::CREATE_NO_WINDOW)
             .output()
             .unwrap();
