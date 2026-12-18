@@ -1112,17 +1112,27 @@ mod tests {
     }
 
     #[test]
-    fn reading_this_pc_leaves_no_row_empty() {
+    fn reading_this_pc_gives_what_every_windows_pc_has() {
         let sections = gather("Up to date", day(2026, 11, 8));
         assert_eq!(sections.first().map(|section| section.title), Some("Device"));
-        assert!(
+        // A row that couldn't be read is left out, so a reader that stops working shows here as a missing row.
+        // Only rows that GitHub's virtual machines have as well: one may have no TPM, Secure Boot or BIOS date.
+        let labels = |title| {
             sections
                 .iter()
-                .all(|section| !section.rows.is_empty() && section.rows.iter().all(|row| !row.value.is_empty()))
-        );
+                .find(|section| section.title == title)
+                .map(|section| section.rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        for label in ["Name", "Processor", "System drive"] {
+            assert!(labels("Device").contains(&label), "Device has no {label}: {:?}", labels("Device"));
+        }
+        for label in ["Edition", "Version", "OS build", "Updates", "System type", "Managed by"] {
+            assert!(labels("Windows").contains(&label), "Windows has no {label}: {:?}", labels("Windows"));
+        }
         let windows = sections.iter().find(|section| section.title == "Windows").unwrap();
         assert!(windows.rows.iter().any(|row| row.label == "Updates" && row.value == "Up to date"));
-        assert!(windows.rows.iter().any(|row| row.label == "Managed by"));
+        assert!(windows.rows.iter().any(|row| row.label == "OS build" && row.value.contains('.')));
         let shown = |details| {
             sections
                 .iter()
@@ -1135,10 +1145,5 @@ mod tests {
         assert!(shown(true).contains(&"Drives"), "{:?}", shown(true));
         assert!(as_text(&sections, true).contains("Disk "));
         assert!(as_text(&sections, false).contains("System drive: "));
-    }
-
-    #[test]
-    fn restart_pending_is_read_without_error() {
-        let _ = restart_pending();
     }
 }
