@@ -1176,6 +1176,9 @@ impl eframe::App for App {
             };
             if let Some((title, body)) = still {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                // A restart asked for now waits for "Restart now" again, so closing the window later doesn't
+                // start it again unasked.
+                RESTART.store(false, Ordering::SeqCst);
                 let shown = self
                     .dialogs
                     .iter()
