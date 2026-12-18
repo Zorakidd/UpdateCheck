@@ -530,6 +530,9 @@ pub struct PendingChecks {
     /// When a step's lookup last failed, and how many times in a row it has.
     failed: HashMap<String, (Instant, u32)>,
     running: HashSet<String>,
+    /// The running lookups asked for again since they started, such as after the user installed what they look
+    /// for: each starts once more when it is done, as what it finds may be from before.
+    recheck_after: HashSet<String>,
     /// What a step's Open button left waiting, such as the packages `winget upgrade --all` skips: still named
     /// under the step, but no longer counted. A newer version makes a package a different entry, which counts.
     skipped: HashMap<String, BTreeSet<String>>,
@@ -550,6 +553,7 @@ impl PendingChecks {
             results: HashMap::new(),
             failed: HashMap::new(),
             running: HashSet::new(),
+            recheck_after: HashSet::new(),
             skipped: HashMap::new(),
             compare: HashMap::new(),
             before: HashMap::new(),
@@ -575,6 +579,9 @@ impl PendingChecks {
         for step_id in step_ids {
             let Some(lookup) = self.lookups.get(step_id).cloned() else { continue };
             if self.running.contains(step_id) {
+                if recheck {
+                    self.recheck_after.insert(step_id.to_owned());
+                }
                 continue;
             }
             let retry = self.results.get(step_id).is_some_and(Lookup::failed)
@@ -612,11 +619,16 @@ impl PendingChecks {
         changed
     }
 
-    /// Take in finished lookups. Returns true if there were any.
+    /// Take in finished lookups, and start again those asked for again while they ran. Returns true if there
+    /// were any.
     pub fn collect(&mut self) -> bool {
         let mut collected = false;
+        let mut again = Vec::new();
         while let Ok((step_id, result)) = self.receiver.try_recv() {
             self.running.remove(&step_id);
+            if self.recheck_after.remove(&step_id) {
+                again.push(step_id.clone());
+            }
             let before = self.before.remove(&step_id);
             match &result {
                 Lookup::Failed | Lookup::Found(None) => self.note_failure(&step_id),
@@ -633,6 +645,7 @@ impl PendingChecks {
             self.results.insert(step_id, result);
             collected = true;
         }
+        self.refresh(again.iter().map(String::as_str), true);
         collected
     }
 
@@ -1168,6 +1181,32 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         wait_for(&mut checks);
         failed_ago(&mut checks, WINGET, RETRY_AFTER);
         assert!(checks.refresh([WINGET], false));
+    }
+
+    #[test]
+    fn a_recheck_while_the_lookup_runs_looks_again_once_it_is_done() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let counter = calls.clone();
+        let (release, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        let mut checks = checks(WINGET, move || {
+            let first = counter.fetch_add(1, Ordering::SeqCst) == 0;
+            gate.lock().unwrap().recv().map_err(|error| error.to_string())?;
+            Ok(Some(if first { upgrades(&[EPIC, FIREFOX]) } else { upgrades(&[EPIC]) }))
+        });
+        checks.refresh([WINGET], false);
+        // `winget upgrade --all` ends before the lookup that started with the window is done.
+        checks.compare_next_lookup(WINGET, vec![EPIC.to_owned(), FIREFOX.to_owned()]);
+        assert!(!checks.refresh([WINGET], true));
+        release.send(()).unwrap();
+        release.send(()).unwrap();
+        wait_for(&mut checks);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(checks.status(WINGET), Status::NothingPending);
+        assert_eq!(checks.skipped(WINGET), [EPIC]);
+        // Asked for once, looked again once.
+        assert!(!checks.refresh([WINGET], false));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
