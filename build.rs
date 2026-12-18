@@ -1,4 +1,5 @@
-//! Embeds the icon, the version information and the application manifest into the .exe.
+//! Embeds the icon, the version information and the application manifest into the .exe, and has Windows load
+//! the DLLs it links to from System32 only.
 //!
 //! No resource compiler is needed: the resources are written straight into a COFF object, the format a
 //! resource compiler produces, and handed to the linker.
@@ -91,6 +92,12 @@ fn main() {
         fs::write(&path, object).expect("write resources.o");
         // An object on the command line is linked in whole, unlike a member of a library.
         println!("cargo:rustc-link-arg-bins={}", path.display());
+        if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            // Windows looks for the DLLs an .exe links to in the .exe's own folder first, so a file in Downloads
+            // named like one of them would be loaded in their place, before any of the app's code runs.
+            // 0x800 is LOAD_LIBRARY_SEARCH_SYSTEM32, where all of them are.
+            println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+        }
     }
 }
 

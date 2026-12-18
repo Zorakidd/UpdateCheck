@@ -101,6 +101,15 @@ pub unsafe fn system_function<F: Copy>(dll: &str, name: &std::ffi::CStr) -> Opti
     Some(unsafe { std::mem::transmute_copy(&address) })
 }
 
+/// Windows looks for a DLL loaded by its name in the app's own folder first, and the app is often run from
+/// Downloads, where anything downloaded can leave a file named like one of Windows' DLLs. From here on, such a
+/// DLL is only looked for in System32. The DLLs the .exe links to are looked for there from the start: see
+/// build.rs.
+pub fn load_dlls_from_system32_only() {
+    use windows_sys::Win32::System::LibraryLoader::SetDefaultDllDirectories;
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+}
+
 /// UTF-16 text that a Windows function handed out as a pointer to its first character.
 ///
 /// # Safety

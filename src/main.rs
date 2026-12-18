@@ -37,6 +37,8 @@ options:
 ";
 
 fn main() -> ExitCode {
+    // Before anything loads a DLL.
+    system::load_dlls_from_system32_only();
     applog::install_panic_hook();
     let mut check_only = false;
     let mut unknown = Vec::new();
