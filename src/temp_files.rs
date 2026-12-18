@@ -67,9 +67,12 @@ pub fn delete() -> Tally {
 /// keeps `root` itself, and doesn't go into links.
 fn walk(root: &Path, cutoff: SystemTime, delete: bool) -> Tally {
     let mut tally = Tally::default();
-    // Where the folder really is, which a file must still be in when it is deleted. Nothing is deleted without it.
-    let inside = if delete { fs::canonicalize(root).ok() } else { None };
-    let removed = |path: &Path| inside.as_deref().is_some_and(|inside| delete_inside(inside, path).is_ok());
+    // Where the folder really is, which a file must still be in when it is deleted. A temp folder that is itself
+    // a link may lead anywhere, so where it leads must be a temp folder too.
+    let Some(inside) = fs::canonicalize(root).ok().and_then(temp_folder) else {
+        return tally;
+    };
+    let removed = |path: &Path| delete_inside(&inside, path).is_ok();
     // Folders in the order they were found, each before the ones inside it, and whether it is old enough to go
     // once empty. A list rather than recursion, since folders can nest deeper than a thread's stack goes.
     let mut folders: Vec<(PathBuf, bool)> = vec![(root.to_owned(), false)];
@@ -303,7 +306,37 @@ mod tests {
         assert!(!cleaned(r"D:\"));
         assert!(!cleaned(r"C:\Users\someone"));
         assert!(!cleaned(r"C:\Temp\setup\files"));
-        assert!(folder().is_some());
+        assert!(fs::canonicalize(folder().unwrap()).ok().and_then(temp_folder).is_some());
+    }
+
+    /// A temp folder that is a link counts only if it leads to a temp folder, as when Temp was moved to
+    /// another drive.
+    #[test]
+    fn a_temp_folder_that_is_a_link_is_followed_only_to_a_temp_folder() {
+        let test = std::env::temp_dir().join(format!("update-check-test-temp-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&test);
+        let day = Duration::from_secs(24 * 60 * 60);
+        let outside = test.join("documents");
+        let moved = test.join("elsewhere").join("Temp");
+        file(&outside.join("keep.txt"), 7, 3 * day);
+        file(&moved.join("old.tmp"), 5, 3 * day);
+        fs::create_dir_all(test.join("Temp")).unwrap();
+        let (to_outside, to_moved) = (test.join("Temp").join("1"), test.join("Temp").join("2"));
+        junction(&outside, &to_outside).unwrap();
+        junction(&moved, &to_moved).unwrap();
+        // Both pass by their name.
+        assert!(temp_folder(to_outside.clone()).is_some() && temp_folder(to_moved.clone()).is_some());
+
+        let cutoff = SystemTime::now() - IN_USE_FOR;
+        assert_eq!(walk(&to_outside, cutoff, false), Tally::default());
+        assert_eq!(walk(&to_outside, cutoff, true), Tally::default());
+        assert!(outside.join("keep.txt").exists());
+        assert_eq!(walk(&to_moved, cutoff, true), Tally { found: 5, deleted: 5 });
+        assert!(!moved.join("old.tmp").exists());
+
+        fs::remove_dir(&to_outside).unwrap();
+        fs::remove_dir(&to_moved).unwrap();
+        fs::remove_dir_all(&test).unwrap();
     }
 
     /// How much this PC has to delete, without deleting it.
