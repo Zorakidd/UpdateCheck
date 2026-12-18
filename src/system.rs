@@ -52,6 +52,7 @@ pub const ERROR_CANCELLED: u32 = 1223;
 const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_INVALID_PARAMETER: u32 = 87;
 const ERROR_MORE_DATA: u32 = 234;
 
 /// Text as Windows wants it: UTF-16 with a terminating zero.
@@ -213,6 +214,48 @@ pub fn owned_by_administrators(path: &Path) -> bool {
 /// Whether a process is running a program it started, leaving out the host of its console window: for a
 /// console Update Check opened, whether the command typed or given to it is still going.
 pub fn runs_a_program(process_id: u32) -> bool {
+    each_process(|_, parent, name| {
+        parent == process_id && !["conhost.exe", "OpenConsole.exe"].iter().any(|host| same_name(name, host))
+    })
+}
+
+/// Ends the processes of this session that run a program of the file name `name`, as `taskkill /f /im` does,
+/// but not those of other accounts signed in, which have sessions of their own. How many it ended.
+pub fn end_processes(name: &str) -> io::Result<usize> {
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, PROCESS_TERMINATE, TerminateProcess};
+    let session_of = |process_id: u32| {
+        let mut session = 0;
+        (unsafe { ProcessIdToSessionId(process_id, &mut session) } != 0).then_some(session)
+    };
+    let own = session_of(unsafe { GetCurrentProcessId() }).ok_or_else(io::Error::last_os_error)?;
+    let (mut ended, mut failed) = (0, None);
+    each_process(|process_id, _, program| {
+        if !same_name(program, name) || session_of(process_id) != Some(own) {
+            return false;
+        }
+        let process = unsafe { OpenProcess(PROCESS_TERMINATE, 0, process_id) };
+        if process.is_null() {
+            let error = io::Error::last_os_error();
+            // One that ended in the meantime has no process left to open.
+            if error.raw_os_error() != Some(ERROR_INVALID_PARAMETER as i32) {
+                failed = Some(error);
+            }
+            return false;
+        }
+        match unsafe { TerminateProcess(process, 1) } {
+            0 => failed = Some(io::Error::last_os_error()),
+            _ => ended += 1,
+        }
+        close_handle(process);
+        false
+    });
+    failed.map_or(Ok(ended), Err)
+}
+
+/// Goes through the processes running now, with each one's id, its parent's and the file name of its program,
+/// until `visit` says it found what it looked for. Whether it did.
+fn each_process(mut visit: impl FnMut(u32, u32, &[u16]) -> bool) -> bool {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -226,15 +269,20 @@ pub fn runs_a_program(process_id: u32) -> bool {
     let mut found = false;
     let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
     while more && !found {
-        if entry.th32ParentProcessID == process_id {
-            let name = &entry.szExeFile;
-            let name = String::from_utf16_lossy(&name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())]);
-            found = !["conhost.exe", "OpenConsole.exe"].iter().any(|host| name.eq_ignore_ascii_case(host));
-        }
+        let name = &entry.szExeFile;
+        let name = &name[..name.iter().position(|&unit| unit == 0).unwrap_or(name.len())];
+        found = visit(entry.th32ProcessID, entry.th32ParentProcessID, name);
         more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
     }
     unsafe { CloseHandle(snapshot) };
     found
+}
+
+/// Whether a file name as Windows gives it is `wanted`, its letters in either case.
+fn same_name(name: &[u16], wanted: &str) -> bool {
+    let lower = |unit: u16| u8::try_from(unit).map_or(unit, |byte| u16::from(byte.to_ascii_lowercase()));
+    name.len() == wanted.encode_utf16().count()
+        && name.iter().zip(wanted.encode_utf16()).all(|(&unit, other)| lower(unit) == lower(other))
 }
 
 /// When Microsoft Defender last updated its protection, from the registry, which anyone may read.
@@ -1088,6 +1136,30 @@ mod tests {
         let running = runs_a_program(console.id());
         console.wait().unwrap();
         assert!(running, "cmd.exe ran ping.exe");
+    }
+
+    /// A copy of ping under a name of its own, so that nothing else running is touched.
+    #[test]
+    fn processes_are_ended_by_the_name_of_their_program() {
+        let folder = std::env::temp_dir().join(format!("update-check-test-end-{}", crate::state::new_id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let name = format!("update-check-test-{}.exe", crate::state::new_id());
+        let program = folder.join(&name);
+        std::fs::copy(system32("ping.exe"), &program).unwrap();
+        let mut ping = Command::new(&program)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let ended = end_processes(&name.to_uppercase());
+        let status = ping.wait().unwrap();
+        assert_eq!(end_processes(&name).unwrap(), 0, "nothing of that name is left");
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(ended.unwrap(), 1);
+        assert_eq!(status.code(), Some(1), "ended, not finished");
+        assert!(!same_name(&wide("ping.exe")[..8], "ping.ex"));
+        assert!(same_name(&wide("Ping.EXE")[..8], "ping.exe"));
     }
 
     #[test]

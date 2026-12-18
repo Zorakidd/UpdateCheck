@@ -885,9 +885,9 @@ fn turn_off(switch: Switch, startup: &[&str]) -> Outcome {
         });
     }
     if switch == Switch::Resume {
-        // This ends the copy of this account only; copies of others signed in end when they sign out.
-        let taskkill = system::system32("taskkill.exe");
-        if let Err(error) = system::run_hidden(&taskkill, &["/F", "/IM", RESUME_EXE], Duration::from_secs(10)) {
+        // This ends the copy of this session only, even with administrator rights; copies of others signed in
+        // end when they sign out.
+        if let Err(error) = system::end_processes(RESUME_EXE) {
             applog::warning("apps", format!("Couldn't end {RESUME_EXE}: {error}"));
         }
     }
