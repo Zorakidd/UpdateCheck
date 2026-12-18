@@ -65,3 +65,8 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+
+# The crates are built optimized in debug builds and tests too, so the window draws at full speed while the
+# app itself still builds quickly. They are only built once.
+[profile.dev.package."*"]
+opt-level = 2
