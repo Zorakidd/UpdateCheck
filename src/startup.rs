@@ -184,7 +184,8 @@ fn save(state: &State, path: &Path) {
 pub fn update_due(data_dir: &Path, now: &Now) -> bool {
     let marker = data_dir.join("last-checked.txt");
     let asked = std::fs::read_to_string(&marker).ok().and_then(|text| state::parse_time(text.trim()));
-    if asked.is_some_and(|asked| *now - asked < UPDATE_INTERVAL) {
+    // A time still to come means the clock was set back since, and waiting for it could take years.
+    if asked.is_some_and(|asked| (TimeDelta::zero()..UPDATE_INTERVAL).contains(&(*now - asked))) {
         return false;
     }
     let _ = std::fs::write(&marker, now.to_rfc3339_opts(SecondsFormat::Micros, false));
@@ -344,6 +345,15 @@ mod tests {
         assert!(update_due(&dir, &now));
         assert!(!update_due(&dir, &(now + UPDATE_INTERVAL - TimeDelta::seconds(1))));
         assert!(update_due(&dir, &(now + UPDATE_INTERVAL)));
+    }
+
+    #[test]
+    fn a_clock_set_back_doesnt_put_off_the_update_check() {
+        let dir = temp_dir("clock");
+        let now = local_now();
+        assert!(update_due(&dir, &(now + TimeDelta::days(365))));
+        assert!(update_due(&dir, &now));
+        assert!(!update_due(&dir, &now));
     }
 
     #[test]
