@@ -1182,6 +1182,22 @@ pub fn installed_names() -> Vec<String> {
     display_names
 }
 
+/// The package families of the Store apps installed for this account, such as SpotifyAB.SpotifyMusic_zpdnekdrzrea0,
+/// sorted. Unlike the folders apps keep their data in, which may stay behind, these go with the app.
+pub fn installed_families() -> Vec<String> {
+    let Ok(manager) = PackageManager::new() else { return Vec::new() };
+    let Ok(packages) = manager.FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main) else {
+        return Vec::new();
+    };
+    let mut families: Vec<String> = packages
+        .into_iter()
+        .filter_map(|package| package.Id().and_then(|id| id.FamilyName()).ok().map(|family| family.to_string()))
+        .collect();
+    families.sort_unstable();
+    families.dedup();
+    families
+}
+
 /// The apps on the PC that only Settings can remove: Edge where Windows allows it, OneDrive and trials.
 pub fn guides() -> Vec<Guide> {
     let mut guides = Vec::new();
@@ -1465,6 +1481,16 @@ mod tests {
         let id = package.Id().unwrap();
         let found = packages_of(&manager, &id.FamilyName().unwrap().to_string()).unwrap();
         assert!(found.contains(&id.FullName().unwrap().to_string()), "{found:?}");
+        // A family is the app's name and the 13 letters and digits that stand for its publisher.
+        let families = installed_families();
+        assert!(families.contains(&id.FamilyName().unwrap().to_string()), "{families:?}");
+        for family in &families {
+            let publisher = family.rsplit_once('_').map(|(_, publisher)| publisher);
+            assert!(
+                publisher.is_some_and(|id| id.len() == 13 && id.chars().all(|c| c.is_ascii_alphanumeric())),
+                "{family}"
+            );
+        }
     }
 
     /// Lists what this PC has, without removing anything: `cargo test scan_this_pc -- --ignored --nocapture`.

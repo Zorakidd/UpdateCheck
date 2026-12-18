@@ -202,7 +202,8 @@ pub struct Found {
     pub tweaks: Vec<(Tweak, bool)>,
     /// The names of the installed programs, as Installed apps lists them.
     pub programs: Vec<String>,
-    /// The folder names of the installed Store apps, such as SpotifyAB.SpotifyMusic_zpdnekdrzrea0.
+    /// The package families of the Store apps installed for this account, such as
+    /// SpotifyAB.SpotifyMusic_zpdnekdrzrea0.
     pub packages: Vec<String>,
     pub graphics: Vec<Vendor>,
     pub processor: Option<Vendor>,
@@ -216,7 +217,7 @@ pub struct Found {
 
 impl Found {
     /// Whether a program whose name is one of `programs`, or begins with one and a space, is installed, or a
-    /// Store app whose folder begins with one of `packages`.
+    /// Store app whose package family begins with one of `packages`.
     fn has(&self, programs: &[&str], packages: &[&str]) -> bool {
         let programs: Vec<String> = programs.iter().map(|program| program.to_lowercase()).collect();
         let packages: Vec<String> = packages.iter().map(|package| package.to_lowercase()).collect();
@@ -226,9 +227,9 @@ impl Found {
                 name == *program || name.strip_prefix(program.as_str()).is_some_and(|rest| rest.starts_with(' '))
             })
         };
-        let package = |folder: &String| {
-            let folder = folder.to_lowercase();
-            packages.iter().any(|package| folder.starts_with(package.as_str()))
+        let package = |family: &String| {
+            let family = family.to_lowercase();
+            packages.iter().any(|package| family.starts_with(package.as_str()))
         };
         self.programs.iter().any(program) || self.packages.iter().any(package)
     }
@@ -497,19 +498,13 @@ pub fn look() -> Found {
     Found {
         tweaks,
         programs: apps::installed_names(),
-        packages: packages(),
+        packages: apps::installed_families(),
         graphics,
         processor,
         devices: devices::present_ids().unwrap_or_default(),
         language: ui_language(),
         vendor_apps,
     }
-}
-
-fn packages() -> Vec<String> {
-    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return Vec::new() };
-    let Ok(entries) = std::fs::read_dir(PathBuf::from(local).join("Packages")) else { return Vec::new() };
-    entries.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
 }
 
 /// The language Windows is shown in for the user, such as de-DE.
