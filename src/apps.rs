@@ -822,7 +822,7 @@ fn run_as_administrator(on: bool, swap: Option<&str>) -> io::Result<()> {
 
 /// How the chains take the package's files over and give them back. Its files belong to TrustedInstaller, and
 /// administrators may only read them, so as administrator the chains take a file over for the administrators and
-/// then give it back. The tests, which don't run as administrator, take the files over for the user instead.
+/// then give it back. The tests, which needn't run as administrator, take the files over for the user instead.
 struct Owners<'a> {
     /// takeown's switches.
     take: &'a str,
@@ -1675,11 +1675,29 @@ mod tests {
             std::fs::hard_link(&store, &files.exe).unwrap();
             let stub = root.join("noop.exe");
             std::fs::write(&stub, NOOP_EXE).unwrap();
-            Self { root, files, store, stub, owner: user_sid() }
+            system::give_to_user(&root);
+            Self { root, files, store, stub, owner: system::user_sid() }
         }
 
         fn owners(&self) -> Owners<'_> {
             Owners { take: "/f", owner: &self.owner }
+        }
+
+        /// How the rules name the user: by the SID, or by a short name such as LA for the built-in Administrator,
+        /// as whom the tests run on GitHub's machines.
+        fn owner_in_rules(&self) -> String {
+            let probe = self.root.join("probe");
+            std::fs::write(&probe, b"").unwrap();
+            let status = std::process::Command::new(system::system32("icacls.exe"))
+                .arg(&probe)
+                .args(["/inheritance:r", "/grant:r", &format!("{}:F", self.owner)])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let rules = rules(&probe);
+            std::fs::remove_file(&probe).unwrap();
+            rules.rsplit(";;;").next().unwrap().trim_end_matches(')').to_owned()
         }
 
         fn turn_off(&self) -> i32 {
@@ -1725,18 +1743,6 @@ mod tests {
         code
     }
 
-    /// The user's SID, as icacls names an owner.
-    fn user_sid() -> String {
-        let output = std::process::Command::new(system::system32("whoami.exe"))
-            .args(["/user", "/fo", "csv", "/nh"])
-            .output()
-            .unwrap();
-        let line = String::from_utf8_lossy(&output.stdout);
-        let sid = line.trim().rsplit(',').next().unwrap().trim_matches('"');
-        assert!(sid.starts_with("S-1-"), "{line}");
-        format!("*{sid}")
-    }
-
     /// The stub writing into CrossDeviceResume.exe once wrote it into Windows' own copy in WinSxS as well.
     #[test]
     fn resume_is_turned_off_and_on_without_touching_windows_copy() {
@@ -1768,7 +1774,7 @@ mod tests {
     #[test]
     fn the_stub_is_checked_where_only_administrators_can_read_it() {
         let swap = Swap::new("resume-check", ORIGINAL);
-        let (folder, owner) = (swap.files.beside(RESUME_CHECK), &swap.owner[1..]);
+        let (folder, owner) = (swap.files.beside(RESUME_CHECK), swap.owner_in_rules());
         let checked = folder.join(RESUME_NEW);
         let private = private_folder(&quoted(&folder), &swap.owners());
         assert_eq!(run(&format!("{private} && copy /y {} {} >nul", quoted(&swap.stub), quoted(&checked))), 0);
@@ -1776,7 +1782,7 @@ mod tests {
         for path in [&folder, &checked] {
             let rules = rules(path);
             assert_eq!(rules.matches("(A;").count(), 3, "{rules}");
-            for sid in ["BA", "SY", owner] {
+            for sid in ["BA", "SY", owner.as_str()] {
                 assert!(rules.contains(&format!("FA;;;{sid})")), "{sid} in {rules}");
             }
         }
@@ -1872,6 +1878,7 @@ mod tests {
         // A user's own file would never be put back, nor a missing one.
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(&earlier, ORIGINAL).unwrap();
+        system::give_to_user(&folder);
         assert!(!kept_by_administrators(&earlier));
         assert!(!kept_by_administrators(&folder.join("missing")));
     }
@@ -1909,7 +1916,8 @@ mod tests {
     fn assert_given_back(swap: &Swap, path: &Path) {
         let rules = rules(path);
         assert!(rules.starts_with("D:P"), "{rules}");
-        let owner = &swap.owner[1..];
+        let owner = swap.owner_in_rules();
+        let owner = owner.as_str();
         for sid in [owner, "BA", "SY", "BU", "AC", "S-1-15-2-2"] {
             let access = if sid == owner { "FA" } else { "0x1200a9" };
             assert!(rules.contains(&format!("(A;;{access};;;{sid})")), "{sid} in {rules}");

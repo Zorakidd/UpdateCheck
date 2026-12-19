@@ -222,6 +222,30 @@ pub fn owned_by_trusted_installer(path: &Path) -> bool {
     owned
 }
 
+/// The user's SID, as icacls names an owner: `*S-1-5-21-…`.
+#[cfg(test)]
+pub fn user_sid() -> String {
+    let output = Command::new(system32("whoami.exe")).args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
+    let line = String::from_utf8_lossy(&output.stdout);
+    let sid = line.trim().rsplit(',').next().unwrap().trim_matches('"');
+    assert!(sid.starts_with("S-1-"), "{line}");
+    format!("*{sid}")
+}
+
+/// Gives the files to the user, and with a folder all files in it, as if the user had made them without
+/// administrator rights. What a program with administrator rights makes, as the tests on GitHub's machines do,
+/// belongs to the administrators.
+#[cfg(test)]
+pub fn give_to_user(path: &Path) {
+    let status = Command::new(system32("icacls.exe"))
+        .arg(path)
+        .args(["/setowner", &user_sid(), "/t", "/q"])
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "icacls {} /setowner", path.display());
+}
+
 /// Whether the owner of the file passes `check`, which gets it as a SID that stays valid while it runs.
 fn owner_is(path: &Path, check: impl FnOnce(windows_sys::Win32::Security::PSID) -> bool) -> bool {
     use windows_sys::Win32::Security::{
@@ -1309,8 +1333,12 @@ mod tests {
         assert!(!owned_by_trusted_installer(&program_data_dir().unwrap()));
         assert!(!owned_by_trusted_installer(&system32("no such file.exe")));
         // A file the user makes.
-        assert!(!owned_by_trusted_installer(&std::env::current_exe().unwrap()));
-        assert!(!owned_by_administrators(&std::env::current_exe().unwrap()));
+        let own = std::env::temp_dir().join(format!("update-check-test-owner-{}", crate::state::new_id()));
+        std::fs::write(&own, b"").unwrap();
+        give_to_user(&own);
+        let owned = (owned_by_trusted_installer(&own), owned_by_administrators(&own));
+        std::fs::remove_file(&own).unwrap();
+        assert_eq!(owned, (false, false));
     }
 
     #[test]
