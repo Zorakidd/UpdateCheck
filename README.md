@@ -222,7 +222,7 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
 - **Files.** `UpdateCheck` in the user's Downloads folder (the known folder, wherever it was moved) holds
   `state.json` (the checklist), `update-check.log` (warnings and errors), `removed-apps.log` (what the
   Apps tab removed) and `startup-apps.txt` (the startup apps it turned off). The logs are kept to about 1 MB and 256 KB, with the previous log beside each as
-  `.log.1`. Versions before this one used `%APPDATA%\UpdateCheck`; its contents move over on the first start.
+  `.log.1`.
 
 ## Build it yourself
 

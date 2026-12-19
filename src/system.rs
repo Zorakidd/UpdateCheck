@@ -178,11 +178,6 @@ pub fn downloads_dir() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("USERPROFILE").map(|profile| PathBuf::from(profile).join("Downloads")))
 }
 
-/// The user's roaming AppData folder.
-pub fn roaming_app_data_dir() -> Option<PathBuf> {
-    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_RoamingAppData)
-}
-
 /// The folder 64-bit programs are installed to, normally C:\Program Files.
 pub fn program_files_dir() -> PathBuf {
     known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles)
@@ -1492,7 +1487,7 @@ mod tests {
         let drive = system_drive();
         assert!(drive.len() == 2 && drive.ends_with(':') && windows_dir().starts_with(format!(r"{drive}\")), "{drive}");
         assert!(program_files_dir().is_dir());
-        assert!(roaming_app_data_dir().is_some_and(|dir| dir.is_dir()));
+        assert!(downloads_dir().is_some_and(|dir| dir.is_absolute()));
     }
 
     #[test]
