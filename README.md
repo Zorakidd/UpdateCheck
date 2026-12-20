@@ -117,8 +117,12 @@ rest you tick off yourself.
 - **Apps**: Discord, Firefox in your Windows language, Spotify, Steam and Ubisoft Connect, plus Razer Synapse
   or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install
   selected** has winget install them one after another in a window of its own.
-- **App settings**: what to set in the Microsoft Store, and in AMD Software, Firefox, NVIDIA App and Steam
-  once they are installed.
+- **App settings**: what to set in the Microsoft Store, and in AMD Software, Firefox and NVIDIA App once they
+  are installed. Steam's **Change** makes its settings itself, as Steam writes them, for every account
+  signed in on the PC: it no longer starts with Windows, Remote Play and Broadcasting are off, and the
+  library uses Low bandwidth mode and Low performance mode without community content. Steam keeps these
+  settings on the PC rather than with your account, so a new PC starts with its defaults. If Steam is open,
+  it closes first and opens again afterwards.
 
 ### PC info
 

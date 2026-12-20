@@ -11,7 +11,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::graphics::{self, Vendor};
 use crate::system::{self, Hive};
-use crate::{apps, devices};
+use crate::{apps, devices, steam};
 
 // --- Windows settings ---------------------------------------------------------------------------------------
 
@@ -24,17 +24,19 @@ const SHELL_ICONS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\S
 const SHORTCUT_ARROW: &str = "29";
 
 /// A setting the page makes itself the way Settings does: with the values Settings writes for the user, and the
-/// notice it sends so Windows shows the change at once.
+/// notice it sends so Windows shows the change at once. Steam's are the values Steam writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tweak {
     DarkMode,
     ShortcutArrows,
     SearchLabel,
     TaskView,
+    Steam,
 }
 
 impl Tweak {
-    pub const ALL: [Tweak; 4] = [Tweak::DarkMode, Tweak::ShortcutArrows, Tweak::SearchLabel, Tweak::TaskView];
+    pub const ALL: [Tweak; 5] =
+        [Tweak::DarkMode, Tweak::ShortcutArrows, Tweak::SearchLabel, Tweak::TaskView, Tweak::Steam];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -42,6 +44,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "shortcut-arrows",
             Tweak::SearchLabel => "search-label",
             Tweak::TaskView => "task-view",
+            Tweak::Steam => "steam-settings",
         }
     }
 
@@ -51,6 +54,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "Shortcut arrows",
             Tweak::SearchLabel => "Search on the taskbar",
             Tweak::TaskView => "Task view button",
+            Tweak::Steam => "Steam",
         }
     }
 
@@ -61,23 +65,28 @@ impl Tweak {
             Tweak::ShortcutArrows => "Off shortcut icons for every account, after signing in again.",
             Tweak::SearchLabel => "An icon with its label instead of the wide box.",
             Tweak::TaskView => "Off the taskbar. Windows key+Tab does the same.",
+            Tweak::Steam => {
+                "Doesn't start with Windows. Remote Play and Broadcasting off, and the library in Low bandwidth and \
+                 Low performance mode without community content, for every account signed in here. Steam closes for \
+                 a moment if it's open."
+            }
         }
     }
 
     pub fn button(self) -> &'static str {
         match self {
             Tweak::DarkMode => "Turn on",
-            Tweak::SearchLabel => "Change",
+            Tweak::SearchLabel | Tweak::Steam => "Change",
             Tweak::ShortcutArrows | Tweak::TaskView => "Hide",
         }
     }
 
     /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name. None for the shortcut arrows,
-    /// which are the PC's.
+    /// which are the PC's, and for Steam, which keeps its settings in files of its own.
     fn values(self) -> &'static [(&'static str, &'static str, u32)] {
         match self {
             Tweak::DarkMode => &[(PERSONALIZE, "AppsUseLightTheme", 0), (PERSONALIZE, "SystemUsesLightTheme", 0)],
-            Tweak::ShortcutArrows => &[],
+            Tweak::ShortcutArrows | Tweak::Steam => &[],
             // 0 hides search, 1 shows its icon, 2 the box, and 3 the icon with its label.
             Tweak::SearchLabel => &[(SEARCH, "SearchboxTaskbarMode", 3)],
             Tweak::TaskView => &[(ADVANCED, "ShowTaskViewButton", 0)],
@@ -87,6 +96,7 @@ impl Tweak {
     pub fn is_set(self) -> bool {
         match self {
             Tweak::ShortcutArrows => system::reg_string(Hive::LocalMachine, SHELL_ICONS, SHORTCUT_ARROW).is_some(),
+            Tweak::Steam => steam::is_set(),
             _ => is_set_under(self.values(), ""),
         }
     }
@@ -97,6 +107,7 @@ impl Tweak {
             Tweak::DarkMode => windows_sys::w!("ImmersiveColorSet"),
             Tweak::SearchLabel | Tweak::TaskView => windows_sys::w!("TraySettings"),
             Tweak::ShortcutArrows => return hide_shortcut_arrows(),
+            Tweak::Steam => return steam::set(),
         };
         set_under(self.values(), "").map_err(|error| error.to_string())?;
         // SAFETY: `w!` makes a constant that ends with a zero, so it is there for as long as the app runs.
@@ -345,9 +356,7 @@ impl Found {
 
     /// What to set in Windows, in the order Settings lists it, so the list goes through Settings once from the top.
     pub fn windows(&self) -> Vec<Setting> {
-        let tweak = |tweak| {
-            self.tweaks.iter().find(|(other, _)| *other == tweak).map(|&(tweak, set)| Setting::Made(tweak, set))
-        };
+        let tweak = |tweak| self.made(tweak);
         let guide = |key, title, text, target: &str| {
             Some(Setting::ByHand(Guide { key, title, text, open: Some(target.to_owned()) }))
         };
@@ -382,8 +391,13 @@ impl Found {
         .collect()
     }
 
+    /// A setting the page makes, and whether it is made, where the look found it.
+    fn made(&self, tweak: Tweak) -> Option<Setting> {
+        self.tweaks.iter().find(|(other, _)| *other == tweak).map(|&(tweak, set)| Setting::Made(tweak, set))
+    }
+
     /// What to set in the Microsoft Store and in the apps installed, by name.
-    pub fn app_guides(&self) -> Vec<Guide> {
+    pub fn app_settings(&self) -> Vec<Setting> {
         let offers = self.offers();
         let installed = |key: &str| offers.iter().any(|offer| offer.key == key && offer.installed);
         let mut guides = Vec::new();
@@ -419,16 +433,11 @@ impl Found {
                 open: Some(exe.display().to_string()),
             });
         }
+        let mut settings: Vec<Setting> = guides.into_iter().map(Setting::ByHand).collect();
         if installed("steam") {
-            guides.push(Guide {
-                key: "steam-settings",
-                title: "Steam",
-                text: "Turn off Run Steam when my computer starts, Remote Play and Broadcasting. Under Library, turn \
-                       on Low bandwidth and Low performance mode.",
-                open: Some("steam://open/settings".to_owned()),
-            });
+            settings.extend(self.made(Tweak::Steam));
         }
-        guides
+        settings
     }
 }
 
@@ -562,7 +571,7 @@ mod tests {
     #[test]
     fn settings_are_written_and_read_back_as_settings_writes_them() {
         let _ = system::delete_reg_tree(Hive::CurrentUser, TEST_ROOT);
-        for tweak in Tweak::ALL.into_iter().filter(|tweak| *tweak != Tweak::ShortcutArrows) {
+        for tweak in Tweak::ALL.into_iter().filter(|tweak| !tweak.values().is_empty()) {
             assert!(!is_set_under(tweak.values(), TEST_ROOT), "{tweak:?} counted as set before it was");
             set_under(tweak.values(), TEST_ROOT).unwrap();
             assert!(is_set_under(tweak.values(), TEST_ROOT), "{tweak:?} not set after setting it");
@@ -649,14 +658,17 @@ mod tests {
     }
 
     #[test]
-    fn app_guides_come_with_the_apps() {
+    fn app_settings_come_with_the_apps() {
         let mut found = found();
-        let keys = |found: &Found| found.app_guides().iter().map(|guide| guide.key).collect::<Vec<_>>();
+        found.tweaks = vec![(Tweak::Steam, true)];
+        let keys = |found: &Found| found.app_settings().iter().map(Setting::key).collect::<Vec<_>>();
         assert_eq!(keys(&found), ["store-settings"]);
         found.programs = vec!["Steam".into()];
         found.vendor_apps =
             vec![(Vendor::Nvidia, PathBuf::from(r"C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe"))];
         assert_eq!(keys(&found), ["store-settings", "nvidia-app-settings", "steam-settings"]);
+        // Steam's are made here rather than by hand.
+        assert_eq!(found.app_settings()[2], Setting::Made(Tweak::Steam, true));
     }
 
     #[test]
@@ -697,7 +709,7 @@ mod tests {
         found.devices = vec![r"USB\VID_1532&PID_0E03".into(), r"USB\VID_046D&PID_C52B".into()];
         found.tweaks = Tweak::ALL.iter().map(|&tweak| (tweak, false)).collect();
         let mut keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
-        keys.extend(found.app_guides().iter().map(|guide| guide.key));
+        keys.extend(found.app_settings().iter().map(Setting::key));
         keys.extend(found.apps().iter().chain(&found.drivers()).map(|offer| offer.key));
         let count = keys.len();
         keys.sort_unstable();
@@ -718,6 +730,6 @@ mod tests {
             println!("{:<16} installed={} {:?}", offer.key, offer.installed, offer.source);
         }
         println!("windows: {:?}", found.windows().iter().map(Setting::key).collect::<Vec<_>>());
-        println!("guides: {:?}", found.app_guides().iter().map(|guide| guide.key).collect::<Vec<_>>());
+        println!("app settings: {:?}", found.app_settings().iter().map(Setting::key).collect::<Vec<_>>());
     }
 }

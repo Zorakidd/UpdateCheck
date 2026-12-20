@@ -96,13 +96,13 @@ impl Entry {
 }
 
 /// Whether the command starts `file`, a program's file name in lower case.
-fn launches(command: &str, file: &str) -> bool {
+pub fn launches(command: &str, file: &str) -> bool {
     command.to_lowercase().split(['"', '\'', '\\', '/', ' ']).any(|part| part == file)
 }
 
 /// Whether Task Manager lets a sign-in entry run, by its value in `StartupApproved`: the lowest bit of the
 /// first byte is set for one turned off. Without a value, it runs.
-fn approved(value: Option<&[u8]>) -> bool {
+pub fn approved(value: Option<&[u8]>) -> bool {
     value.and_then(<[u8]>::first).is_none_or(|first| first & 1 == 0)
 }
 

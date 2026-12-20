@@ -28,7 +28,7 @@ pub(super) struct SetupPage {
     again: bool,
     /// The apps ticked for installing, by key.
     selected: BTreeSet<String>,
-    /// A Windows setting being made, which tells every window and may wait a moment for each.
+    /// A setting being made, which tells every window and may wait a moment for each, or closes Steam first.
     setting: Option<Task<(Tweak, Result<(), String>)>>,
 }
 
@@ -37,7 +37,7 @@ struct Lists {
     drivers: Vec<Offer>,
     windows: Vec<Setting>,
     apps: Vec<Offer>,
-    app_guides: Vec<Guide>,
+    app_settings: Vec<Setting>,
 }
 
 impl App {
@@ -74,7 +74,7 @@ impl App {
                         drivers: found.drivers(),
                         windows: found.windows(),
                         apps,
-                        app_guides: found.app_guides(),
+                        app_settings: found.app_settings(),
                     });
                 }
                 None => applog::error("setup", "Looking at the PC stopped unexpectedly."),
@@ -99,7 +99,7 @@ impl App {
 
     pub(super) fn setup_tab(&mut self, ui: &mut Ui) {
         let p = ui::palette(ui.ctx());
-        let Some(Lists { drivers, windows, apps, app_guides }) = &self.setup.lists else {
+        let Some(Lists { drivers, windows, apps, app_settings }) = &self.setup.lists else {
             ui::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui::text(ui, "Looking at this PC\u{2026}", ui::bold(15.0), p.text);
@@ -112,9 +112,8 @@ impl App {
             Setting::ByHand(guide) => setup_done.contains(guide.key),
         };
         let done = drivers.iter().filter(|offer| offer.installed).count()
-            + windows.iter().filter(|setting| made(setting)).count()
-            + app_guides.iter().filter(|guide| setup_done.contains(guide.key)).count();
-        let total = drivers.len() + windows.len() + app_guides.len();
+            + windows.iter().chain(app_settings).filter(|setting| made(setting)).count();
+        let total = drivers.len() + windows.len() + app_settings.len();
 
         ui::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -148,21 +147,8 @@ impl App {
 
         ui::section(ui, "Windows", 18.0);
         let enabled = self.setup.setting.is_none();
-        card_of(ui, windows, |ui, setting| match setting {
-            Setting::Made(tweak, made) => {
-                if status_row(
-                    ui,
-                    Id::unique(("tweak", tweak.key())),
-                    *made,
-                    tweak.title(),
-                    tweak.note(),
-                    tweak.button(),
-                    enabled,
-                ) {
-                    set = Some(*tweak);
-                }
-            }
-            Setting::ByHand(guide) => guide_row(ui, guide, setup_done.contains(guide.key), &mut toggle, &mut open),
+        card_of(ui, windows, |ui, setting| {
+            setting_row(ui, setting, setup_done, enabled, &mut set, &mut toggle, &mut open)
         });
 
         ui::section(ui, "Apps", 18.0);
@@ -183,8 +169,8 @@ impl App {
         });
 
         ui::section(ui, "App settings", 18.0);
-        card_of(ui, app_guides, |ui, guide| {
-            guide_row(ui, guide, setup_done.contains(guide.key), &mut toggle, &mut open)
+        card_of(ui, app_settings, |ui, setting| {
+            setting_row(ui, setting, setup_done, enabled, &mut set, &mut toggle, &mut open)
         });
 
         if let Some(tweak) = set {
@@ -259,6 +245,27 @@ fn card_of<T>(ui: &mut Ui, items: &[T], mut row: impl FnMut(&mut Ui, &T)) {
             row(ui, item);
         }
     });
+}
+
+/// A setting the page makes, with the button that makes it, or one ticked off by hand.
+fn setting_row(
+    ui: &mut Ui,
+    setting: &Setting,
+    setup_done: &BTreeSet<String>,
+    enabled: bool,
+    set: &mut Option<Tweak>,
+    toggle: &mut Option<&'static str>,
+    open: &mut Option<String>,
+) {
+    match setting {
+        Setting::Made(tweak, made) => {
+            let id = Id::unique(("tweak", tweak.key()));
+            if status_row(ui, id, *made, tweak.title(), tweak.note(), tweak.button(), enabled) {
+                *set = Some(*tweak);
+            }
+        }
+        Setting::ByHand(guide) => guide_row(ui, guide, setup_done.contains(guide.key), toggle, open),
+    }
 }
 
 /// A row ticked off by hand, with a button that opens where it is done.

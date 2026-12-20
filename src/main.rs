@@ -17,6 +17,7 @@ mod setup;
 mod startup;
 mod startup_apps;
 mod state;
+mod steam;
 mod system;
 mod temp_files;
 mod ui;

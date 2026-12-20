@@ -315,11 +315,11 @@ pub fn runs_a_program(process_id: u32) -> bool {
     })
 }
 
-/// Ends the processes of this session that run a program of the file name `name`, as `taskkill /f /im` does,
-/// but not those of other accounts signed in, which have sessions of their own. How many it ended.
-pub fn end_processes(name: &str) -> io::Result<usize> {
+/// The ids of the processes of this session that run a program of the file name `name`, but not those of other
+/// accounts signed in, which have sessions of their own.
+pub fn processes_named(name: &str) -> io::Result<Vec<u32>> {
     use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, PROCESS_TERMINATE, TerminateProcess};
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     let session_of = |process_id: u32| {
         let mut session = 0;
         // SAFETY: Takes any process id, and `session` is a local out-parameter.
@@ -327,11 +327,22 @@ pub fn end_processes(name: &str) -> io::Result<usize> {
     };
     // SAFETY: The call only returns a value.
     let own = session_of(unsafe { GetCurrentProcessId() }).ok_or_else(io::Error::last_os_error)?;
-    let (mut ended, mut failed) = (0, None);
+    let mut found = Vec::new();
     each_process(|process_id, _, program| {
-        if !same_name(program, name) || session_of(process_id) != Some(own) {
-            return false;
+        if same_name(program, name) && session_of(process_id) == Some(own) {
+            found.push(process_id);
         }
+        false
+    });
+    Ok(found)
+}
+
+/// Ends the processes of this session that run a program of the file name `name`, as `taskkill /f /im` does,
+/// but not those of other accounts signed in, which have sessions of their own. How many it ended.
+pub fn end_processes(name: &str) -> io::Result<usize> {
+    use windows_sys::Win32::System::Threading::{PROCESS_TERMINATE, TerminateProcess};
+    let (mut ended, mut failed) = (0, None);
+    for process_id in processes_named(name)? {
         // SAFETY: Takes any process id. A null handle is handled, and an open one is closed once below.
         let process = unsafe { OpenProcess(PROCESS_TERMINATE, 0, process_id) };
         if process.is_null() {
@@ -340,7 +351,7 @@ pub fn end_processes(name: &str) -> io::Result<usize> {
             if error.raw_os_error() != Some(ERROR_INVALID_PARAMETER as i32) {
                 failed = Some(error);
             }
-            return false;
+            continue;
         }
         // SAFETY: `process` is open with PROCESS_TERMINATE and is closed only after this.
         match unsafe { TerminateProcess(process, 1) } {
@@ -349,9 +360,31 @@ pub fn end_processes(name: &str) -> io::Result<usize> {
         }
         // SAFETY: `process` was opened above and isn't used after this.
         unsafe { close_handle(process) };
-        false
-    });
+    }
     failed.map_or(Ok(ended), Err)
+}
+
+/// Waits for the processes to end, but not longer than `limit` for all of them. Whether they did. One that
+/// can't be waited for, as it runs as administrator, counts as still running.
+pub fn wait_for_processes(process_ids: &[u32], limit: Duration) -> bool {
+    use windows_sys::Win32::System::Threading::PROCESS_SYNCHRONIZE;
+    let deadline = Instant::now() + limit;
+    process_ids.iter().all(|&process_id| {
+        // SAFETY: Takes any process id. A null handle is handled, and an open one is closed once below.
+        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, process_id) };
+        if process.is_null() {
+            // One that ended already has no process left to open.
+            return last_error() == ERROR_INVALID_PARAMETER;
+        }
+        let left = deadline.saturating_duration_since(Instant::now()).as_millis();
+        // u32::MAX would be INFINITE.
+        let millis = u32::try_from(left).unwrap_or(u32::MAX).min(u32::MAX - 1);
+        // SAFETY: `process` is open with PROCESS_SYNCHRONIZE until it is closed below.
+        let ended = unsafe { WaitForSingleObject(process, millis) } == WAIT_OBJECT_0;
+        // SAFETY: `process` was opened above and isn't used after this.
+        unsafe { close_handle(process) };
+        ended
+    })
 }
 
 /// Goes through the processes running now, with each one's id, its parent's and the file name of its program,
@@ -1381,6 +1414,27 @@ mod tests {
         assert_eq!(status.code(), Some(1), "ended, not finished");
         assert!(!same_name(&wide("ping.exe")[..8], "ping.ex"));
         assert!(same_name(&wide("Ping.EXE")[..8], "ping.exe"));
+    }
+
+    #[test]
+    fn processes_are_waited_for_until_they_end_or_the_time_is_up() {
+        let own = std::process::id();
+        let file = exe_path().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(processes_named(&file).unwrap().contains(&own));
+        let started = Instant::now();
+        assert!(!wait_for_processes(&[own], Duration::from_millis(200)));
+        assert!(started.elapsed() >= Duration::from_millis(190), "{:?}", started.elapsed());
+        let mut ping = Command::new(system32("ping.exe"))
+            .args(["-n", "2", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        assert!(wait_for_processes(&[ping.id()], Duration::from_secs(20)));
+        ping.wait().unwrap();
+        // One that is gone already has ended.
+        assert!(wait_for_processes(&[ping.id()], Duration::ZERO));
+        assert!(wait_for_processes(&[], Duration::ZERO));
     }
 
     #[test]
