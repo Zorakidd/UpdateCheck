@@ -475,6 +475,10 @@ impl Switch {
                         "Turned off by an earlier version of Update Check, which left it open to changes by programs \
                          you run and also changed Windows' own copy of it. Turn it off again to set that right."
                     }
+                    Resume::OffNotGivenBack => {
+                        "Turned off, but Windows' own copy of it was left to the administrators instead of given \
+                         back to Windows. Turn it off again to set that right."
+                    }
                     Resume::On | Resume::Off => {
                         "Continues on this PC what you had open on your phone. It is part of Windows, so it is \
                          turned off for everyone on this PC instead of removed."
@@ -720,6 +724,12 @@ impl ResumeFiles {
             && !system::owned_by_trusted_installer(&self.exe)
             && !system::owned_by_administrators(&self.exe)
     }
+
+    /// Whether the original beside the stub wasn't given back to Windows, as version 0.2.129 couldn't. It is one
+    /// file with Windows' own copy in WinSxS, so that copy is left to the administrators too.
+    fn original_not_given_back(&self) -> bool {
+        self.original.exists() && !system::owned_by_trusted_installer(&self.original)
+    }
 }
 
 /// Whether CrossDeviceResume.exe is the stub.
@@ -733,13 +743,21 @@ enum Resume {
     Off,
     /// Off, the way an earlier version of the app turned it off, which turning it off again sets right.
     OffTheOldWay,
+    /// Off, but the original wasn't given back to Windows, which turning it off again does.
+    OffNotGivenBack,
 }
 
 /// Whether Resume is on: none where Windows doesn't have it. Only the file counts, as the policy doesn't stop it.
 fn resume_state() -> Option<Resume> {
     let files = ResumeFiles::of_windows();
     if resume_is_stub(&files.exe) {
-        return Some(if files.stub_of_earlier_version() { Resume::OffTheOldWay } else { Resume::Off });
+        return Some(if files.stub_of_earlier_version() {
+            Resume::OffTheOldWay
+        } else if files.original_not_given_back() {
+            Resume::OffNotGivenBack
+        } else {
+            Resume::Off
+        });
     }
     (files.exe.exists() && system::reg_key_exists(Hive::LocalMachine, RESUME_POLICY)).then_some(Resume::On)
 }
@@ -761,6 +779,7 @@ fn set_resume(on: bool) -> io::Result<()> {
             }
             Some(turn_off_again_chain(&files, earlier, &stub, &AS_ADMINISTRATOR))
         }
+        (false, true) if files.original_not_given_back() => Some(give_back_chain(&files.original, &AS_ADMINISTRATOR)),
         (true, true) if files.original.exists() => Some(turn_on_chain(&files, &AS_ADMINISTRATOR)),
         (true, true) => match files.earlier.as_deref().filter(|earlier| kept_by_administrators(earlier)) {
             Some(earlier) => Some(put_back_chain(&files, earlier, &AS_ADMINISTRATOR)),
@@ -780,6 +799,9 @@ fn set_resume(on: bool) -> io::Result<()> {
     }
     if !on && files.stub_of_earlier_version() {
         return Err(io::Error::other("CrossDeviceResume.exe still belongs to your account, not to Windows"));
+    }
+    if !on && files.original_not_given_back() {
+        return Err(io::Error::other("the original CrossDeviceResume.exe wasn't given back to Windows"));
     }
     // Settings only has the switch once Resume has started for this account; the file is what counts.
     if system::reg_key_exists(Hive::CurrentUser, RESUME_SETTING)
@@ -849,12 +871,14 @@ impl Owners<'_> {
     /// else, the administrators too, may only read and run it. icacls first drops whatever the file allowed besides,
     /// as a file left to the user's account by earlier versions of the app may allow anything. Windows' files also
     /// let the package's own apps read and run them under a condition, which icacls can't write; they may anyway.
+    /// The owner is set while the administrators may still change the file: once they may only read it, Windows
+    /// doesn't let them pass it on any more.
     fn give_back(&self, file: &str) -> String {
         let icacls = tool("icacls.exe");
         format!(
-            "{icacls} {file} /reset >nul \
+            "{icacls} {file} /reset >nul && {icacls} {file} /setowner {owner} >nul \
              && {icacls} {file} /grant:r {owner}:F {ADMINISTRATORS}:RX {SYSTEM}:RX {USERS}:RX {APP_PACKAGES} >nul \
-             && {icacls} {file} /inheritance:r >nul && {icacls} {file} /setowner {owner} >nul",
+             && {icacls} {file} /inheritance:r >nul",
             owner = self.owner,
         )
     }
@@ -941,11 +965,16 @@ fn turn_on_chain(files: &ResumeFiles, owners: &Owners) -> String {
 /// made it the stub by writing the stub into it, and with it into Windows' own copy in WinSxS, which this mends.
 /// Exit codes as for [`turn_on_chain`].
 fn put_back_chain(files: &ResumeFiles, earlier: &Path, owners: &Owners) -> String {
+    format!("{} & ({} || exit 2)", put_back(files, earlier, owners), owners.give_back(&quoted(&files.exe)))
+}
+
+/// Puts the original back as [`put_back_chain`] does, but leaves it to the administrators.
+fn put_back(files: &ResumeFiles, earlier: &Path, owners: &Owners) -> String {
     let exe = quoted(&files.exe);
     let folder = earlier.parent().map(quoted).unwrap_or_default();
     format!(
         "({take} && copy /y {earlier} {exe} >nul || ({give_exe} & exit 1)) \
-         & del /f /q {earlier} >nul 2>&1 & rd {folder} >nul 2>&1 & ({give_exe} || exit 2)",
+         & del /f /q {earlier} >nul 2>&1 & rd {folder} >nul 2>&1",
         earlier = quoted(earlier),
         take = owners.take(&exe),
         give_exe = owners.give_back(&exe),
@@ -953,19 +982,20 @@ fn put_back_chain(files: &ResumeFiles, earlier: &Path, owners: &Owners) -> Strin
 }
 
 /// Sets right what an earlier version of the app left when it turned Resume off: puts the original it kept back,
-/// which mends Windows' own copy, and turns Resume off again the way this version does. Without that original, it
-/// only gives the stub back to Windows. Exit code 1 if nothing changed; once the original is back, as for
-/// [`turn_off_chain`], and 2 if it wasn't given back.
+/// which mends Windows' own copy, and turns Resume off again the way this version does, which gives the original
+/// back to Windows. Without that original, it only gives the stub back. Exit code 1 if nothing changed; once the
+/// original is back, as for [`turn_off_chain`].
 fn turn_off_again_chain(files: &ResumeFiles, earlier: Option<&Path>, stub: &Path, owners: &Owners) -> String {
     match earlier {
-        Some(earlier) => {
-            format!("{} & {}", put_back_chain(files, earlier, owners), turn_off_chain(files, stub, owners))
-        }
-        None => {
-            let exe = quoted(&files.exe);
-            format!("{} && {} || exit 1", owners.take(&exe), owners.give_back(&exe))
-        }
+        Some(earlier) => format!("{} & {}", put_back(files, earlier, owners), turn_off_chain(files, stub, owners)),
+        None => give_back_chain(&files.exe, owners),
     }
+}
+
+/// Takes the file over and gives it back. Exit code 1 if that failed.
+fn give_back_chain(file: &Path, owners: &Owners) -> String {
+    let file = quoted(file);
+    format!("{} && {} || exit 1", owners.take(&file), owners.give_back(&file))
 }
 
 /// Whether the original an earlier version kept can be put back: it and its folder belong to the administrators,
@@ -1974,6 +2004,36 @@ mod tests {
         assert!(!windows.stub_of_earlier_version());
         let made_here = ResumeFiles { exe: swap.files.exe.clone(), original: swap.store.clone(), earlier: None };
         assert!(!made_here.stub_of_earlier_version());
+    }
+
+    /// Version 0.2.129 left the original to the administrators. Turning Resume off again gives it back, and with it
+    /// Windows' copy, as they are one file.
+    #[test]
+    fn an_original_not_given_back_is_given_back() {
+        let swap = Swap::new("resume-not-given-back", ORIGINAL);
+        assert_eq!(swap.turn_off(), 0);
+        open_to_everyone(&swap.files.original);
+        // The tests' files belong to the user, not to TrustedInstaller, as Windows' own programs do.
+        assert!(swap.files.original_not_given_back());
+        assert_eq!(run(&give_back_chain(&swap.files.original, &swap.owners())), 0);
+        assert_given_back(&swap, &swap.files.original);
+        assert_eq!(read(&swap.files.exe), NOOP_EXE);
+        assert_eq!(read(&swap.store), ORIGINAL);
+        let windows = ResumeFiles { exe: swap.files.exe.clone(), original: system::system32("cmd.exe"), earlier: None };
+        assert!(!windows.original_not_given_back());
+        let none = ResumeFiles { exe: swap.files.exe.clone(), original: swap.root.join("missing"), earlier: None };
+        assert!(!none.original_not_given_back());
+    }
+
+    /// As administrators, the chains may change a file only until it is given back, when they may just read it.
+    /// Windows then no longer lets them pass it to TrustedInstaller, so the owner is set before that.
+    #[test]
+    fn a_file_gets_its_owner_before_the_administrators_lose_their_rights() {
+        let chain = AS_ADMINISTRATOR.give_back("\"file\"");
+        let at = |part: &str| chain.find(part).unwrap_or_else(|| panic!("{part} in {chain}"));
+        assert!(at("/reset") < at("/setowner"), "{chain}");
+        assert!(at("/setowner") < at("/grant:r"), "{chain}");
+        assert!(at("/setowner") < at("/inheritance:r"), "{chain}");
     }
 
     #[test]

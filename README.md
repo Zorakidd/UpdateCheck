@@ -201,7 +201,8 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   given back to TrustedInstaller afterwards. **Turn on** sets both policy values to `0` and renames the original
   back. Versions up to 0.2.66 wrote the stub into the file, and with it into the copy in WinSxS, and kept the
   original in `%ProgramData%\UpdateCheck`; **Turn on** writes that original back, which mends the copy in WinSxS
-  too. A Windows update or `sfc /scannow` may restore the original file. **Clean up** under Free up space
+  too. Version 0.2.129 left the original to the administrators; **Turn off** gives it back to TrustedInstaller.
+  A Windows update or `sfc /scannow` may restore the original file. **Clean up** under Free up space
   deletes the files in `%TEMP%` created, changed and last opened more than a day ago, and the folders that
   leaves empty. It doesn't follow links, and leaves `%TEMP%` alone unless it is a folder named `Temp` or `Tmp`,
   or one inside it.
