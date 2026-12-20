@@ -107,6 +107,8 @@ Most candidates are already set to Manual and only start when something needs th
 | `WSAIFabricSvc` (AI service, since 24H2) | Automatic, running | Set to Manual, as Win11Debloat does. It still starts when an AI feature needs it. |
 | `MapsBroker` | Automatic, stopped | Set to Manual, as WinUtil does. It brings little. |
 | `TrkWks` (Distributed Link Tracking) | Automatic, running | Optional. It does nothing useful on a home PC. |
+| `PcaSvc` (Program Compatibility Assistant) | Automatic, running, about 17 MB of private memory | Optional. It only warns about old programs after they ran. |
+| `lfsvc` (location) | Manual | Desktop PCs only: disable. Never offer it on a laptop, which needs location for the automatic time zone and Find my device. |
 
 Leave these services alone:
 
@@ -114,10 +116,9 @@ Leave these services alone:
 |---|---|
 | `SysMain`, `WSearch` | Search and start-up times would suffer. |
 | `Spooler` | Printing, including Microsoft Print to PDF. |
-| `lfsvc` | Location: automatic time zone and local weather. It is already Manual. |
 | The Xbox services | Saved games depend on them. They are already Manual. |
 | `dmwappushservice` | Intune and other device management need it. |
-| `PcaSvc`, `DPS` | Automatic. They warn about incompatible programs and run the troubleshooters, and cost almost nothing. |
+| `DPS` | Automatic. It runs the troubleshooters. |
 | `WerSvc` | Already Manual. |
 
 ### Scheduled tasks
