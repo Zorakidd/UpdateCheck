@@ -95,6 +95,23 @@ The installed packages and the services were also checked on a Windows 11 Pro 26
   - It is for this account, needs no administrator rights and isn't a policy, so Settings shows no "managed by your organization".
 - When Game Bar is installed again, the scan takes the command away. Another app's command, for the account or the whole PC, stays.
 
+## Built in: for the whole PC (one UAC prompt)
+
+`src/services.rs`, shown in the Apps tab under "For the whole PC". The state is read without administrator rights; whatever is ticked goes into one script, so Windows asks once.
+
+| Entry | What changes | Why |
+|---|---|---|
+| Telemetry (recommended) | `DiagTrack` Disabled; tasks `Customer Experience Improvement Program\Consolidator`, `UsbCeip`, `Feedback\Siuf\DmClient`, `DmClientOnScenarioDownload` off | As WinUtil and Sophia do. Windows Insider builds stop working. Nothing else changes. |
+| Program Compatibility Assistant | `PcaSvc` Disabled | It runs all the time, with about 17 MB of private memory, and only warns about old programs after they ran. |
+| Intel ME WMI provider | `WMIRegistrationService` Disabled | Only company PC management reads it, and its provider logs WMI event 63 at every start. |
+| Location service | `lfsvc` Disabled | Only offered on PCs without a battery. A laptop needs it for the automatic time zone and Find my device. |
+| Windows AI components | `WSAIFabricSvc` Manual | As Win11Debloat does. It still starts when an AI feature needs it. |
+| Mobile broadband search | task `WwanSvc\OobeDiscovery` off | Only PCs with a SIM card need it. |
+| Work Folders | feature `WorkFolders-Client` removed | Syncs with a company's file server. |
+| SMB Direct | feature `SmbDirect` removed | File sharing over servers' RDMA network cards. Normal file sharing stays. |
+
+Turning on sets each service back to how Windows ships it and starts it again, and turns the tasks on. The features come back in Windows Features.
+
 ## Still open: needs administrator rights (one UAC prompt, like Clear DNS cache)
 
 ### Services
@@ -103,12 +120,8 @@ Most candidates are already set to Manual and only start when something needs th
 
 | Service | On the PC that was checked | Suggestion |
 |---|---|---|
-| `DiagTrack` (telemetry) | Automatic, running | Disable, as WinUtil does. Windows Insider builds stop working. Nothing else changes. |
-| `WSAIFabricSvc` (AI service, since 24H2) | Automatic, running | Set to Manual, as Win11Debloat does. It still starts when an AI feature needs it. |
 | `MapsBroker` | Automatic, stopped | Set to Manual, as WinUtil does. It brings little. |
 | `TrkWks` (Distributed Link Tracking) | Automatic, running | Optional. It does nothing useful on a home PC. |
-| `PcaSvc` (Program Compatibility Assistant) | Automatic, running, about 17 MB of private memory | Optional. It only warns about old programs after they ran. |
-| `lfsvc` (location) | Manual | Desktop PCs only: disable. Never offer it on a laptop, which needs location for the automatic time zone and Find my device. |
 
 Leave these services alone:
 
@@ -120,14 +133,14 @@ Leave these services alone:
 | `dmwappushservice` | Intune and other device management need it. |
 | `DPS` | Automatic. It runs the troubleshooters. |
 | `WerSvc` | Already Manual. |
+| `WlanSvc` | Wi-Fi, even on a desktop PC with a cable, as a fallback. |
 
 ### Scheduled tasks
 
-Sophia turns off these tasks, among others:
+Sophia also turns off these tasks (`Consolidator` and `UsbCeip` are built in, with Telemetry):
 
 | Task | What it is |
 |---|---|
-| `Consolidator`, `UsbCeip` | Customer Experience Improvement Program |
 | `Proxy`, `MareBackup` | Telemetry |
 | `StartupAppTask` | Checks start-up apps |
 | `Microsoft-Windows-DiskDiagnosticDataCollector` | Disk diagnostics |

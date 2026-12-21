@@ -96,6 +96,14 @@ so you see at a glance which steps matter this week.
   Task Manager does: they stay installed and still open when you start them. OneDrive is left alone while
   you are signed in to it, since only it can open your files that are online only. **Turn on** at the end
   of the tab brings back the ones turned off here.
+- **For the whole PC** lists services, scheduled tasks and optional features of Windows that most PCs never
+  need: Telemetry (recommended), Program Compatibility Assistant, Intel's ME WMI provider, the location
+  service (only on PCs without a battery, as laptops need it for the time zone and Find my device), Windows'
+  AI components (set to start only when a feature asks for them), the search for a mobile data modem, Work
+  Folders and SMB Direct. They belong to every account, so Windows asks once for administrator rights,
+  however many are ticked. Services and tasks are turned off, and **Turn on** at the end of the tab brings
+  them back; Work Folders and SMB Direct are removed and come back in Windows Features. Printing, search,
+  Wi-Fi and the Xbox services are never offered.
 - Microsoft Edge (where Windows allows it, in the European Economic Area), OneDrive, trial software and
   what Windows leaves behind, such as PC Health Check, can only be removed in Windows' Settings, so the tab
   tells you step by step how.
@@ -201,7 +209,15 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   from starting `CrossDeviceResume.exe` at sign-in, and nothing can stand in for the program: its package
   (`MicrosoftWindows.Client.CBS`) uses Trusted Launch, so Windows only runs the programs its signed catalog
   lists and refuses any other with "The parameter is incorrect". So while the value is `0`, the app ends the
-  process at every start. **Clean up** under Free up space
+  process at every start. The parts **for the whole PC** are read without administrator rights, from
+  `Start` under `HKLM\SYSTEM\CurrentControlSet\Services\<service>`, from the Task Scheduler and from the
+  feature's file in `System32`. Changing them runs one PowerShell script as administrator that calls
+  Windows' own programs: `sc.exe config` and `stop` (Telemetry, the compatibility assistant, the ME provider
+  and location to Disabled, the AI components to Manual), `schtasks.exe /Change /DISABLE` (the telemetry
+  tasks `Customer Experience Improvement Program\Consolidator` and `UsbCeip`, `Feedback\Siuf\DmClient` and
+  `DmClientOnScenarioDownload`, and `WwanSvc\OobeDiscovery`) and `Dism.exe /Disable-Feature` for the
+  features. Turning on sets each service back to how Windows ships it and starts it, and turns the tasks on
+  again. **Clean up** under Free up space
   deletes the files in `%TEMP%` created, changed and last opened more than a day ago, and the folders that
   leaves empty. It doesn't follow links, and leaves `%TEMP%` alone unless it is a folder named `Temp` or `Tmp`,
   or one inside it.

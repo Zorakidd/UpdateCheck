@@ -1392,12 +1392,10 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             let count = apps.len();
             // Parts of Windows are turned off instead.
             let switches: Vec<apps::Switch> = apps.iter().filter_map(apps::App::switch).collect();
-            let all_off = switches.len() == count;
+            let off: Vec<&str> = apps.iter().filter(|app| app.turns_off()).map(|app| app.name.as_str()).collect();
+            let all_off = off.len() == count;
             let (title, button) = match apps.as_slice() {
-                _ if all_off => {
-                    let names: Vec<&str> = switches.iter().map(|switch| switch.name()).collect();
-                    (format!("Turn off {}?", apps::and_list(&names)), "Turn off".to_owned())
-                }
+                _ if all_off => (format!("Turn off {}?", apps::and_list(&off)), "Turn off".to_owned()),
                 [app] => (format!("Remove {}?", app.name), "Remove".to_owned()),
                 _ => (format!("Remove {count} apps?"), format!("Remove {count} apps")),
             };
@@ -1408,7 +1406,7 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                     false => format!("\u{2022} {}", app.name),
                 })
                 .collect();
-            let removed = count - switches.len();
+            let removed = apps.iter().filter(|app| app.is_package()).count();
             let mut notes = Vec::new();
             if removed > 0 {
                 let again = match (removed, removed == count) {
@@ -1435,6 +1433,25 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                      turns it on again."
                         .to_owned(),
                 );
+            }
+            // Services and features belong to the whole PC.
+            let parts: Vec<_> = apps.iter().filter_map(apps::App::part).collect();
+            if !parts.is_empty() {
+                let names: Vec<&str> = parts.iter().map(|part| part.name()).collect();
+                let is = if parts.len() == 1 { "is" } else { "are" };
+                notes.push(format!(
+                    "{} {is} for every account on this PC, so Windows asks once for administrator rights.",
+                    apps::and_list(&names)
+                ));
+                let (services, features): (Vec<_>, Vec<_>) = names.iter().zip(&parts).partition(|(_, p)| p.turns_off());
+                let services: Vec<&str> = services.into_iter().map(|(name, _)| *name).collect();
+                let features: Vec<&str> = features.into_iter().map(|(name, _)| *name).collect();
+                if !services.is_empty() {
+                    notes.push(format!("The end of the Apps tab turns {} on again.", apps::and_list(&services)));
+                }
+                if !features.is_empty() {
+                    notes.push(format!("Windows Features installs {} again.", apps::and_list(&features)));
+                }
             }
             DialogText {
                 title,
@@ -1649,5 +1666,24 @@ mod tests {
         assert_eq!(text.buttons[text.focus].0, "Cancel");
         let text = dialog_text(&Dialog::RemoveApps(Vec::new()), &settings);
         assert_eq!(text.buttons[text.focus].0, "Cancel");
+    }
+
+    #[test]
+    fn removing_parts_of_the_pc_says_who_asks_and_how_they_come_back() {
+        use crate::services::Part;
+        let settings = state::Settings::default();
+        let part = |key: &str| apps::App::of_part(Part::all().find(|part| part.key() == key).unwrap());
+        let text = dialog_text(&Dialog::RemoveApps(vec![part("DiagTrack")]), &settings);
+        assert_eq!(text.title, "Turn off Telemetry?");
+        assert_eq!(text.buttons[0].0, "Turn off");
+        let notes = "Telemetry is for every account on this PC, so Windows asks once for administrator rights. The \
+                     end of the Apps tab turns Telemetry on again.";
+        assert_eq!(text.body, format!("\u{2022} Telemetry\n\n{notes}"));
+        let text = dialog_text(&Dialog::RemoveApps(vec![part("DiagTrack"), part("WorkFolders-Client")]), &settings);
+        assert_eq!(text.title, "Remove 2 apps?");
+        let notes = "Telemetry and Work Folders are for every account on this PC, so Windows asks once for \
+                     administrator rights. The end of the Apps tab turns Telemetry on again. Windows Features \
+                     installs Work Folders again.";
+        assert_eq!(text.body, format!("\u{2022} Telemetry (turned off)\n\u{2022} Work Folders\n\n{notes}"));
     }
 }

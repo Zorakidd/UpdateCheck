@@ -2,7 +2,8 @@
 //! removed for this account without administrator rights. A few, such as Microsoft Edge, only Settings can
 //! remove, so for those the app explains where. Windows' ads and Resume are part of Windows, so they are turned
 //! off instead, as are the apps that start with Windows, at startup only. Without Game Bar, its links open
-//! nothing, so Windows doesn't ask for an app to open them.
+//! nothing, so Windows doesn't ask for an app to open them. Services and features of the whole PC that hardly
+//! anyone needs are on [`crate::services`]' list, and are offered here too.
 //!
 //! Only apps on the list below are ever offered. Everything else, including what Windows itself needs and the
 //! everyday apps such as Calculator, Photos or Notepad, is left alone.
@@ -16,6 +17,7 @@ use windows::ApplicationModel::PackageSignatureKind;
 use windows::Management::Deployment::{PackageManager, PackageTypes};
 use windows::core::{HRESULT, HSTRING};
 
+use crate::services::{self, Part};
 use crate::system::{self, Hive};
 use crate::{applog, startup_apps};
 
@@ -219,20 +221,51 @@ enum Removal {
     /// It is part of Windows, so it is turned off instead. For the startup apps, it is the ones named, which the
     /// tab showed.
     TurnOff { switch: Switch, startup: Vec<&'static str> },
+    /// It belongs to the whole PC, so an administrator turns it off or removes it, with the others chosen.
+    Pc(Part),
 }
 
 impl App {
+    /// The entry for a service or feature of the whole PC.
+    pub fn of_part(part: Part) -> App {
+        App {
+            name: part.name().to_owned(),
+            note: part.note().to_owned(),
+            recommended: part.recommended(),
+            package: part.key().to_owned(),
+            merged: Vec::new(),
+            removal: Removal::Pc(part),
+        }
+    }
+
     /// Whether the app is turned off rather than removed.
     pub fn turns_off(&self) -> bool {
-        self.switch().is_some()
+        match self.removal {
+            Removal::Packages(_) => false,
+            Removal::TurnOff { .. } => true,
+            Removal::Pc(part) => part.turns_off(),
+        }
     }
 
     /// What is turned off instead of removed, for a part of Windows.
     pub fn switch(&self) -> Option<Switch> {
         match self.removal {
             Removal::TurnOff { switch, .. } => Some(switch),
-            Removal::Packages(_) => None,
+            Removal::Packages(_) | Removal::Pc(_) => None,
         }
+    }
+
+    /// The part of the whole PC it is, which only an administrator changes.
+    pub fn part(&self) -> Option<Part> {
+        match self.removal {
+            Removal::Pc(part) => Some(part),
+            Removal::Packages(_) | Removal::TurnOff { .. } => None,
+        }
+    }
+
+    /// Whether it is an app's packages, which the Microsoft Store has again.
+    pub fn is_package(&self) -> bool {
+        matches!(self.removal, Removal::Packages(_))
     }
 
     /// Its package and those merged into it, any of which Ignore may have set it aside under.
@@ -263,6 +296,8 @@ pub struct Scan {
     pub resume_off: bool,
     /// The startup apps turned off here that are still off, likewise.
     pub startup_off: Vec<&'static str>,
+    /// The services and tasks of the whole PC on the list that are off, likewise.
+    pub pc_off: Vec<Part>,
 }
 
 impl Scan {
@@ -309,6 +344,7 @@ impl Scan {
             guides: self.guides.iter().filter(|guide| !ignored.contains(&guide.name)).cloned().collect(),
             resume_off: self.resume_off,
             startup_off: self.startup_off.clone(),
+            pc_off: self.pc_off.clone(),
         }
     }
 
@@ -394,10 +430,18 @@ pub fn scan() -> Result<Scan, String> {
             None => {}
         }
     }
+    let mut pc_off = Vec::new();
+    for (part, on) in services::scan() {
+        if on {
+            apps.push(App::of_part(part));
+        } else if part.turns_off() {
+            pc_off.push(part);
+        }
+    }
     // Also for Game Bar removed some other way, or installed again from the Store.
     sync_game_bar_links(game_bar);
     sort_and_merge(&mut apps);
-    Ok(Scan { apps, guides: guides(), resume_off, startup_off: startup.turned_off })
+    Ok(Scan { apps, guides: guides(), resume_off, startup_off: startup.turned_off, pc_off })
 }
 
 /// Put the apps in the order the tab lists them, and make one app of the packages that are the same app under
@@ -711,6 +755,8 @@ pub enum Outcome {
     AlreadyGone,
     /// Turned off, for an app Windows can't do without.
     TurnedOff,
+    /// Removed once the PC restarts, for a feature of Windows.
+    RemovedAtRestart,
     NotRemoved(String),
 }
 
@@ -767,6 +813,7 @@ pub fn remove(manager: &PackageManager, app: &App) -> Outcome {
     let families = match &app.removal {
         Removal::Packages(families) => families,
         Removal::TurnOff { switch, startup } => return turn_off(*switch, startup),
+        Removal::Pc(part) => return services::turn_off(&[*part]).remove(0),
     };
     let mut full_names = Vec::new();
     for family in families {
@@ -802,9 +849,12 @@ pub fn remove(manager: &PackageManager, app: &App) -> Outcome {
 }
 
 /// Remove the apps one after another, telling `progress` which one is next, and add what happened to the log.
+/// The parts of the whole PC all go at the first of them, so Windows asks for administrator rights only once.
 pub fn remove_all(apps: &[App], progress: impl Fn(usize)) -> Vec<Outcome> {
     let manager = PackageManager::new()
         .map_err(|error| format!("Windows couldn't start removing apps. (error 0x{:08X})", error.code().0 as u32));
+    let parts: Vec<Part> = apps.iter().filter_map(App::part).collect();
+    let mut pc: Option<std::vec::IntoIter<Outcome>> = None;
     let outcomes: Vec<Outcome> = apps
         .iter()
         .enumerate()
@@ -813,6 +863,10 @@ pub fn remove_all(apps: &[App], progress: impl Fn(usize)) -> Vec<Outcome> {
             match (&manager, &app.removal) {
                 // Parts of Windows are turned off without the package manager.
                 (_, Removal::TurnOff { switch, startup }) => turn_off(*switch, startup),
+                (_, Removal::Pc(_)) => pc
+                    .get_or_insert_with(|| services::turn_off(&parts).into_iter())
+                    .next()
+                    .unwrap_or_else(|| Outcome::NotRemoved("Windows stopped before it got to it.".to_owned())),
                 (Ok(manager), Removal::Packages(_)) => remove(manager, app),
                 (Err(reason), Removal::Packages(_)) => Outcome::NotRemoved(reason.clone()),
             }
@@ -837,7 +891,7 @@ pub fn result_text(names: &[String], outcomes: &[Outcome]) -> String {
         .filter(|(_, outcome)| **outcome == Outcome::TurnedOff)
         .map(|(name, _)| name.as_str())
         .collect();
-    match failed {
+    let text = match failed {
         0 if turned_off.len() == total => format!("Turned off {}.", and_list(&turned_off)),
         0 if !turned_off.is_empty() => {
             format!("Removed {} and turned off {}.", apps(total - turned_off.len()), and_list(&turned_off))
@@ -847,7 +901,8 @@ pub fn result_text(names: &[String], outcomes: &[Outcome]) -> String {
             format!("Couldn't remove {}. The log says why.", if total == 1 { "it".to_owned() } else { apps(total) })
         }
         _ => format!("Removed {removed} of {total} apps. The log says why the others weren't."),
-    }
+    };
+    if outcomes.contains(&Outcome::RemovedAtRestart) { format!("{text} Restart the PC to finish.") } else { text }
 }
 
 // The log.
@@ -872,6 +927,7 @@ pub fn log_text(when: NaiveDateTime, apps: &[App], outcomes: &[Outcome]) -> Stri
             Outcome::Removed => ("Removed", String::new()),
             Outcome::AlreadyGone => ("Already gone", String::new()),
             Outcome::TurnedOff => ("Turned off", String::new()),
+            Outcome::RemovedAtRestart => ("At restart", String::new()),
             Outcome::NotRemoved(reason) => ("Not removed", format!(": {reason}")),
         };
         if !matches!(outcome, Outcome::NotRemoved(_)) {
@@ -1215,6 +1271,15 @@ mod tests {
             result(&[("Windows ads", Outcome::TurnedOff), ("Tips", Outcome::Removed), ("Resume", Outcome::TurnedOff)]),
             "Removed 1 app and turned off Windows ads and Resume."
         );
+        // A feature of Windows goes at the next restart.
+        assert_eq!(
+            result(&[("Telemetry", Outcome::TurnedOff), ("Work Folders", Outcome::RemovedAtRestart)]),
+            "Removed 1 app and turned off Telemetry. Restart the PC to finish."
+        );
+        assert_eq!(
+            result(&[("Work Folders", Outcome::RemovedAtRestart), ("Tips", failed())]),
+            "Removed 1 of 2 apps. The log says why the others weren't. Restart the PC to finish."
+        );
         assert_eq!(and_list(&["Tips", "Maps", "News"]), "Tips, Maps and News");
     }
 
@@ -1224,7 +1289,17 @@ mod tests {
             assert!(known(switch.key()).is_none(), "{switch:?}");
             assert!(CATALOG.iter().all(|known| known.name != switch.name()), "{switch:?}");
             assert_eq!(Switch::ALL.iter().filter(|other| other.key() == switch.key()).count(), 1);
+            assert!(Part::all().all(|part| part.key() != switch.key() && part.name() != switch.name()));
         }
+        // The list merges apps of the same name, and Ignore keeps them by their key.
+        for part in Part::all() {
+            assert!(known(part.key()).is_none(), "{part:?}");
+            assert!(CATALOG.iter().all(|known| known.name != part.name()), "{part:?}");
+        }
+        let pc = App::of_part(Part::all().next().unwrap());
+        assert_eq!((pc.name.as_str(), pc.package.as_str()), ("Telemetry", "DiagTrack"));
+        assert!(pc.turns_off() && pc.switch().is_none() && pc.part().is_some() && !pc.is_package());
+        assert!(app("Tips", "Microsoft.Getstarted").is_package());
         let mut values: Vec<(&str, &str)> = ADS.iter().map(|(key, value, _)| (*key, *value)).collect();
         values.sort();
         values.dedup();
@@ -1260,6 +1335,7 @@ mod tests {
             guides: vec![Guide { name: "Microsoft OneDrive".to_owned(), steps: String::new(), note: "" }],
             resume_off: true,
             startup_off: vec!["Steam"],
+            pc_off: Part::all().collect(),
         };
         let ignored: BTreeSet<String> =
             ["Microsoft.WindowsAlarms", "Microsoft OneDrive", "Microsoft.BingWeather"].map(str::to_owned).into();
@@ -1332,6 +1408,7 @@ mod tests {
             println!("{}: {} {}", guide.name, guide.steps, guide.note);
         }
         println!("Resume turned off: {}", scan.resume_off);
+        println!("Turned off for the whole PC: {:?}", scan.pc_off);
         println!("{} · {}", scan.summary(), scan.breakdown());
     }
 

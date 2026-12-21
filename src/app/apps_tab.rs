@@ -1,5 +1,6 @@
 //! The Apps tab: the apps that came with Windows or the PC and can still go, ticked off and removed for this
-//! account in one go, and how to remove the few that only Settings can.
+//! account in one go, and how to remove the few that only Settings can. Services and features of the whole PC
+//! go with them, as administrator.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -12,8 +13,9 @@ use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use super::checklist::Tone;
 use super::{Action, App, Page, Tab, Task, finished};
 use crate::apps::{self, Scan};
+use crate::services::Part;
 use crate::ui::{self, Look};
-use crate::{applog, state};
+use crate::{applog, services, state};
 
 /// A scan this recent is still right when the tab is opened again.
 const FRESH_FOR: Duration = Duration::from_secs(5);
@@ -33,6 +35,33 @@ enum Selection {
     Nothing,
 }
 
+/// What the end of the tab turns on again: Resume or the startup apps for this account, or a service of the
+/// whole PC.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnOn {
+    Switch(apps::Switch),
+    Pc(Part),
+}
+
+impl TurnOn {
+    fn name(self) -> &'static str {
+        match self {
+            TurnOn::Switch(switch) => switch.name(),
+            TurnOn::Pc(part) => part.name(),
+        }
+    }
+
+    fn run(self) -> Result<(), String> {
+        match self {
+            TurnOn::Switch(switch) => {
+                let them = if switch == apps::Switch::Startup { "them" } else { "it" };
+                switch.turn_on().map_err(|error| format!("Windows couldn't turn {them} on: {error}"))
+            }
+            TurnOn::Pc(part) => services::turn_on(part),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct AppsPage {
     scan: Option<Result<Scan, String>>,
@@ -47,8 +76,8 @@ pub(super) struct AppsPage {
     removal_at: Arc<AtomicUsize>,
     removal_names: Vec<String>,
     result: Option<String>,
-    /// Turning Resume or the startup apps on again.
-    turning_on: Option<Task<(apps::Switch, std::io::Result<()>)>>,
+    /// Turning Resume, the startup apps or a service on again.
+    turning_on: Option<Task<(TurnOn, Result<(), String>)>>,
 }
 
 impl App {
@@ -119,14 +148,10 @@ impl App {
         if let Some(result) = finished(&mut self.apps.turning_on) {
             match result {
                 Some((_, Ok(()))) => {}
-                Some((switch, Err(error))) => {
-                    let name = switch.name();
+                Some((what, Err(error))) => {
+                    let name = what.name();
                     applog::warning("apps", format!("Couldn't turn on {name}: {error}"));
-                    let them = if switch == apps::Switch::Startup { "them" } else { "it" };
-                    self.message(
-                        format!("Couldn't turn on {name}"),
-                        format!("Windows couldn't turn {them} on: {error}"),
-                    );
+                    self.message(format!("Couldn't turn on {name}"), error);
                 }
                 None => self.message("Couldn't turn it on", "Turning it on stopped unexpectedly."),
             }
@@ -302,8 +327,10 @@ impl App {
             _ => Vec::new(),
         };
         let mut ignore = None;
+        let (pc, account): (Vec<apps::App>, Vec<apps::App>) =
+            scan.apps.into_iter().partition(|app| app.part().is_some());
         let (recommended, others): (Vec<apps::App>, Vec<apps::App>) =
-            scan.apps.into_iter().partition(|app| app.recommended);
+            account.into_iter().partition(|app| app.recommended);
         if !recommended.is_empty() {
             ui::section(ui, "Recommended to remove", 18.0);
             ignore = ignore.or(self.app_list(ui, &recommended, !removing));
@@ -313,6 +340,14 @@ impl App {
             ui::text(ui, "Remove these only if you don't use them.", ui::regular(12.0), p.muted);
             ui.add_space(6.0);
             ignore = ignore.or(self.app_list(ui, &others, !removing));
+        }
+        if !pc.is_empty() {
+            ui::section(ui, "For the whole PC", 18.0);
+            let text = "Services and features of Windows that every account on this PC shares. Windows asks once \
+                        for administrator rights.";
+            ui::text(ui, text, ui::regular(12.0), p.muted);
+            ui.add_space(6.0);
+            ignore = ignore.or(self.app_list(ui, &pc, !removing));
         }
         if !scan.guides.is_empty() {
             ui::section(ui, "Remove in Settings", 18.0);
@@ -352,7 +387,7 @@ impl App {
             let text = "Part of Windows, so turned off for your account. Windows starts it again at the next sign-in \
                         after you turn it on."
                 .to_owned();
-            turned_off.push((apps::Switch::Resume, text));
+            turned_off.push((TurnOn::Switch(apps::Switch::Resume), text));
         }
         if !scan.startup_off.is_empty() {
             let (verb, them) = if scan.startup_off.len() == 1 { ("starts", "it") } else { ("start", "them") };
@@ -360,7 +395,10 @@ impl App {
             let text = format!(
                 "{names} no longer {verb} with Windows, and {verb} again at the next sign-in after you turn {them} on."
             );
-            turned_off.push((apps::Switch::Startup, text));
+            turned_off.push((TurnOn::Switch(apps::Switch::Startup), text));
+        }
+        for part in &scan.pc_off {
+            turned_off.push((TurnOn::Pc(*part), part.off_note().to_owned()));
         }
         if !turned_off.is_empty() {
             ui::section(ui, "Turned off", 18.0);
@@ -369,13 +407,13 @@ impl App {
             ui::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let enabled = !removing && self.apps.turning_on.is_none();
-                for (index, (switch, text)) in turned_off.iter().enumerate() {
+                for (index, (what, text)) in turned_off.iter().enumerate() {
                     if index > 0 {
                         ui.add_space(8.0);
                     }
-                    let id = Id::unique(("turn-on", switch.name()));
-                    if super::button_row(ui, id, switch.name(), text, "Turn on", Look::Secondary, enabled).clicked() {
-                        turn_on = Some(*switch);
+                    let id = Id::unique(("turn-on", what.name()));
+                    if super::button_row(ui, id, what.name(), text, "Turn on", Look::Secondary, enabled).clicked() {
+                        turn_on = Some(*what);
                     }
                 }
             });
@@ -403,16 +441,16 @@ impl App {
         if let Some(keys) = show_again {
             self.offer_again(&keys);
         }
-        if let Some(switch) = turn_on {
-            self.turn_on(switch);
+        if let Some(what) = turn_on {
+            self.turn_on(what);
         }
     }
 
-    /// Turns Resume or the startup apps on in the background.
-    fn turn_on(&mut self, switch: apps::Switch) {
+    /// Turns Resume, the startup apps or a service on in the background.
+    fn turn_on(&mut self, what: TurnOn) {
         if self.apps.turning_on.is_none() {
-            let work = move || (switch, switch.turn_on());
-            self.apps.turning_on = Some(Task::spawn(&self.ctx, &format!("turning on {}", switch.name()), work));
+            let work = move || (what, what.run());
+            self.apps.turning_on = Some(Task::spawn(&self.ctx, &format!("turning on {}", what.name()), work));
         }
     }
 
@@ -457,7 +495,10 @@ impl App {
             ("Nothing selected".to_owned(), "Tick the apps you don't use. Only your account loses them.")
         } else {
             let title = if count == 1 { "1 app selected".to_owned() } else { format!("{count} apps selected") };
+            let pc = chosen.iter().filter(|app| app.part().is_some()).count();
             let text = match count {
+                _ if pc == count => "For the whole PC, so Windows asks once for administrator rights.",
+                _ if pc > 0 => "Some are for the whole PC, so Windows asks once for administrator rights.",
                 1 if chosen[0].turns_off() => "Only your account is affected.",
                 _ => "Only your account loses them, and the Microsoft Store has them if you want one back.",
             };
