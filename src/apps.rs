@@ -9,8 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::PathBuf;
 
 use chrono::NaiveDateTime;
 use windows::ApplicationModel::PackageSignatureKind;
@@ -432,7 +431,7 @@ pub enum Switch {
     /// Windows' ads and the apps it quietly installs to promote them, for this account. Once off, it is gone
     /// from the list like a removed app.
     Ads,
-    /// Resume, for everyone on the PC, which takes administrator rights. The end of the tab turns it on again.
+    /// Resume, for this account, as its switch in Settings. The end of the tab turns it on again.
     Resume,
     /// The apps on [`crate::startup_apps`]' list that start with Windows, for this account. The end of the tab
     /// turns them on again.
@@ -469,29 +468,16 @@ impl Switch {
                             online accounts in search. Turned off for your account.";
                 (on, note.to_owned())
             }),
-            Switch::Resume => resume_state().map(|state| {
-                let note = match state {
-                    Resume::OffTheOldWay => {
-                        "Turned off by an earlier version of Update Check, which left it open to changes by programs \
-                         you run and also changed Windows' own copy of it. Turn it off again to set that right."
-                    }
-                    Resume::OffNotGivenBack => {
-                        "Turned off, but Windows' own copy of it was left to the administrators instead of given \
-                         back to Windows. Turn it off again to set that right."
-                    }
-                    Resume::On | Resume::Off => {
-                        "Continues on this PC what you had open on your phone. It is part of Windows, so it is \
-                         turned off for everyone on this PC instead of removed."
-                    }
-                };
-                (state != Resume::Off, note.to_owned())
+            Switch::Resume => resume_on().map(|on| {
+                let note = "Continues on this PC what you had open on your phone. It is part of Windows, so it is \
+                            turned off for your account instead of removed.";
+                (on, note.to_owned())
             }),
             Switch::Startup => (!startup_on.is_empty()).then(|| (true, startup_apps::note(startup_on))),
         }
     }
 
-    /// Turns it off, and of the startup apps the ones in `startup`. Resume takes administrator rights, which
-    /// Windows asks for unless the app already has them; [`declined`] tells whether the user said no.
+    /// Turns it off, and of the startup apps the ones in `startup`.
     fn turn_off(self, startup: &[&str]) -> io::Result<()> {
         match self {
             Switch::Ads => turn_off_ads(),
@@ -663,371 +649,49 @@ pub fn and_list(names: &[&str]) -> String {
 pub const RESUME: &str = "CrossDeviceResume";
 
 const RESUME_EXE: &str = "CrossDeviceResume.exe";
-/// The policy that keeps Windows from starting CrossDeviceResume.exe, as the manifest of the package it is part
-/// of names it (Connectivity/DisableCrossDeviceResume). Its definition here, with its default, shows that this
-/// version of Windows has it. Setting only the default to 1 doesn't stop Windows from starting Resume at the
-/// next sign-in, so the app sets the policy's current value as well, the one an MDM would set.
-const RESUME_POLICY: &str = r"SOFTWARE\Microsoft\PolicyManager\default\Connectivity\DisableCrossDeviceResume";
-/// The policy's current value, `DisableCrossDeviceResume`, which decides. Only administrators can write either key.
-const RESUME_CURRENT: &str = r"SOFTWARE\Microsoft\PolicyManager\current\device\Connectivity";
-const RESUME_VALUE: &str = "DisableCrossDeviceResume";
-/// Neither policy value stops Windows from starting CrossDeviceResume.exe at sign-in, and neither does Image File
-/// Execution Options, since Windows starts it as a package app. Without the file, Windows complains at every
-/// sign-in. So the app puts a program that does nothing in its place, and keeps the original beside it for Turn on.
 /// The folder of the package CrossDeviceResume.exe is part of, below the Windows folder.
 const RESUME_DIR: &str = r"SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy";
-/// The original's name while the stub stands in for it.
-const RESUME_ORIGINAL: &str = "CrossDeviceResume.exe.original";
-/// The stub's name until it takes the original's place, and its name on the way out when Resume is turned on again.
-const RESUME_NEW: &str = "CrossDeviceResume.exe.new";
-const RESUME_OLD: &str = "CrossDeviceResume.exe.stub";
-/// The folder the stub is checked in before it comes into the package's folder. Only administrators may read it, as
-/// the stub comes from the user's temporary folder, where a program could put a link to any file in its place.
-const RESUME_CHECK: &str = "CrossDeviceResume.exe.check";
-/// The switch for it in Settings, which on its own leaves CrossDeviceResume.exe running.
+/// The switch for it in Settings, for this account.
 const RESUME_SETTING: &str = r"Software\Microsoft\Windows\CurrentVersion\CrossDeviceResume\Configuration";
+const RESUME_ALLOWED: &str = "IsResumeAllowed";
 
-/// A program that does nothing and ends at once, which stands in for CrossDeviceResume.exe while Resume is turned
-/// off. Its source is `tools/noop.rs`. The app tells it from the original by its length alone, so it stays as it is.
-const NOOP_EXE: &[u8] = include_bytes!("../assets/noop.exe");
-
-/// The files of the swap.
-struct ResumeFiles {
-    /// CrossDeviceResume.exe: the original, or the stub.
-    exe: PathBuf,
-    /// The original while the stub stands in for it. Only administrators can write the package's folder.
-    original: PathBuf,
-    /// Where earlier versions of the app kept the original.
-    earlier: Option<PathBuf>,
+/// Whether Resume is on for this account: none where Windows doesn't have it. Settings only writes its switch
+/// once Resume has started for the account, and until then it is on.
+fn resume_on() -> Option<bool> {
+    let exe = system::windows_dir().join(RESUME_DIR).join(RESUME_EXE);
+    exe.exists().then(|| system::reg_dword(Hive::CurrentUser, RESUME_SETTING, RESUME_ALLOWED) != Some(0))
 }
 
-impl ResumeFiles {
-    fn of_windows() -> Self {
-        let folder = system::windows_dir().join(RESUME_DIR);
-        Self {
-            exe: folder.join(RESUME_EXE),
-            original: folder.join(RESUME_ORIGINAL),
-            earlier: system::program_data_dir().map(|dir| dir.join("UpdateCheck").join(RESUME_ORIGINAL)),
-        }
-    }
-
-    fn beside(&self, name: &str) -> PathBuf {
-        self.exe.with_file_name(name)
-    }
-
-    /// Whether the stub in place is one an earlier version of the app put there. Those wrote it into
-    /// CrossDeviceResume.exe, and so into Windows' own copy in WinSxS, kept no original beside it, and left the file
-    /// to the user's account, so that any program the user runs could change it. The stub this version puts in place
-    /// belongs to the administrators.
-    fn stub_of_earlier_version(&self) -> bool {
-        !self.original.exists()
-            && !system::owned_by_trusted_installer(&self.exe)
-            && !system::owned_by_administrators(&self.exe)
-    }
-
-    /// Whether the original beside the stub wasn't given back to Windows, as version 0.2.129 couldn't. It is one
-    /// file with Windows' own copy in WinSxS, so that copy is left to the administrators too.
-    fn original_not_given_back(&self) -> bool {
-        self.original.exists() && !system::owned_by_trusted_installer(&self.original)
-    }
-}
-
-/// Whether CrossDeviceResume.exe is the stub.
-fn resume_is_stub(exe: &Path) -> bool {
-    std::fs::metadata(exe).is_ok_and(|meta| meta.len() == NOOP_EXE.len() as u64)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Resume {
-    On,
-    Off,
-    /// Off, the way an earlier version of the app turned it off, which turning it off again sets right.
-    OffTheOldWay,
-    /// Off, but the original wasn't given back to Windows, which turning it off again does.
-    OffNotGivenBack,
-}
-
-/// Whether Resume is on: none where Windows doesn't have it. Only the file counts, as the policy doesn't stop it.
-fn resume_state() -> Option<Resume> {
-    let files = ResumeFiles::of_windows();
-    if resume_is_stub(&files.exe) {
-        return Some(if files.stub_of_earlier_version() {
-            Resume::OffTheOldWay
-        } else if files.original_not_given_back() {
-            Resume::OffNotGivenBack
-        } else {
-            Resume::Off
-        });
-    }
-    (files.exe.exists() && system::reg_key_exists(Hive::LocalMachine, RESUME_POLICY)).then_some(Resume::On)
-}
-
-/// Turns Resume on or off for the PC, and the switch in Settings with it. Windows asks for administrator rights
-/// unless the app already has them; [`declined`] tells whether the user said no.
+/// Turns Resume on or off for this account, as its switch in Settings does.
 fn set_resume(on: bool) -> io::Result<()> {
-    let files = ResumeFiles::of_windows();
-    let stub = std::env::temp_dir().join(format!("UpdateCheck-noop-{}.exe", std::process::id()));
-    let swap = match (on, resume_is_stub(&files.exe)) {
-        (false, false) if files.exe.exists() => {
-            std::fs::write(&stub, NOOP_EXE)?;
-            Some(turn_off_chain(&files, &stub, &AS_ADMINISTRATOR))
-        }
-        (false, true) if files.stub_of_earlier_version() => {
-            let earlier = files.earlier.as_deref().filter(|earlier| kept_by_administrators(earlier));
-            if earlier.is_some() {
-                std::fs::write(&stub, NOOP_EXE)?;
-            }
-            Some(turn_off_again_chain(&files, earlier, &stub, &AS_ADMINISTRATOR))
-        }
-        (false, true) if files.original_not_given_back() => Some(give_back_chain(&files.original, &AS_ADMINISTRATOR)),
-        (true, true) if files.original.exists() => Some(turn_on_chain(&files, &AS_ADMINISTRATOR)),
-        (true, true) => match files.earlier.as_deref().filter(|earlier| kept_by_administrators(earlier)) {
-            Some(earlier) => Some(put_back_chain(&files, earlier, &AS_ADMINISTRATOR)),
-            None => return Err(io::Error::other("the original CrossDeviceResume.exe isn't there to put back")),
-        },
-        // As it should be already, or not there.
-        _ => None,
-    };
-    let result = run_as_administrator(on, swap.as_deref());
-    if swap.is_some() && !on {
-        let _ = std::fs::remove_file(&stub);
-    }
-    result?;
-    if swap.is_some() && resume_is_stub(&files.exe) == on {
-        let still = if on { "the stub" } else { "the original" };
-        return Err(io::Error::other(format!("CrossDeviceResume.exe is still {still}")));
-    }
-    if !on && files.stub_of_earlier_version() {
-        return Err(io::Error::other("CrossDeviceResume.exe still belongs to your account, not to Windows"));
-    }
-    if !on && files.original_not_given_back() {
-        return Err(io::Error::other("the original CrossDeviceResume.exe wasn't given back to Windows"));
-    }
-    // Settings only has the switch once Resume has started for this account; the file is what counts.
-    if system::reg_key_exists(Hive::CurrentUser, RESUME_SETTING)
-        && let Err(error) = system::set_reg_dword(Hive::CurrentUser, RESUME_SETTING, "IsResumeAllowed", u32::from(on))
-    {
-        applog::warning("apps", format!("Couldn't set the switch for Resume in Settings: {error}"));
-    }
-    Ok(())
+    system::create_reg_dword(Hive::CurrentUser, RESUME_SETTING, RESUME_ALLOWED, u32::from(on))
 }
 
-/// Sets the policy's current value and its default, then swaps the files, with cmd.exe as administrator, without
-/// a window, so Windows asks only once. An app that runs as administrator already isn't asked.
-fn run_as_administrator(on: bool, swap: Option<&str>) -> io::Result<()> {
-    let data = u32::from(!on);
-    let reg = tool("reg.exe");
-    // The policy keys have no space in them, so cmd.exe needs no quotes for them.
-    let add =
-        |key: &str, value: &str| format!(r"{reg} add HKLM\{key} /v {value} /t REG_DWORD /d {data} /f /reg:64 >nul");
-    let policy = format!("{} && {} || exit 3", add(RESUME_CURRENT, RESUME_VALUE), add(RESUME_POLICY, "value"));
-    let chain = match swap {
-        Some(swap) => format!("{policy} & {swap}"),
-        None => policy,
-    };
-    // cmd.exe reads %name% as a variable even in quotes, and only a folder's name could bring one in.
-    if chain.contains('%') {
-        return Err(io::Error::other("a folder's name has a % in it, which cmd.exe can't take"));
-    }
-    match system::run_elevated(&system::system32("cmd.exe"), &cmd_line(&chain), Duration::from_secs(30)) {
-        Ok(Some(0)) => Ok(()),
-        Ok(Some(2)) => {
-            applog::warning("apps", format!("Swapped {RESUME_EXE}, but couldn't give the original back to Windows"));
-            Ok(())
-        }
-        Ok(Some(3)) => Err(io::Error::other("Windows didn't take the policy for Resume")),
-        Ok(Some(code)) => Err(io::Error::other(format!("{RESUME_EXE} couldn't be swapped (exit code {code})"))),
-        Ok(None) => Err(io::Error::other("cmd.exe didn't finish within 30 seconds")),
-        Err(code) => Err(io::Error::from_raw_os_error(code as i32)),
+/// Ends CrossDeviceResume.exe while Resume is off for this account. Windows starts it at every sign-in whatever
+/// the switch says, and neither a policy nor a stand-in program stops that: its package runs only the programs
+/// its signed catalog lists. So the app ends it whenever it starts, as it does at sign-in.
+pub fn end_resume_if_off() {
+    if resume_on() == Some(false) {
+        end_resume();
     }
 }
 
-/// How the chains take the package's files over and give them back. Its files belong to TrustedInstaller, and
-/// administrators may only read them, so as administrator the chains take a file over for the administrators and
-/// then give it back. The tests, which needn't run as administrator, take the files over for the user instead.
-struct Owners<'a> {
-    /// takeown's switches.
-    take: &'a str,
-    /// Whose a file is given back to, as icacls names it.
-    owner: &'a str,
-}
-
-const AS_ADMINISTRATOR: Owners<'static> = Owners { take: "/a /f", owner: TRUSTED_INSTALLER };
-const TRUSTED_INSTALLER: &str = "*S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
-const ADMINISTRATORS: &str = "*S-1-5-32-544";
-const SYSTEM: &str = "*S-1-5-18";
-const USERS: &str = "*S-1-5-32-545";
-/// All app packages and all restricted ones, which may run the original, so they may run the stub too.
-const APP_PACKAGES: &str = "*S-1-15-2-1:RX *S-1-15-2-2:RX";
-
-impl Owners<'_> {
-    /// Takes the file over and lets the administrators change it.
-    fn take(&self, file: &str) -> String {
-        let (takeown, icacls) = (tool("takeown.exe"), tool("icacls.exe"));
-        format!("{takeown} {} {file} >nul && {icacls} {file} /grant {ADMINISTRATORS}:F >nul", self.take)
+/// Ends the copy of CrossDeviceResume.exe of this session; copies of others signed in end when they sign out.
+fn end_resume() {
+    if let Err(error) = system::end_processes(RESUME_EXE) {
+        applog::warning("apps", format!("Couldn't end {RESUME_EXE}: {error}"));
     }
-
-    /// Gives the file back with the rights the package's other files have: its owner may change it, and everyone
-    /// else, the administrators too, may only read and run it. icacls first drops whatever the file allowed besides,
-    /// as a file left to the user's account by earlier versions of the app may allow anything. Windows' files also
-    /// let the package's own apps read and run them under a condition, which icacls can't write; they may anyway.
-    /// The owner is set while the administrators may still change the file: once they may only read it, Windows
-    /// doesn't let them pass it on any more.
-    fn give_back(&self, file: &str) -> String {
-        let icacls = tool("icacls.exe");
-        format!(
-            "{icacls} {file} /reset >nul && {icacls} {file} /setowner {owner} >nul \
-             && {icacls} {file} /grant:r {owner}:F {ADMINISTRATORS}:RX {SYSTEM}:RX {USERS}:RX {APP_PACKAGES} >nul \
-             && {icacls} {file} /inheritance:r >nul",
-            owner = self.owner,
-        )
-    }
-}
-
-/// A program in System32, quoted for cmd.exe.
-fn tool(name: &str) -> String {
-    quoted(&system::system32(name))
-}
-
-fn quoted(path: &Path) -> String {
-    format!("\"{}\"", path.display())
-}
-
-/// cmd.exe's command line for `chain`: without the AutoRun commands of the registry or delayed expansion, and
-/// with the quotes in the chain kept as they are.
-fn cmd_line(chain: &str) -> String {
-    format!(r#"/d /v:off /s /c "{chain}""#)
-}
-
-/// The stub's SHA-256, as certutil prints it.
-fn stub_sha256() -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(NOOP_EXE).iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// Puts the stub in place of the original, which stays beside it under another name. CrossDeviceResume.exe is one
-/// file with Windows' own copy of it in WinSxS, so writing the stub into it would change that copy too, while a
-/// rename leaves it as it is. The stub is checked against its SHA-256 where only administrators can read or write,
-/// and only then gets the rights of the package's folder. Exit code 1 if nothing changed, 2 if the stub is in place
-/// but the original wasn't given back.
-fn turn_off_chain(files: &ResumeFiles, stub: &Path, owners: &Owners) -> String {
-    let (exe, original, new) = (quoted(&files.exe), quoted(&files.original), quoted(&files.beside(RESUME_NEW)));
-    let (check, checked) = (quoted(&files.beside(RESUME_CHECK)), quoted(&files.beside(RESUME_CHECK).join(RESUME_NEW)));
-    let (stub, certutil, findstr, icacls) =
-        (quoted(stub), tool("certutil.exe"), tool("findstr.exe"), tool("icacls.exe"));
-    // An original kept from before Windows updated Resume is older than the one in place. Should it stay, the
-    // rename below fails.
-    let stale = match files.original.exists() {
-        true => format!("{} && del /f /q {original} & ", owners.take(&original)),
-        false => String::new(),
-    };
-    let clean_up = format!("del /f /q {new} >nul 2>&1 & rd /s /q {check} >nul 2>&1");
-    format!(
-        "{clean_up} & {stale}({private} && copy /y {stub} {checked} >nul \
-         && {certutil} -hashfile {checked} SHA256 | {findstr} /x /i /l {hash} >nul \
-         && move /y {checked} {new} >nul && {icacls} {new} /reset >nul && {icacls} {new} /grant {APP_PACKAGES} >nul \
-         && {take} && ren {exe} {RESUME_ORIGINAL} && ren {new} {RESUME_EXE} \
-         || ((if not exist {exe} ren {original} {RESUME_EXE}) & {clean_up} & {give_exe} & exit 1)) \
-         & rd /s /q {check} >nul 2>&1 & ({give_original} || exit 2)",
-        private = private_folder(&check, owners),
-        hash = stub_sha256(),
-        take = owners.take(&exe),
-        give_exe = owners.give_back(&exe),
-        give_original = owners.give_back(&original),
-    )
-}
-
-/// Makes a folder that only the administrators, Windows and the files' owner may read or write, and what is made in
-/// it gets the same rights. icacls gets the rights in quotes, as their brackets would end a group of cmd.exe's.
-fn private_folder(folder: &str, owners: &Owners) -> String {
-    let icacls = tool("icacls.exe");
-    format!(
-        r#"md {folder} && {icacls} {folder} /inheritance:r /grant:r "{ADMINISTRATORS}:(OI)(CI)F" "{SYSTEM}:(OI)(CI)F" "{}:(OI)(CI)F" >nul"#,
-        owners.owner,
-    )
-}
-
-/// Puts the original back in place of the stub. Exit code 1 if nothing changed, 2 if the original is back but
-/// wasn't given back.
-fn turn_on_chain(files: &ResumeFiles, owners: &Owners) -> String {
-    let (exe, original, old) = (quoted(&files.exe), quoted(&files.original), quoted(&files.beside(RESUME_OLD)));
-    format!(
-        "del /f /q {old} >nul 2>&1 & ({take} && ren {exe} {RESUME_OLD} && ren {original} {RESUME_EXE} \
-         || ((if not exist {exe} ren {old} {RESUME_EXE}) & {give_original} & exit 1)) \
-         & del /f /q {old} >nul 2>&1 & ({give_exe} || exit 2)",
-        take = owners.take(&original),
-        give_original = owners.give_back(&original),
-        give_exe = owners.give_back(&exe),
-    )
-}
-
-/// Writes the original that earlier versions of the app kept in ProgramData back into CrossDeviceResume.exe. They
-/// made it the stub by writing the stub into it, and with it into Windows' own copy in WinSxS, which this mends.
-/// Exit codes as for [`turn_on_chain`].
-fn put_back_chain(files: &ResumeFiles, earlier: &Path, owners: &Owners) -> String {
-    format!("{} & ({} || exit 2)", put_back(files, earlier, owners), owners.give_back(&quoted(&files.exe)))
-}
-
-/// Puts the original back as [`put_back_chain`] does, but leaves it to the administrators.
-fn put_back(files: &ResumeFiles, earlier: &Path, owners: &Owners) -> String {
-    let exe = quoted(&files.exe);
-    let folder = earlier.parent().map(quoted).unwrap_or_default();
-    format!(
-        "({take} && copy /y {earlier} {exe} >nul || ({give_exe} & exit 1)) \
-         & del /f /q {earlier} >nul 2>&1 & rd {folder} >nul 2>&1",
-        earlier = quoted(earlier),
-        take = owners.take(&exe),
-        give_exe = owners.give_back(&exe),
-    )
-}
-
-/// Sets right what an earlier version of the app left when it turned Resume off: puts the original it kept back,
-/// which mends Windows' own copy, and turns Resume off again the way this version does, which gives the original
-/// back to Windows. Without that original, it only gives the stub back. Exit code 1 if nothing changed; once the
-/// original is back, as for [`turn_off_chain`].
-fn turn_off_again_chain(files: &ResumeFiles, earlier: Option<&Path>, stub: &Path, owners: &Owners) -> String {
-    match earlier {
-        Some(earlier) => format!("{} & {}", put_back(files, earlier, owners), turn_off_chain(files, stub, owners)),
-        None => give_back_chain(&files.exe, owners),
-    }
-}
-
-/// Takes the file over and gives it back. Exit code 1 if that failed.
-fn give_back_chain(file: &Path, owners: &Owners) -> String {
-    let file = quoted(file);
-    format!("{} && {} || exit 1", owners.take(&file), owners.give_back(&file))
-}
-
-/// Whether the original an earlier version kept can be put back: it and its folder belong to the administrators,
-/// as that version made them, so no one without administrator rights put them there. Neither is a link.
-fn kept_by_administrators(earlier: &Path) -> bool {
-    let original =
-        std::fs::symlink_metadata(earlier).is_ok_and(|meta| meta.is_file() && meta.len() != NOOP_EXE.len() as u64);
-    let folder = earlier.parent().filter(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()));
-    original && folder.is_some_and(system::owned_by_administrators) && system::owned_by_administrators(earlier)
-}
-
-/// Whether setting Resume failed because the user said no to administrator rights.
-pub fn declined(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(system::ERROR_CANCELLED as i32)
 }
 
 /// Turns a part of Windows off, and of the startup apps the ones in `startup`. For Resume, it also ends
-/// CrossDeviceResume.exe, which Windows then no longer starts.
+/// CrossDeviceResume.exe.
 fn turn_off(switch: Switch, startup: &[&str]) -> Outcome {
     if let Err(error) = switch.turn_off(startup) {
         applog::warning("apps", format!("Couldn't turn off {}: {error}", switch.name()));
-        return Outcome::NotRemoved(match declined(&error) {
-            true => "It needs administrator rights, and Windows didn't get them.".to_owned(),
-            false => format!("Windows couldn't turn it off: {error}"),
-        });
+        return Outcome::NotRemoved(format!("Windows couldn't turn it off: {error}"));
     }
     if switch == Switch::Resume {
-        // This ends the copy of this session only, even with administrator rights; copies of others signed in
-        // end when they sign out.
-        if let Err(error) = system::end_processes(RESUME_EXE) {
-            applog::warning("apps", format!("Couldn't end {RESUME_EXE}: {error}"));
-        }
+        end_resume();
     }
     Outcome::TurnedOff
 }
@@ -1677,368 +1341,5 @@ mod tests {
         assert!(!in_eea("US") && !in_eea("GB") && !in_eea("CH") && !in_eea(""));
         assert_eq!(region_code(94).as_deref(), Some("DE"));
         assert_eq!(region_code(244).as_deref(), Some("US"));
-    }
-
-    // The swap of CrossDeviceResume.exe, in a folder of its own and as the user, who owns the files there.
-
-    const ORIGINAL: &[u8] = b"MZ the original CrossDeviceResume.exe";
-
-    struct Swap {
-        root: PathBuf,
-        files: ResumeFiles,
-        /// Windows' own copy, the same file as CrossDeviceResume.exe as long as nothing wrote into it.
-        store: PathBuf,
-        stub: PathBuf,
-        owner: String,
-    }
-
-    impl Swap {
-        fn new(name: &str, exe: &[u8]) -> Self {
-            let root = std::env::temp_dir().join(format!("update-check-test-{name}-{}", crate::state::new_id()));
-            let (package, winsxs) = (root.join("package"), root.join("winsxs"));
-            std::fs::create_dir_all(&package).unwrap();
-            std::fs::create_dir_all(&winsxs).unwrap();
-            let store = winsxs.join(RESUME_EXE);
-            std::fs::write(&store, exe).unwrap();
-            let files =
-                ResumeFiles { exe: package.join(RESUME_EXE), original: package.join(RESUME_ORIGINAL), earlier: None };
-            std::fs::hard_link(&store, &files.exe).unwrap();
-            let stub = root.join("noop.exe");
-            std::fs::write(&stub, NOOP_EXE).unwrap();
-            system::give_to_user(&root);
-            Self { root, files, store, stub, owner: system::user_sid() }
-        }
-
-        fn owners(&self) -> Owners<'_> {
-            Owners { take: "/f", owner: &self.owner }
-        }
-
-        /// How the rules name the user: by the SID, or by a short name such as LA for the built-in Administrator,
-        /// as whom the tests run on GitHub's machines.
-        fn owner_in_rules(&self) -> String {
-            let probe = self.root.join("probe");
-            std::fs::write(&probe, b"").unwrap();
-            let status = std::process::Command::new(system::system32("icacls.exe"))
-                .arg(&probe)
-                .args(["/inheritance:r", "/grant:r", &format!("{}:F", self.owner)])
-                .stdout(std::process::Stdio::null())
-                .status()
-                .unwrap();
-            assert!(status.success());
-            let rules = rules(&probe);
-            std::fs::remove_file(&probe).unwrap();
-            rules.rsplit(";;;").next().unwrap().trim_end_matches(')').to_owned()
-        }
-
-        fn turn_off(&self) -> i32 {
-            run(&turn_off_chain(&self.files, &self.stub, &self.owners()))
-        }
-
-        fn turn_on(&self) -> i32 {
-            run(&turn_on_chain(&self.files, &self.owners()))
-        }
-
-        fn left(&self, name: &str) -> bool {
-            self.files.beside(name).exists()
-        }
-    }
-
-    impl Drop for Swap {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
-
-    fn read(path: &Path) -> Vec<u8> {
-        std::fs::read(path).unwrap_or_default()
-    }
-
-    /// Runs the chain as the app does, only not as administrator. Returns cmd.exe's exit code.
-    ///
-    /// The cmd.exe started as administrator gets the user's environment, in which COMSPEC may name any program,
-    /// and cmd.exe starts a side of a pipe that isn't a program of its own, such as `echo`, with that one. Here
-    /// COMSPEC names none, so a chain that needed it would fail.
-    fn run(chain: &str) -> i32 {
-        use std::os::windows::process::CommandExt;
-        let output = std::process::Command::new(system::system32("cmd.exe"))
-            .raw_arg(cmd_line(chain))
-            .env("COMSPEC", r"C:\no such folder\cmd.exe")
-            .creation_flags(system::CREATE_NO_WINDOW)
-            .output()
-            .unwrap();
-        let code = output.status.code().unwrap();
-        if code != 0 {
-            eprintln!("{chain}\nexit code {code}: {}", String::from_utf8_lossy(&output.stderr));
-        }
-        code
-    }
-
-    /// The stub writing into CrossDeviceResume.exe once wrote it into Windows' own copy in WinSxS as well.
-    #[test]
-    fn resume_is_turned_off_and_on_without_touching_windows_copy() {
-        let swap = Swap::new("resume-swap", ORIGINAL);
-        assert_eq!(swap.turn_off(), 0);
-        assert_eq!(read(&swap.files.exe), NOOP_EXE);
-        assert_eq!(read(&swap.files.original), ORIGINAL);
-        assert_eq!(read(&swap.store), ORIGINAL);
-        assert!(!swap.left(RESUME_NEW) && !swap.left(RESUME_CHECK));
-
-        assert_eq!(swap.turn_on(), 0);
-        assert_eq!(read(&swap.files.exe), ORIGINAL);
-        assert_eq!(read(&swap.store), ORIGINAL);
-        assert!(!swap.files.original.exists() && !swap.left(RESUME_OLD));
-    }
-
-    #[test]
-    fn a_stub_that_isnt_the_app_s_own_is_never_put_in_place() {
-        let swap = Swap::new("resume-other-stub", ORIGINAL);
-        std::fs::write(&swap.stub, b"MZ something else").unwrap();
-        assert_eq!(swap.turn_off(), 1);
-        assert_eq!(read(&swap.files.exe), ORIGINAL);
-        assert!(!swap.files.original.exists() && !swap.left(RESUME_NEW) && !swap.left(RESUME_CHECK));
-    }
-
-    /// The stub comes from the user's temporary folder, where a program could put a link to any file in its place.
-    /// It is checked where only the administrators may read it, and gets the package folder's rights once it is
-    /// checked.
-    #[test]
-    fn the_stub_is_checked_where_only_administrators_can_read_it() {
-        let swap = Swap::new("resume-check", ORIGINAL);
-        let (folder, owner) = (swap.files.beside(RESUME_CHECK), swap.owner_in_rules());
-        let checked = folder.join(RESUME_NEW);
-        let private = private_folder(&quoted(&folder), &swap.owners());
-        assert_eq!(run(&format!("{private} && copy /y {} {} >nul", quoted(&swap.stub), quoted(&checked))), 0);
-        assert!(rules(&folder).starts_with("D:P"), "{}", rules(&folder));
-        for path in [&folder, &checked] {
-            let rules = rules(path);
-            assert_eq!(rules.matches("(A;").count(), 3, "{rules}");
-            for sid in ["BA", "SY", owner.as_str()] {
-                assert!(rules.contains(&format!("FA;;;{sid})")), "{sid} in {rules}");
-            }
-        }
-
-        // Users may read the files in the package's folder, the stub too once it is in place.
-        let status = std::process::Command::new(system::system32("icacls.exe"))
-            .arg(swap.files.exe.parent().unwrap())
-            .args(["/grant", "*S-1-5-32-545:(OI)RX"])
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success());
-        // What an earlier try left is cleaned up first.
-        assert_eq!(swap.turn_off(), 0);
-        assert_eq!(read(&swap.files.exe), NOOP_EXE);
-        assert!(!swap.left(RESUME_CHECK) && !swap.left(RESUME_NEW));
-        assert!(rules(&swap.files.exe).contains("(A;ID;0x1200a9;;;BU)"), "{}", rules(&swap.files.exe));
-    }
-
-    #[test]
-    fn an_original_that_cant_move_stays_in_place() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let swap = Swap::new("resume-locked", ORIGINAL);
-        // Open without letting anyone rename it.
-        let locked = std::fs::OpenOptions::new().read(true).share_mode(1).open(&swap.files.exe).unwrap();
-        assert_eq!(swap.turn_off(), 1);
-        drop(locked);
-        assert_eq!(read(&swap.files.exe), ORIGINAL);
-        assert!(!swap.files.original.exists() && !swap.left(RESUME_NEW) && !swap.left(RESUME_CHECK));
-    }
-
-    #[test]
-    fn the_stub_goes_back_when_the_original_cant_move() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let swap = Swap::new("resume-locked-original", ORIGINAL);
-        assert_eq!(swap.turn_off(), 0);
-        let locked = std::fs::OpenOptions::new().read(true).share_mode(1).open(&swap.files.original).unwrap();
-        assert_eq!(swap.turn_on(), 1);
-        drop(locked);
-        assert_eq!(read(&swap.files.exe), NOOP_EXE);
-        assert_eq!(read(&swap.files.original), ORIGINAL);
-        assert!(!swap.left(RESUME_OLD));
-    }
-
-    #[test]
-    fn the_original_goes_back_when_the_stub_cant_take_its_place() {
-        let swap = Swap::new("resume-stuck-stub", ORIGINAL);
-        let package = swap.files.exe.parent().unwrap().to_owned();
-        let icacls = |path: &Path, args: &[&str]| {
-            let status = std::process::Command::new(system::system32("icacls.exe"))
-                .arg(path)
-                .args(args)
-                .stdout(std::process::Stdio::null())
-                .status()
-                .unwrap();
-            assert!(status.success(), "icacls {} {args:?}", path.display());
-        };
-        // The original keeps what it may; whatever the folder gets from now on, nothing new in it may be renamed.
-        icacls(&swap.files.exe, &["/inheritance:d"]);
-        icacls(&package, &["/deny", &format!("{}:(DC)", swap.owner)]);
-        icacls(&package, &["/deny", &format!("{}:(OI)(IO)(DE)", swap.owner)]);
-        let code = swap.turn_off();
-        icacls(&package, &["/remove:d", &swap.owner, "/t"]);
-        assert_eq!(code, 1);
-        assert_eq!(read(&swap.files.exe), ORIGINAL);
-        assert_eq!(read(&swap.store), ORIGINAL);
-        assert!(!swap.files.original.exists());
-    }
-
-    /// Windows put a newer CrossDeviceResume.exe in place of the stub, so the original kept is the older one.
-    #[test]
-    fn an_original_kept_from_before_an_update_makes_way() {
-        let swap = Swap::new("resume-updated", ORIGINAL);
-        std::fs::write(&swap.files.original, b"MZ an older CrossDeviceResume.exe").unwrap();
-        assert_eq!(swap.turn_off(), 0);
-        assert_eq!(read(&swap.files.exe), NOOP_EXE);
-        assert_eq!(read(&swap.files.original), ORIGINAL);
-    }
-
-    /// Earlier versions wrote the stub into CrossDeviceResume.exe, and so into Windows' copy, and kept the original
-    /// in ProgramData.
-    #[test]
-    fn the_original_kept_by_earlier_versions_mends_windows_copy() {
-        let swap = Swap::new("resume-earlier", NOOP_EXE);
-        let folder = swap.root.join("ProgramData").join("UpdateCheck");
-        std::fs::create_dir_all(&folder).unwrap();
-        let earlier = folder.join(RESUME_ORIGINAL);
-        std::fs::write(&earlier, ORIGINAL).unwrap();
-        assert_eq!(run(&put_back_chain(&swap.files, &earlier, &swap.owners())), 0);
-        assert_eq!(read(&swap.files.exe), ORIGINAL);
-        assert_eq!(read(&swap.store), ORIGINAL);
-        assert!(!folder.exists());
-        // A user's own file would never be put back, nor a missing one.
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(&earlier, ORIGINAL).unwrap();
-        system::give_to_user(&folder);
-        assert!(!kept_by_administrators(&earlier));
-        assert!(!kept_by_administrators(&folder.join("missing")));
-    }
-
-    /// The rules of a file, as SDDL: one (A;…) for each rule that allows something. icacls keeps them in a file.
-    fn rules(path: &Path) -> String {
-        let saved = path.with_extension("rules");
-        let status = std::process::Command::new(system::system32("icacls.exe"))
-            .arg(path)
-            .arg("/save")
-            .arg(&saved)
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let bytes = std::fs::read(&saved).unwrap();
-        std::fs::remove_file(&saved).unwrap();
-        let wide: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
-        let text = String::from_utf16_lossy(&wide);
-        text.lines().nth(1).unwrap_or_default().to_owned()
-    }
-
-    /// Lets everyone change the file, as any program could do with a file of the user's.
-    fn open_to_everyone(path: &Path) {
-        let status = std::process::Command::new(system::system32("icacls.exe"))
-            .arg(path)
-            .args(["/grant", "*S-1-1-0:F"])
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success() && rules(path).contains(";;;WD)"), "{}", rules(path));
-    }
-
-    /// The rules the package's other files have, and nothing besides: nothing inherited from the folder either.
-    fn assert_given_back(swap: &Swap, path: &Path) {
-        let rules = rules(path);
-        assert!(rules.starts_with("D:P"), "{rules}");
-        let owner = swap.owner_in_rules();
-        let owner = owner.as_str();
-        for sid in [owner, "BA", "SY", "BU", "AC", "S-1-15-2-2"] {
-            let access = if sid == owner { "FA" } else { "0x1200a9" };
-            assert!(rules.contains(&format!("(A;;{access};;;{sid})")), "{sid} in {rules}");
-        }
-        assert_eq!(rules.matches("(A;").count(), 6, "{rules}");
-    }
-
-    #[test]
-    fn a_file_given_back_allows_nothing_it_allowed_before() {
-        let swap = Swap::new("resume-rules", ORIGINAL);
-        open_to_everyone(&swap.files.exe);
-        assert_eq!(swap.turn_off(), 0);
-        // The original, and Windows' copy with it, as they are one file.
-        assert_given_back(&swap, &swap.files.original);
-        open_to_everyone(&swap.files.original);
-        assert_eq!(swap.turn_on(), 0);
-        assert_given_back(&swap, &swap.files.exe);
-        assert_eq!(read(&swap.store), ORIGINAL);
-    }
-
-    /// Earlier versions left the stub, and Windows' copy with it, to the user's account, where any program could
-    /// open it to everyone. Turning Resume off again puts the original back and turns it off as this version does.
-    #[test]
-    fn resume_turned_off_the_old_way_is_turned_off_again() {
-        let swap = Swap::new("resume-old-way", NOOP_EXE);
-        let folder = swap.root.join("ProgramData").join("UpdateCheck");
-        std::fs::create_dir_all(&folder).unwrap();
-        let earlier = folder.join(RESUME_ORIGINAL);
-        std::fs::write(&earlier, ORIGINAL).unwrap();
-        open_to_everyone(&swap.files.exe);
-        assert!(swap.files.stub_of_earlier_version());
-
-        let chain = turn_off_again_chain(&swap.files, Some(&earlier), &swap.stub, &swap.owners());
-        assert_eq!(run(&chain), 0);
-        assert_eq!(read(&swap.files.exe), NOOP_EXE);
-        assert_eq!(read(&swap.files.original), ORIGINAL);
-        assert_eq!(read(&swap.store), ORIGINAL);
-        assert!(!folder.exists() && !swap.left(RESUME_NEW));
-        assert_given_back(&swap, &swap.files.original);
-        assert!(!swap.files.stub_of_earlier_version());
-    }
-
-    /// Without the original an earlier version kept, the stub is only given back.
-    #[test]
-    fn a_stub_of_an_earlier_version_without_its_original_is_given_back() {
-        let swap = Swap::new("resume-old-way-alone", NOOP_EXE);
-        open_to_everyone(&swap.files.exe);
-        assert_eq!(run(&turn_off_again_chain(&swap.files, None, &swap.stub, &swap.owners())), 0);
-        assert_eq!(read(&swap.files.exe), NOOP_EXE);
-        assert_given_back(&swap, &swap.files.exe);
-        // Neither Windows' own programs nor a stub with the original beside it are one an earlier version left.
-        let windows =
-            ResumeFiles { exe: system::system32("cmd.exe"), original: swap.root.join("missing"), earlier: None };
-        assert!(!windows.stub_of_earlier_version());
-        let made_here = ResumeFiles { exe: swap.files.exe.clone(), original: swap.store.clone(), earlier: None };
-        assert!(!made_here.stub_of_earlier_version());
-    }
-
-    /// Version 0.2.129 left the original to the administrators. Turning Resume off again gives it back, and with it
-    /// Windows' copy, as they are one file.
-    #[test]
-    fn an_original_not_given_back_is_given_back() {
-        let swap = Swap::new("resume-not-given-back", ORIGINAL);
-        assert_eq!(swap.turn_off(), 0);
-        open_to_everyone(&swap.files.original);
-        // The tests' files belong to the user, not to TrustedInstaller, as Windows' own programs do.
-        assert!(swap.files.original_not_given_back());
-        assert_eq!(run(&give_back_chain(&swap.files.original, &swap.owners())), 0);
-        assert_given_back(&swap, &swap.files.original);
-        assert_eq!(read(&swap.files.exe), NOOP_EXE);
-        assert_eq!(read(&swap.store), ORIGINAL);
-        let windows = ResumeFiles { exe: swap.files.exe.clone(), original: system::system32("cmd.exe"), earlier: None };
-        assert!(!windows.original_not_given_back());
-        let none = ResumeFiles { exe: swap.files.exe.clone(), original: swap.root.join("missing"), earlier: None };
-        assert!(!none.original_not_given_back());
-    }
-
-    /// As administrators, the chains may change a file only until it is given back, when they may just read it.
-    /// Windows then no longer lets them pass it to TrustedInstaller, so the owner is set before that.
-    #[test]
-    fn a_file_gets_its_owner_before_the_administrators_lose_their_rights() {
-        let chain = AS_ADMINISTRATOR.give_back("\"file\"");
-        let at = |part: &str| chain.find(part).unwrap_or_else(|| panic!("{part} in {chain}"));
-        assert!(at("/reset") < at("/setowner"), "{chain}");
-        assert!(at("/setowner") < at("/grant:r"), "{chain}");
-        assert!(at("/setowner") < at("/inheritance:r"), "{chain}");
-    }
-
-    #[test]
-    fn the_stub_is_checked_by_its_sha256() {
-        assert_eq!(stub_sha256().len(), 64);
-        assert!(stub_sha256().bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
     }
 }

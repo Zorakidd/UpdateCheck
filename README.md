@@ -88,8 +88,9 @@ so you see at a glance which steps matter this week.
   your Microsoft or work account in search. It is recommended, and once off it is gone from the list like a
   removed app.
 - **Resume**, which continues on the PC what you had open on your phone, is part of Windows and can't be
-  removed. Ticking it turns it off for everyone on the PC, which takes administrator rights, so
-  `CrossDeviceResume.exe` no longer runs in the background. **Turn on** at the end of the tab brings it back.
+  removed. Ticking it turns it off for your account, as its switch in Settings does, and ends
+  `CrossDeviceResume.exe`. Windows starts that again at every sign-in anyway, so the app ends it each time it
+  starts with Windows. **Turn on** at the end of the tab brings it back.
 - **Startup apps** lists which of Discord, Steam, Spotify, Ubisoft Connect, OneDrive, Microsoft Teams and
   Microsoft Edge start with Windows, which makes signing in slower. Ticking it turns them off at startup, as
   Task Manager does: they stay installed and still open when you start them. OneDrive is left alone while
@@ -179,8 +180,8 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   Policy Preferences, an Intune script or any other way of setting a registry value, to roll out new
   versions yourself. The app then never contacts GitHub, and Settings says that your organization keeps it
   up to date.
-- **Rights.** Nothing needs administrator rights except Check system files, Repair Windows, Clear DNS cache, Reset a USB
-  drive and turning Resume off or on, which ask through UAC. The reminder is a per-user sign-in entry (`HKCU\...\Run`) and a per-user
+- **Rights.** Nothing needs administrator rights except Check system files, Repair Windows, Clear DNS cache and Reset a USB
+  drive, which ask through UAC. The reminder is a per-user sign-in entry (`HKCU\...\Run`) and a per-user
   Task Scheduler task, `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users
   on one PC each have their own. They are re-registered if the .exe moves. Apps are only ever removed for
   the signed-in user. **Windows ads** sets `SilentInstalledAppsEnabled`, `OemPreInstalledAppsEnabled` and
@@ -194,19 +195,13 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `HKCU\...\CurrentVersion\Explorer\StartupApproved\Run` (`03 00 00 00` and the time, `02` and zeros to turn
   it on); for a Store app's startup task, `State` under `HKCU\Software\Classes\Local Settings\...\AppModel\
   SystemAppData\<package family>\<task>` (`1` off, `2` on). The entries it turned off are listed in
-  `startup-apps.txt` beside the checklist. Turning off Resume sets the policy `Connectivity/DisableCrossDeviceResume` to `1` with
-  `reg.exe`, both its current value (`HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\Connectivity`,
-  `DisableCrossDeviceResume`) and its default (`...\PolicyManager\default\Connectivity\DisableCrossDeviceResume`,
-  `value`). The policy alone doesn't stop Windows from starting it, and without the file Windows complains at
-  every sign-in, so it also puts a program that does nothing (`tools/noop.rs`) in place of
-  `C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\CrossDeviceResume.exe`. The original is
-  renamed to `CrossDeviceResume.exe.original` in the same folder, not overwritten: it is the same file as
-  Windows' own copy in WinSxS. The stub is checked against its SHA-256 before it goes in, and the original is
-  given back to TrustedInstaller afterwards. **Turn on** sets both policy values to `0` and renames the original
-  back. Versions up to 0.2.66 wrote the stub into the file, and with it into the copy in WinSxS, and kept the
-  original in `%ProgramData%\UpdateCheck`; **Turn on** writes that original back, which mends the copy in WinSxS
-  too. Version 0.2.129 left the original to the administrators; **Turn off** gives it back to TrustedInstaller.
-  A Windows update or `sfc /scannow` may restore the original file. **Clean up** under Free up space
+  `startup-apps.txt` beside the checklist. **Resume** sets `IsResumeAllowed` in
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\CrossDeviceResume\Configuration` to `0` (`1` to turn it on),
+  the value Settings writes. Neither that nor the policy `Connectivity/DisableCrossDeviceResume` keeps Windows
+  from starting `CrossDeviceResume.exe` at sign-in, and nothing can stand in for the program: its package
+  (`MicrosoftWindows.Client.CBS`) uses Trusted Launch, so Windows only runs the programs its signed catalog
+  lists and refuses any other with "The parameter is incorrect". So while the value is `0`, the app ends the
+  process at every start. **Clean up** under Free up space
   deletes the files in `%TEMP%` created, changed and last opened more than a day ago, and the folders that
   leaves empty. It doesn't follow links, and leaves `%TEMP%` alone unless it is a folder named `Temp` or `Tmp`,
   or one inside it.

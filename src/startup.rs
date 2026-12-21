@@ -73,6 +73,8 @@ impl Host for Windows {}
 /// Start the app: open the checklist, or with `check_only` only when this week's check still needs a reminder.
 /// `open` shows the window and returns when it is closed.
 pub fn run(check_only: bool, open: impl FnOnce(State, PathBuf, bool) -> Result<(), String>) -> ExitCode {
+    // Windows starts Resume at every sign-in, even when it is off, and this runs right after.
+    crate::apps::end_resume_if_off();
     let path = state::data_file();
     let now = state::local_now();
     let lock = system::claim_single_instance();

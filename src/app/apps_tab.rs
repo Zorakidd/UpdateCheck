@@ -47,7 +47,7 @@ pub(super) struct AppsPage {
     removal_at: Arc<AtomicUsize>,
     removal_names: Vec<String>,
     result: Option<String>,
-    /// Turning Resume or the startup apps on again. Resume may wait for the user to give administrator rights.
+    /// Turning Resume or the startup apps on again.
     turning_on: Option<Task<(apps::Switch, std::io::Result<()>)>>,
 }
 
@@ -119,7 +119,6 @@ impl App {
         if let Some(result) = finished(&mut self.apps.turning_on) {
             match result {
                 Some((_, Ok(()))) => {}
-                Some((_, Err(error))) if apps::declined(&error) => {}
                 Some((switch, Err(error))) => {
                     let name = switch.name();
                     applog::warning("apps", format!("Couldn't turn on {name}: {error}"));
@@ -350,8 +349,8 @@ impl App {
         let mut turn_on = None;
         let mut turned_off = Vec::new();
         if scan.resume_off {
-            let text = "Part of Windows, so turned off for everyone on this PC. Windows starts it again at the next \
-                        sign-in after you turn it on."
+            let text = "Part of Windows, so turned off for your account. Windows starts it again at the next sign-in \
+                        after you turn it on."
                 .to_owned();
             turned_off.push((apps::Switch::Resume, text));
         }
@@ -409,8 +408,7 @@ impl App {
         }
     }
 
-    /// Turns Resume or the startup apps on in the background, since Windows may first ask for administrator
-    /// rights for Resume.
+    /// Turns Resume or the startup apps on in the background.
     fn turn_on(&mut self, switch: apps::Switch) {
         if self.apps.turning_on.is_none() {
             let work = move || (switch, switch.turn_on());
@@ -459,12 +457,8 @@ impl App {
             ("Nothing selected".to_owned(), "Tick the apps you don't use. Only your account loses them.")
         } else {
             let title = if count == 1 { "1 app selected".to_owned() } else { format!("{count} apps selected") };
-            // Parts of Windows are turned off instead, Resume for the whole PC.
-            let resume = chosen.iter().any(|app| app.switch() == Some(apps::Switch::Resume));
-            let text = match (count, resume) {
-                (1, true) => "Resume is turned off for everyone on this PC. You can turn it on again here.",
-                (_, true) => "Resume is turned off for everyone on this PC, the rest only for your account.",
-                (1, false) if chosen[0].turns_off() => "Only your account is affected.",
+            let text = match count {
+                1 if chosen[0].turns_off() => "Only your account is affected.",
                 _ => "Only your account loses them, and the Microsoft Store has them if you want one back.",
             };
             (title, text)

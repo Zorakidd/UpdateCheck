@@ -184,101 +184,6 @@ pub fn program_files_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
 }
 
-/// The folder programs keep data in for all users, normally C:\ProgramData.
-pub fn program_data_dir() -> Option<PathBuf> {
-    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramData)
-}
-
-/// Whether the file belongs to the Administrators group or to Windows, so no user could have put it there
-/// without administrator rights. A file a user makes belongs to the user.
-pub fn owned_by_administrators(path: &Path) -> bool {
-    use windows_sys::Win32::Security::{IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid};
-    owner_is(path, |owner| {
-        // SAFETY: `owner` is a SID that stays valid during the call.
-        unsafe {
-            IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 || IsWellKnownSid(owner, WinLocalSystemSid) != 0
-        }
-    })
-}
-
-/// Whether the file belongs to TrustedInstaller, as the programs Windows brings do.
-pub fn owned_by_trusted_installer(path: &Path) -> bool {
-    use windows_sys::Win32::Security::{AllocateAndInitializeSid, EqualSid, FreeSid, PSID, SECURITY_NT_AUTHORITY};
-    // NT SERVICE\TrustedInstaller: S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464.
-    let [a, b, c, d, e, f] = [80, 956_008_885, 3_418_522_649, 1_831_038_044, 1_853_292_631, 2_271_478_464];
-    let mut trusted_installer: PSID = std::ptr::null_mut();
-    // SAFETY: The authority is a constant, six of the eight parts are used, and the out-parameter is a local.
-    if unsafe { AllocateAndInitializeSid(&SECURITY_NT_AUTHORITY, 6, a, b, c, d, e, f, 0, 0, &mut trusted_installer) }
-        == 0
-    {
-        return false;
-    }
-    let owned = owner_is(path, |owner| {
-        // SAFETY: Both are SIDs that stay valid during the call.
-        unsafe { EqualSid(owner, trusted_installer) != 0 }
-    });
-    // SAFETY: The SID came from AllocateAndInitializeSid and is freed only here.
-    unsafe { FreeSid(trusted_installer) };
-    owned
-}
-
-/// The user's SID, as icacls names an owner: `*S-1-5-21-…`.
-#[cfg(test)]
-pub fn user_sid() -> String {
-    let output = Command::new(system32("whoami.exe")).args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
-    let line = String::from_utf8_lossy(&output.stdout);
-    let sid = line.trim().rsplit(',').next().unwrap().trim_matches('"');
-    assert!(sid.starts_with("S-1-"), "{line}");
-    format!("*{sid}")
-}
-
-/// Gives the files to the user, and with a folder all files in it, as if the user had made them without
-/// administrator rights. What a program with administrator rights makes, as the tests on GitHub's machines do,
-/// belongs to the administrators.
-#[cfg(test)]
-pub fn give_to_user(path: &Path) {
-    let status = Command::new(system32("icacls.exe"))
-        .arg(path)
-        .args(["/setowner", &user_sid(), "/t", "/q"])
-        .stdout(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success(), "icacls {} /setowner", path.display());
-}
-
-/// Whether the owner of the file passes `check`, which gets it as a SID that stays valid while it runs.
-fn owner_is(path: &Path, check: impl FnOnce(windows_sys::Win32::Security::PSID) -> bool) -> bool {
-    use windows_sys::Win32::Security::{
-        GetFileSecurityW, GetSecurityDescriptorOwner, OWNER_SECURITY_INFORMATION, PSID,
-    };
-    let path = wide(path);
-    let mut needed = 0u32;
-    // Asked with no room, Windows tells how much the owner takes.
-    // SAFETY: The path ends with a zero, and the null buffer comes with a length of 0.
-    unsafe { GetFileSecurityW(path.as_ptr(), OWNER_SECURITY_INFORMATION, std::ptr::null_mut(), 0, &mut needed) };
-    if needed == 0 {
-        return false;
-    }
-    // In u64s, for the alignment the descriptor needs.
-    let mut descriptor = vec![0u64; (needed as usize).div_ceil(8)];
-    let size = (descriptor.len() * 8) as u32;
-    // SAFETY: The buffer holds `size` bytes, aligned to 8, and the path ends with a zero.
-    let read = unsafe {
-        GetFileSecurityW(path.as_ptr(), OWNER_SECURITY_INFORMATION, descriptor.as_mut_ptr().cast(), size, &mut needed)
-    };
-    let mut owner: PSID = std::ptr::null_mut();
-    let mut defaulted = 0;
-    if read == 0
-        // SAFETY: GetFileSecurityW filled in the descriptor, and both out-parameters are locals.
-        || unsafe { GetSecurityDescriptorOwner(descriptor.as_mut_ptr().cast(), &mut owner, &mut defaulted) } == 0
-        || owner.is_null()
-    {
-        return false;
-    }
-    // `owner` points into `descriptor`, which is neither changed nor dropped before the function returns.
-    check(owner)
-}
-
 /// Where an open file really is, links and mounted folders on the way followed. `volume` is how the path begins:
 /// with its drive letter for VOLUME_NAME_DOS, as [`std::fs::canonicalize`] gives it, with the volume's
 /// \\?\Volume{…} name for VOLUME_NAME_GUID, or with its device for VOLUME_NAME_NT.
@@ -1355,24 +1260,6 @@ pub fn window_height(designed: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// ProgramData belongs to SYSTEM, and the programs in System32 to TrustedInstaller, which isn't one of them.
-    #[test]
-    fn files_of_administrators_are_told_from_others() {
-        assert!(owned_by_administrators(&program_data_dir().unwrap()));
-        assert!(!owned_by_administrators(&system32("cmd.exe")));
-        assert!(!owned_by_administrators(&system32("no such file.exe")));
-        assert!(owned_by_trusted_installer(&system32("cmd.exe")));
-        assert!(!owned_by_trusted_installer(&program_data_dir().unwrap()));
-        assert!(!owned_by_trusted_installer(&system32("no such file.exe")));
-        // A file the user makes.
-        let own = std::env::temp_dir().join(format!("update-check-test-owner-{}", crate::state::new_id()));
-        std::fs::write(&own, b"").unwrap();
-        give_to_user(&own);
-        let owned = (owned_by_trusted_installer(&own), owned_by_administrators(&own));
-        std::fs::remove_file(&own).unwrap();
-        assert_eq!(owned, (false, false));
-    }
 
     #[test]
     fn a_console_runs_a_program_until_its_command_ends() {

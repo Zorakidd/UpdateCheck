@@ -1431,8 +1431,8 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             }
             if switches.contains(&apps::Switch::Resume) {
                 notes.push(
-                    "Resume is turned off for everyone on this PC, so Windows asks for administrator rights. The end of \
-                     the Apps tab turns it on again."
+                    "Resume is turned off for your account, as its switch in Settings does. The end of the Apps tab \
+                     turns it on again."
                         .to_owned(),
                 );
             }
