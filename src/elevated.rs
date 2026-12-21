@@ -1,0 +1,162 @@
+//! Running a PowerShell script as administrator, for the few things only an administrator can change. Windows
+//! asks once per script. The script goes on PowerShell's command line, so nothing can swap it on its way, and
+//! what it has to say comes back through a file this app made and keeps open.
+
+use std::fs::File;
+use std::hash::{BuildHasher, Hasher};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::system;
+
+/// The longest script that goes on the command line. ShellExecute takes about 2,000 characters in all, and
+/// PowerShell's own path and switches come before the script.
+pub const LONGEST_SCRIPT: usize = 1500;
+
+/// Text in PowerShell's single quotes, where only a single quote needs escaping, by doubling it. PowerShell
+/// takes the curly ones for single quotes too, as in a folder named O’Brien, so they are doubled as well.
+pub fn quote(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('\'');
+    for char in text.chars() {
+        if matches!(char, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(char);
+        }
+        quoted.push(char);
+    }
+    quoted.push('\'');
+    quoted
+}
+
+/// What every script starts with. The first folder PSModulePath names is in the user's Documents, where any
+/// program could put a module of the same name as one of Windows' for PowerShell to load as administrator, so
+/// modules come from Windows' own folder only.
+pub const PREAMBLE: &str = r"$env:PSModulePath=$PSHOME+'\Modules';";
+
+/// PowerShell's command line for the script, which is one word in double quotes, so spaces in it stay as they
+/// are. The script has no double quotes of its own.
+pub fn parameters(script: &str) -> String {
+    format!(r#"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "{script}""#)
+}
+
+/// A new, empty file with a name nobody can guess, in `folder`, for the script's messages, made here and to be
+/// kept open until the script is done. The script, as administrator, then writes into the file this app made:
+/// while it is open, nothing can rename or delete it, or the folders it is in, to put a link to some other file
+/// in its place. `purpose` goes in its name, such as "usb".
+pub fn message_file(folder: &Path, purpose: &str) -> std::io::Result<(PathBuf, File)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u128(
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos()),
+    );
+    hasher.write_u32(std::process::id());
+    let path = folder.join(format!("UpdateCheck-{purpose}-{:016x}.txt", hasher.finish()));
+    // Never a file, or a link, that is there already. Shared for the script's writing, but not for deleting.
+    let file = File::options()
+        // Making a file needs `write` here, but reading is all the handle is for.
+        .write(true)
+        .create_new(true)
+        .access_mode(FILE_GENERIC_READ)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&path)?;
+    Ok((path, file))
+}
+
+/// What the script wrote into its message file, without a mark before UTF-8 if there is one.
+pub fn read_message(file: &mut File) -> String {
+    let mut bytes = Vec::new();
+    let _ = file.read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_owned()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ran {
+    /// The script's exit code, and what it wrote into its message file.
+    Done(u32, String),
+    /// The user said no to administrator rights.
+    Cancelled,
+    /// Still running after the time it was given. Its message file stays open, and in its place, for as long as
+    /// this app runs, since the script may yet write to it.
+    TimedOut,
+}
+
+/// Runs the script `script` makes, as administrator, and waits up to `timeout` for it. `script` gets the path
+/// of the message file. `Err` says why it couldn't start.
+pub fn run(purpose: &str, timeout: Duration, script: impl FnOnce(&Path) -> String) -> Result<Ran, String> {
+    let (message_path, mut message_file) =
+        message_file(&std::env::temp_dir(), purpose).map_err(|error| error.to_string())?;
+    let script = script(&message_path);
+    let result = if script.len() > LONGEST_SCRIPT {
+        Err(None)
+    } else {
+        system::run_elevated(&system::powershell(), &parameters(&script), timeout).map_err(Some)
+    };
+    let ran = match result {
+        Ok(Some(code)) => Ok(Ran::Done(code, read_message(&mut message_file))),
+        Ok(None) => {
+            std::mem::forget(message_file);
+            return Ok(Ran::TimedOut);
+        }
+        Err(Some(system::ERROR_CANCELLED)) => Ok(Ran::Cancelled),
+        Err(Some(error)) => Err(system::error_text(error)),
+        Err(None) => Err(format!("the script is {} characters long, more than Windows takes", script.len())),
+    };
+    drop(message_file);
+    let _ = std::fs::remove_file(&message_path);
+    ran
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_of_single_quote_is_doubled() {
+        assert_eq!(quote("plain"), "'plain'");
+        assert_eq!(quote("O'Brien"), "'O''Brien'");
+        assert_eq!(quote("O\u{2019}Brien"), "'O\u{2019}\u{2019}Brien'");
+        assert_eq!(
+            quote("\u{2018}\u{201A}\u{201B}'\u{2019}"),
+            "'\u{2018}\u{2018}\u{201A}\u{201A}\u{201B}\u{201B}''\u{2019}\u{2019}'"
+        );
+        assert_eq!(quote(""), "''");
+    }
+
+    #[test]
+    fn the_script_is_one_word_on_the_command_line() {
+        assert_eq!(parameters("exit 0"), r#"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "exit 0""#);
+        assert!(!PREAMBLE.contains('"'));
+    }
+
+    #[test]
+    fn the_message_file_is_made_new_and_stays_in_place_while_open() {
+        let (path, mut file) = message_file(&std::env::temp_dir(), "test").unwrap();
+        let (other, second) = message_file(&std::env::temp_dir(), "test").unwrap();
+        drop(second);
+        std::fs::remove_file(&other).unwrap();
+        assert_ne!(path, other);
+        assert!(path.file_name().unwrap().to_string_lossy().starts_with("UpdateCheck-test-"));
+        // A file that is there already, or a link in its place, is never taken.
+        assert!(File::options().write(true).create_new(true).open(&path).is_err());
+        // The script can write into it, but nothing can move or delete it until it is closed.
+        std::fs::write(&path, "\u{feff}Zugriff verweigert").unwrap();
+        let moved = std::fs::rename(&path, path.with_extension("old"));
+        let deleted = std::fs::remove_file(&path);
+        let message = read_message(&mut file);
+        drop(file);
+        let _ = std::fs::remove_file(path.with_extension("old"));
+        let _ = std::fs::remove_file(&path);
+        assert!(moved.is_err() && deleted.is_err(), "{moved:?} {deleted:?}");
+        assert_eq!(message, "Zugriff verweigert");
+        assert!(!path.exists());
+    }
+
+    /// A script too long for the command line never reaches Windows, so nothing asks for administrator rights.
+    #[test]
+    fn a_script_too_long_is_refused_before_windows_asks() {
+        let result = run("test", Duration::from_secs(1), |_| "x".repeat(LONGEST_SCRIPT + 1));
+        assert!(result.as_ref().is_err_and(|error| error.contains("characters long")), "{result:?}");
+    }
+}

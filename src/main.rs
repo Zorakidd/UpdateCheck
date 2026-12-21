@@ -8,6 +8,7 @@ mod app;
 mod applog;
 mod apps;
 mod devices;
+mod elevated;
 mod graphics;
 mod hardware;
 mod http;
