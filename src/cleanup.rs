@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::Shell::{
 
 use crate::temp_files::{self, Age, Tally};
 use crate::tidy::{Control, Group, Item, Preview};
-use crate::{applog, apps, changes, sandbox, system};
+use crate::{applog, changes, sandbox, system};
 
 /// Less than this isn't worth a button.
 pub const WORTH_IT: u64 = 1024 * 1024;
@@ -391,7 +391,6 @@ pub fn run(items: &[Item]) -> Result<String, String> {
 }
 
 fn clean(journal: &changes::Journal, roots: &Roots, items: &[Item]) -> Tally {
-    let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
     let mut all = Tally::default();
     for item in items {
         let tally = match item.id.as_str() {
@@ -402,12 +401,13 @@ fn clean(journal: &changes::Journal, roots: &Roots, items: &[Item]) -> Tally {
             }
         };
         applog::info("cleanup", format!("{}: deleted {} bytes, {} left", item.id, tally.deleted, tally.left()));
+        // Each right away, so what is gone is written down even if the app is closed before the rest is done.
+        if tally.deleted > 0 {
+            let detail = format!("Freed {}.", system::size(tally.deleted));
+            journal.note(&format!("Cleaned up: {}", item.name), &detail, "The files are deleted for good.");
+        }
         all.found += tally.found;
         all.deleted += tally.deleted;
-    }
-    if all.deleted > 0 {
-        let detail = format!("Freed {}.", system::size(all.deleted));
-        journal.note(&format!("Cleaned up: {}", apps::and_list(&names)), &detail, "The files are deleted for good.");
     }
     all
 }
@@ -481,6 +481,13 @@ mod tests {
 
         assert_eq!(clean(&journal, &roots, &[crashes.item(0)]), Tally::default());
         assert_eq!(journal.list().unwrap().len(), 1, "nothing deleted, nothing to write down");
+
+        // Only what really went is named, each for itself.
+        file(&dumps.join("old.dmp"), 5, 8 * DAY);
+        let other = PLACES.iter().find(|place| place.id != crashes.id).unwrap();
+        assert_eq!(clean(&journal, &roots, &[other.item(0), crashes.item(0)]).deleted, 5);
+        let titles: Vec<String> = journal.list().unwrap().into_iter().map(|change| change.title).collect();
+        assert_eq!(titles, ["Cleaned up: Crash reports"; 2]);
     }
 
     #[test]

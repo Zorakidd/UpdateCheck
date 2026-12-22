@@ -13,8 +13,8 @@ use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAM
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FileDispositionInfo, FileDispositionInfoEx, SetFileInformationByHandle, VOLUME_NAME_DOS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FileDispositionInfo, FileDispositionInfoEx,
+    SetFileInformationByHandle, VOLUME_NAME_DOS,
 };
 
 /// Files this new may belong to an installer that is still running, or one waiting for a restart, even when
@@ -136,11 +136,12 @@ fn before(time: &io::Result<SystemTime>, cutoff: SystemTime) -> bool {
 /// Deletes a file, read-only too, as Storage Sense does, or a folder if it is empty, as long as it is still in
 /// `inside` and no link once it is open. A folder on the way may have become a link since it was looked at, and
 /// the path would follow it out of the temp folder; what is open is what gets deleted. On a drive that only
-/// knows the older way to delete, a read-only file stays.
+/// knows the older way to delete, a read-only file stays. So does what any program has open, even one that would
+/// let others delete it: it still needs the file.
 fn delete_inside(inside: &Path, path: &Path) -> io::Result<()> {
     let file = File::options()
         .access_mode(DELETE | FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .share_mode(0)
         // The link itself rather than where it leads, and a folder as well as a file.
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)?;
@@ -268,6 +269,21 @@ pub mod tests {
     }
 
     /// A folder that became a link after the walk looked into it leads no deletion out of the temp folder.
+    #[test]
+    fn what_a_program_has_open_stays() {
+        let dir = crate::state::tests::temp_dir("temp-files-open");
+        let path = dir.join("open.tmp");
+        file(&path, 3, Duration::from_secs(60));
+        let inside = fs::canonicalize(&*dir).unwrap();
+        // Read, write and delete: whoever opened it wouldn't mind.
+        let open = File::options().read(true).share_mode(7).open(&path).unwrap();
+        assert!(delete_inside(&inside, &path).is_err());
+        assert!(path.exists());
+        drop(open);
+        delete_inside(&inside, &path).unwrap();
+        assert!(!path.exists());
+    }
+
     #[test]
     fn nothing_is_deleted_through_a_folder_that_became_a_link() {
         let root = std::env::temp_dir().join(format!("update-check-test-temp-swap-{}", std::process::id()));
