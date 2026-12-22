@@ -98,7 +98,7 @@ so you see at a glance which steps matter this week.
   of the tab brings back the ones turned off here.
 - **For the whole PC** lists services, scheduled tasks and optional features of Windows that most PCs never
   need: Telemetry (recommended), Program Compatibility Assistant, Intel's ME WMI provider, the location
-  service (only on PCs without a battery, as laptops need it for the time zone and Find my device), Windows'
+  service (only on desktop PCs, as laptops need it for the time zone and Find my device), Windows'
   AI components (set to start only when a feature asks for them), the search for a mobile data modem, Work
   Folders and SMB Direct. They belong to every account, so Windows asks once for administrator rights,
   however many are ticked. Services and tasks are turned off, and **Turn on** at the end of the tab brings

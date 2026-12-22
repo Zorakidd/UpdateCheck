@@ -68,7 +68,7 @@ struct Spec {
     name: &'static str,
     note: &'static str,
     recommended: bool,
-    /// Whether only PCs without a battery are offered it.
+    /// Whether only desktop PCs are offered it.
     desktop_only: bool,
     services: &'static [Service],
     /// Below \Microsoft\Windows\ in Task Scheduler.
@@ -223,6 +223,10 @@ impl Part {
 
 const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
 const TASKS: &str = r"\Microsoft\Windows\";
+const BIOS: &str = r"HARDWARE\DESCRIPTION\System\BIOS";
+/// The kinds of case SMBIOS has for PCs that stay in one place: desktops and towers, all-in-ones, servers and
+/// mini PCs.
+const DESKTOP_CASES: [u32; 12] = [3, 4, 5, 6, 7, 13, 15, 16, 17, 23, 24, 35];
 /// What Windows says of the battery of a PC that has none.
 const NO_BATTERY: u8 = 128;
 
@@ -249,11 +253,11 @@ fn is_on(spec: &Spec, pieces: &Pieces) -> Option<bool> {
     (!states.is_empty()).then(|| states.contains(&true))
 }
 
-/// The parts this PC has and whether each is on. Location is left out on a PC with a battery, or one Windows
-/// can't say, as a laptop needs it on the way.
+/// The parts this PC has and whether each is on. Location is left out unless the PC is surely a desktop, as a
+/// laptop needs it on the way.
 pub fn scan() -> Vec<(Part, bool)> {
-    let battery = has_battery();
-    let parts: Vec<Part> = Part::all().filter(|part| !(part.spec().desktop_only && battery)).collect();
+    let desktop = is_desktop(system::reg_dword(Hive::LocalMachine, BIOS, "EnclosureType"), has_battery());
+    let parts: Vec<Part> = Part::all().filter(|part| desktop || !part.spec().desktop_only).collect();
     let paths: Vec<String> =
         parts.iter().flat_map(|part| part.spec().tasks).map(|task| format!("{TASKS}{task}")).collect();
     let mut tasks = tasks_enabled(&paths).into_iter();
@@ -279,6 +283,14 @@ fn feature_there(feature: &Feature) -> bool {
     system::system32(feature.file).exists()
 }
 
+/// Whether the PC is a desktop, by the case its maker put into the BIOS. No battery alone doesn't make it one, as
+/// a laptop's can be taken out, and a PC that doesn't say its case could be a laptop.
+fn is_desktop(case: Option<u32>, battery: bool) -> bool {
+    // The highest bit says whether the case has a lock.
+    !battery && case.is_some_and(|case| DESKTOP_CASES.contains(&(case & 0x7F)))
+}
+
+/// Whether there is a battery, or Windows can't say.
 fn has_battery() -> bool {
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     // SAFETY: A plain struct, which the call fills in.
@@ -550,6 +562,21 @@ mod tests {
     }
 
     #[test]
+    fn a_laptop_without_its_battery_is_no_desktop() {
+        // A tower, one with a lock, an all-in-one and a mini PC.
+        for case in [3, 0x80 | 7, 13, 35] {
+            assert!(is_desktop(Some(case), false), "{case}");
+            assert!(!is_desktop(Some(case), true), "{case} with a battery");
+        }
+        // Portable, laptop, notebook, handheld, sub notebook, tablet, convertible and detachable, and cases the
+        // maker calls other or unknown.
+        for case in [8, 9, 10, 0x80 | 10, 11, 14, 30, 31, 32, 1, 2, 0] {
+            assert!(!is_desktop(Some(case), false), "{case}");
+        }
+        assert!(!is_desktop(None, false));
+    }
+
+    #[test]
     fn a_part_is_on_while_any_piece_of_it_is() {
         let telemetry = part("DiagTrack").spec();
         let pieces = |start: Option<u32>, tasks: [Option<bool>; 4]| Pieces {
@@ -652,7 +679,8 @@ mod tests {
     #[test]
     #[ignore]
     fn read_this_pc() {
-        println!("battery: {}", has_battery());
+        let case = system::reg_dword(Hive::LocalMachine, BIOS, "EnclosureType");
+        println!("case: {case:?}, battery: {}, desktop: {}", has_battery(), is_desktop(case, has_battery()));
         for (part, on) in scan() {
             println!("{:<24} {on}", part.key());
         }

@@ -104,7 +104,7 @@ The installed packages and the services were also checked on a Windows 11 Pro 26
 | Telemetry (recommended) | `DiagTrack` Disabled; tasks `Customer Experience Improvement Program\Consolidator`, `UsbCeip`, `Feedback\Siuf\DmClient`, `DmClientOnScenarioDownload` off | As WinUtil and Sophia do. Windows Insider builds stop working. Nothing else changes. |
 | Program Compatibility Assistant | `PcaSvc` Disabled | It runs all the time, with about 17 MB of private memory, and only warns about old programs after they ran. |
 | Intel ME WMI provider | `WMIRegistrationService` Disabled | Only company PC management reads it, and its provider logs WMI event 63 at every start. |
-| Location service | `lfsvc` Disabled | Only offered on PCs without a battery. A laptop needs it for the automatic time zone and Find my device. |
+| Location service | `lfsvc` Disabled | Only offered on desktop PCs: the case type in the BIOS (`HKLM\HARDWARE\DESCRIPTION\System\BIOS`, `EnclosureType`) has to be a desktop's and there must be no battery, so a laptop with its battery out isn't taken for one. A laptop needs it for the automatic time zone and Find my device. |
 | Windows AI components | `WSAIFabricSvc` Manual | As Win11Debloat does. It still starts when an AI feature needs it. |
 | Mobile broadband search | task `WwanSvc\OobeDiscovery` off | Only PCs with a SIM card need it. |
 | Work Folders | feature `WorkFolders-Client` removed | Syncs with a company's file server. |
