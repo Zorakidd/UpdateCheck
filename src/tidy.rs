@@ -1,18 +1,22 @@
 //! What the Tidy up tab offers, by area: things to turn off, remove or clean up, each with what happens, what it
 //! brings, what it costs and the way back, so the window can say all of it before anything is done.
 
-use crate::options;
+use crate::{autostart, cleanup, options, system};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Area {
+    Space,
+    Startup,
     Privacy,
 }
 
 impl Area {
-    pub const ALL: [Area; 1] = [Area::Privacy];
+    pub const ALL: [Area; 3] = [Area::Space, Area::Startup, Area::Privacy];
 
     pub fn title(self) -> &'static str {
         match self {
+            Area::Space => "Space",
+            Area::Startup => "Startup",
             Area::Privacy => "Privacy",
         }
     }
@@ -20,6 +24,13 @@ impl Area {
     /// What the area's page says at the top.
     pub fn intro(self) -> &'static str {
         match self {
+            Area::Space => {
+                "What piles up by itself and may go, with the room it takes. Files in use and recent ones stay."
+            }
+            Area::Startup => {
+                "Programs that open by themselves when you sign in. The fewer, the sooner the PC is ready and the more \
+                 memory stays free. These are the same switches as in Task Manager."
+            }
             Area::Privacy => {
                 "What Windows notes down about you or shows you unasked. These are the same switches as in Windows' \
                  Settings, for your account only."
@@ -35,6 +46,8 @@ pub struct Preview {
     pub gain: String,
     pub cost: String,
     pub back: String,
+    /// What happens when it is turned on again.
+    pub on: String,
     /// It can't be undone.
     pub lasting: bool,
     /// Windows asks for administrator rights.
@@ -45,6 +58,32 @@ pub struct Preview {
 pub enum Control {
     /// On or off right now.
     Switch(bool),
+    /// Something to clean up, with its size in bytes.
+    Clean(u64),
+    /// Shown, but never offered to be changed.
+    Fixed,
+}
+
+/// The advice on an item, which is also the heading it is under. It doesn't depend on whether it is on, so nothing
+/// jumps to another place when it is turned off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    Off,
+    Choice,
+    Keep,
+}
+
+impl Group {
+    pub const ALL: [Group; 3] = [Group::Off, Group::Choice, Group::Keep];
+
+    pub fn title(self, area: Area) -> &'static str {
+        match self {
+            Group::Off if area == Area::Space => "Safe to delete",
+            Group::Off => "Best turned off",
+            Group::Choice => "Your choice",
+            Group::Keep => "Better left on",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,21 +92,37 @@ pub struct Item {
     pub name: String,
     /// What it is, in a sentence or two.
     pub about: String,
+    /// What was measured on this PC just now, or empty.
+    pub fact: String,
     pub control: Control,
-    /// Turning it off suits almost everyone, so it is among those turned off together.
-    pub recommended: bool,
+    pub group: Group,
     pub preview: Preview,
 }
 
 impl Item {
     pub fn on(&self) -> bool {
-        self.control == Control::Switch(true)
+        match self.control {
+            Control::Switch(on) => on,
+            Control::Clean(size) => size >= cleanup::WORTH_IT,
+            Control::Fixed => false,
+        }
+    }
+
+    pub fn size(&self) -> u64 {
+        if let Control::Clean(size) = self.control { size } else { 0 }
+    }
+
+    /// On or worth cleaning up, and turning it off suits almost everyone, so it is among those turned off together.
+    pub fn recommended(&self) -> bool {
+        self.on() && self.group == Group::Off
     }
 }
 
 /// What there is in an area right now. It may take a while, so not on the window's thread.
 pub fn look(area: Area) -> Result<Vec<Item>, String> {
     match area {
+        Area::Space => Ok(cleanup::items()),
+        Area::Startup => Ok(autostart::items()),
         Area::Privacy => Ok(options::items(area)),
     }
 }
@@ -75,7 +130,27 @@ pub fn look(area: Area) -> Result<Vec<Item>, String> {
 /// The area in a line on the overview.
 pub fn headline(area: Area, items: &[Item]) -> String {
     let on = items.iter().filter(|item| item.on()).count();
+    let recommended = items.iter().filter(|item| item.recommended()).count();
     match (area, on) {
+        (Area::Space, _) => {
+            let safe: u64 = items.iter().filter(|item| item.recommended()).map(Item::size).sum();
+            let more = items.iter().filter(|item| item.on()).map(Item::size).sum::<u64>() - safe;
+            match (safe, more) {
+                (0, 0) => "Nothing worth cleaning up.".to_owned(),
+                (_, 0) => format!("{} is safe to delete.", system::size(safe)),
+                (0, _) => format!("{} could go if you like.", system::size(more)),
+                _ => format!("{} is safe to delete, {} more is your choice.", system::size(safe), system::size(more)),
+            }
+        }
+        (Area::Startup, 0) => "Nothing you could turn off starts with Windows.".to_owned(),
+        (Area::Startup, _) => {
+            let programs = if on == 1 { "1 program starts".to_owned() } else { format!("{on} programs start") };
+            match recommended {
+                0 => format!("{programs} with Windows."),
+                1 => format!("{programs} with Windows, 1 is best turned off."),
+                _ => format!("{programs} with Windows, {recommended} are best turned off."),
+            }
+        }
         (Area::Privacy, 0) => "Everything listed here is off.".to_owned(),
         (Area::Privacy, 1) => "1 thing is on that you can turn off.".to_owned(),
         (Area::Privacy, _) => format!("{on} things are on that you can turn off."),
@@ -85,6 +160,8 @@ pub fn headline(area: Area, items: &[Item]) -> String {
 /// Does it: turns the items on or off. Returns what to say about it.
 pub fn run(area: Area, items: &[Item], on: bool) -> Result<String, String> {
     match area {
+        Area::Space => cleanup::run(items),
+        Area::Startup => autostart::run(items, on),
         Area::Privacy => options::run(items, on),
     }
 }
@@ -102,7 +179,7 @@ pub fn points(items: &[Item], on: bool) -> Vec<Point> {
     let point = |label: &str, text: String| Point { label: label.to_owned(), text, warn: false };
     let mut points = Vec::new();
     if on {
-        points.push(point("What happens", "Windows does this again.".to_owned()));
+        points.push(point("What happens", joined(items, |item| &item.preview.on)));
         points.push(point("What it is", joined(items, |item| &item.about)));
         points.push(point("Way back", "Turn it off here again at any time.".to_owned()));
     } else {
@@ -112,14 +189,24 @@ pub fn points(items: &[Item], on: bool) -> Vec<Point> {
                 points.push(point("What it brings", preview.gain.clone()));
                 points.push(point("What you lose", preview.cost.clone()));
             }
-            // Several are told apart by their names.
-            _ => points.extend(items.iter().map(|Item { name, preview, .. }| {
-                let mut text = format!("{} {}", preview.happens, preview.gain);
-                if !preview.cost.is_empty() {
-                    text.push_str(&format!("\nWhat you lose: {}", preview.cost));
+            // Several are told apart by their names. What happens to all of them alike is said once.
+            [first, others @ ..] => {
+                let alike = others.iter().all(|item| item.preview.happens == first.preview.happens);
+                if alike {
+                    points.push(point("What happens", first.preview.happens.clone()));
                 }
-                point(name, text)
-            })),
+                points.extend(items.iter().map(|Item { name, preview, .. }| {
+                    let mut text = match alike {
+                        true => preview.gain.clone(),
+                        false => format!("{} {}", preview.happens, preview.gain),
+                    };
+                    if !preview.cost.is_empty() {
+                        text.push_str(&format!("\nWhat you lose: {}", preview.cost));
+                    }
+                    point(name, text)
+                }));
+            }
+            [] => {}
         }
         if items.iter().any(|item| item.preview.lasting) {
             let lasting: Vec<Item> = items.iter().filter(|item| item.preview.lasting).cloned().collect();
@@ -164,12 +251,14 @@ mod tests {
             name: name.to_owned(),
             about: format!("About {name}."),
             control: Control::Switch(true),
-            recommended: true,
+            fact: String::new(),
+            group: Group::Off,
             preview: Preview {
                 happens: format!("{name} stops."),
                 gain: "Quiet.".to_owned(),
                 cost: String::new(),
                 back: if lasting { "It is gone." } else { "Turn it on again." }.to_owned(),
+                on: format!("{name} starts."),
                 lasting,
                 admin: false,
             },

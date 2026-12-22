@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde_json::{Map, Value, json};
 
 use crate::applog;
+use crate::machine;
 use crate::services::{self, Start};
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
@@ -30,6 +31,8 @@ fn hold() -> MutexGuard<'static, ()> {
 pub enum Step {
     /// A value under HKEY_CURRENT_USER. None where there is no value.
     Registry { key: String, value: String, before: Option<RegData>, after: Option<RegData> },
+    /// A value under HKEY_LOCAL_MACHINE, one of the few `machine` may set.
+    Machine { key: String, value: String, before: Option<RegData>, after: Option<RegData> },
     /// How a service starts.
     Service { name: String, before: Start, after: Start },
     /// Whether a scheduled task, by its full path, is enabled.
@@ -83,6 +86,12 @@ fn now_of(step: &Step) -> Option<Step> {
             before: before.clone(),
             after: system::reg_data(Hive::CurrentUser, key, value),
         }),
+        Step::Machine { key, value, before, .. } => Some(Step::Machine {
+            key: key.clone(),
+            value: value.clone(),
+            before: before.clone(),
+            after: machine::value(key, value),
+        }),
         Step::Service { name, before, .. } => {
             let after = services::start_of(name)?;
             Some(Step::Service { name: name.clone(), before: *before, after })
@@ -109,6 +118,9 @@ impl Step {
             Step::Registry { key, value, before, after } => {
                 json!({ "registry": key, "value": value, "before": data(before), "after": data(after) })
             }
+            Step::Machine { key, value, before, after } => {
+                json!({ "machine": key, "value": value, "before": data(before), "after": data(after) })
+            }
             Step::Service { name, before, after } => {
                 json!({ "service": name, "before": before.sc(), "after": after.sc() })
             }
@@ -118,7 +130,9 @@ impl Step {
 
     fn from_json(step: &Value) -> Option<Step> {
         let text = |name: &str| step.get(name)?.as_str().map(str::to_owned);
-        if let Some(key) = text("registry") {
+        if let Some((key, machine)) =
+            text("registry").map(|key| (key, false)).or_else(|| text("machine").map(|key| (key, true)))
+        {
             // A value that can't be read must not pass for none, which undoing would delete.
             let data = |name: &str| match step.get(name)? {
                 Value::Null => Some(None),
@@ -127,7 +141,11 @@ impl Step {
                     bytes: from_hex(data.get("bytes")?.as_str()?)?,
                 })),
             };
-            return Some(Step::Registry { key, value: text("value")?, before: data("before")?, after: data("after")? });
+            let (value, before, after) = (text("value")?, data("before")?, data("after")?);
+            return Some(match machine {
+                true => Step::Machine { key, value, before, after },
+                false => Step::Registry { key, value, before, after },
+            });
         }
         if let Some(name) = text("service") {
             let start = |name: &str| Start::from_sc(step.get(name)?.as_str()?);
@@ -154,7 +172,7 @@ impl Change {
 
     /// Whether undoing it takes administrator rights.
     pub fn needs_admin(&self) -> bool {
-        self.steps.iter().any(|step| !matches!(step, Step::Registry { .. }))
+        self.steps.iter().any(machine::needs_admin)
     }
 
     fn to_json(&self) -> Value {
@@ -336,6 +354,34 @@ impl Journal {
         results
     }
 
+    /// Brings the steps about as one change, of this account and of the whole PC. What takes an administrator comes
+    /// first, so a "no" there changes nothing. The error is for the user.
+    pub fn apply(&self, title: &str, detail: &str, steps: Vec<Step>) -> Result<(), String> {
+        let id = self
+            .begin(title, detail, steps.clone(), None)
+            .map_err(|error| format!("Nothing changed: the way back can't be written down. ({error})"))?;
+        let admin: Vec<&Step> = steps.iter().filter(|step| machine::needs_admin(step)).collect();
+        let mut result = machine::apply(&admin, false);
+        if result.is_ok() {
+            for step in &steps {
+                if let Step::Registry { key, value, after, .. } = step
+                    && let Err(error) = put(key, value, after.as_ref())
+                {
+                    applog::warning("changes", format!("Couldn't set {value} in {key}: {error}"));
+                    result = Err(format!("Windows didn't let Update Check change everything: {error}"));
+                }
+            }
+        }
+        if let Err(error) = &result {
+            applog::warning("changes", format!("{title}: {error}"));
+            // One Windows is still working on may yet be made.
+            if error != machine::STILL_RUNNING && !self.stands(id) {
+                self.forget(id);
+            }
+        }
+        result
+    }
+
     /// Puts back what was there before a change, and says how that went. What was changed again since then stays
     /// as it is.
     pub fn undo(&self, id: u64) -> Result<String, String> {
@@ -350,18 +396,9 @@ impl Journal {
         if standing.is_empty() {
             return Err("There is nothing to undo: it was changed again since.".to_owned());
         }
-        let (mut starts, mut tasks) = (Vec::new(), Vec::new());
-        for step in &standing {
-            match step {
-                Step::Service { name, before, .. } => starts.push((name.as_str(), *before)),
-                Step::Task { path, before, .. } => tasks.push((path.as_str(), *before)),
-                Step::Registry { .. } => {}
-            }
-        }
         // First what Windows may refuse, so a "no" there leaves the whole change as it was.
-        if !starts.is_empty() || !tasks.is_empty() {
-            services::restore(&starts, &tasks)?;
-        }
+        let admin: Vec<&Step> = standing.iter().copied().filter(|step| machine::needs_admin(step)).collect();
+        machine::apply(&admin, true)?;
         let mut failed = None;
         for step in &standing {
             if let Step::Registry { key, value, before, .. } = step
@@ -394,6 +431,7 @@ impl Journal {
 fn is_back(step: &Step) -> bool {
     match now_of(step) {
         Some(Step::Registry { before, after, .. }) => before == after,
+        Some(Step::Machine { before, after, .. }) => before == after,
         Some(Step::Service { before, after, .. }) => before == after,
         Some(Step::Task { before, after, .. }) => before == after,
         None => false,

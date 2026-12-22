@@ -3,7 +3,7 @@
 
 use crate::changes::{self, Journal, Set};
 use crate::system::{self, Hive, RegData};
-use crate::tidy::{Area, Control, Item, Preview};
+use crate::tidy::{Area, Control, Group, Item, Preview};
 use crate::{applog, apps};
 
 /// A value under HKEY_CURRENT_USER: what it is when the switch is off, and when it is on. `None` is no value.
@@ -127,12 +127,14 @@ impl Switch {
             name: self.name.to_owned(),
             about: self.about.to_owned(),
             control: Control::Switch(self.on(|key, value| system::reg_dword(Hive::CurrentUser, key, value))),
-            recommended: self.id != "speech",
+            fact: String::new(),
+            group: if self.id == "speech" { Group::Choice } else { Group::Off },
             preview: Preview {
                 happens: self.happens.to_owned(),
                 gain: self.gain.to_owned(),
                 cost: self.cost.to_owned(),
                 back: "The same switch here, or Undo under Changes. Nothing is deleted from your files.".to_owned(),
+                on: "Windows does this again.".to_owned(),
                 lasting: false,
                 admin: false,
             },

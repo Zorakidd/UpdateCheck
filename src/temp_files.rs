@@ -55,24 +55,37 @@ fn temp_folder(folder: PathBuf) -> Option<PathBuf> {
 
 /// The size of the temporary files old enough to delete.
 pub fn size() -> u64 {
-    folder().map_or(0, |folder| walk(&folder, SystemTime::now() - IN_USE_FOR, false).found)
+    clean(folder(), SystemTime::now() - IN_USE_FOR, false).found
 }
 
 /// Deletes the temporary files old enough to, and the folders they leave empty.
 pub fn delete() -> Tally {
-    folder().map_or_else(Tally::default, |folder| walk(&folder, SystemTime::now() - IN_USE_FOR, true))
+    clean(folder(), SystemTime::now() - IN_USE_FOR, true)
 }
 
-/// Counts the files under `root` last changed or opened before `cutoff`, and deletes them with `delete`. It
-/// keeps `root` itself, and doesn't go into links.
-fn walk(root: &Path, cutoff: SystemTime, delete: bool) -> Tally {
+/// Counts or deletes in a temp folder. One that is itself a link may lead anywhere, so where it leads must be a
+/// temp folder too.
+fn clean(folder: Option<PathBuf>, cutoff: SystemTime, delete: bool) -> Tally {
+    let Some(folder) = folder else { return Tally::default() };
+    let Some(inside) = fs::canonicalize(&folder).ok().and_then(temp_folder) else { return Tally::default() };
+    walk(&folder, &inside, cutoff, Age::Used, delete)
+}
+
+/// What makes a file recent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Age {
+    /// Changing or opening it.
+    Used,
+    /// Only changing it. A virus scan opens every file, and many PCs don't note down when a file was opened.
+    Changed,
+}
+
+/// Counts the files under `root` last used or changed before `cutoff`, and deletes them with `delete`. It
+/// keeps `root` itself, and doesn't go into links. `inside` is where the folder really is, which a file must
+/// still be in when it is deleted.
+pub fn walk(root: &Path, inside: &Path, cutoff: SystemTime, age: Age, delete: bool) -> Tally {
     let mut tally = Tally::default();
-    // Where the folder really is, which a file must still be in when it is deleted. A temp folder that is itself
-    // a link may lead anywhere, so where it leads must be a temp folder too.
-    let Some(inside) = fs::canonicalize(root).ok().and_then(temp_folder) else {
-        return tally;
-    };
-    let removed = |path: &Path| delete_inside(&inside, path).is_ok();
+    let removed = |path: &Path| delete_inside(inside, path).is_ok();
     // Folders in the order they were found, each before the ones inside it, and whether it is old enough to go
     // once empty. A list rather than recursion, since folders can nest deeper than a thread's stack goes.
     let mut folders: Vec<(PathBuf, bool)> = vec![(root.to_owned(), false)];
@@ -91,7 +104,10 @@ fn walk(root: &Path, cutoff: SystemTime, delete: bool) -> Tally {
             if meta.is_dir() {
                 // Listing a folder may count as opening it, so only its creation and changes say how old it is.
                 found.push((entry.path(), [meta.created(), meta.modified()].iter().all(|time| before(time, cutoff))));
-            } else if [meta.created(), meta.modified(), meta.accessed()].iter().all(|time| before(time, cutoff)) {
+            } else if before(&meta.created(), cutoff)
+                && before(&meta.modified(), cutoff)
+                && (age == Age::Changed || before(&meta.accessed(), cutoff))
+            {
                 tally.found += meta.len();
                 if delete && removed(&entry.path()) {
                     tally.deleted += meta.len();
@@ -162,14 +178,14 @@ fn delete_inside(inside: &Path, path: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::fs::{File, FileTimes};
     use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
 
     use super::*;
 
     /// A file of `len` bytes last changed, opened and created `age` ago.
-    fn file(path: &Path, len: usize, age: Duration) {
+    pub fn file(path: &Path, len: usize, age: Duration) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, vec![b'x'; len]).unwrap();
         set_age(path, age);
@@ -224,10 +240,10 @@ mod tests {
         }
 
         let cutoff = SystemTime::now() - IN_USE_FOR;
-        assert_eq!(walk(&root, cutoff, false), Tally { found: 1128, deleted: 0 });
+        assert_eq!(clean(Some(root.clone()), cutoff, false), Tally { found: 1128, deleted: 0 });
         // As an app holds a file open: others may read it, not delete it.
         let held = File::options().read(true).share_mode(FILE_SHARE_READ).open(&open).unwrap();
-        let tally = walk(&root, cutoff, true);
+        let tally = clean(Some(root.clone()), cutoff, true);
         drop(held);
         assert_eq!(tally, Tally { found: 1128, deleted: 1108 });
         assert_eq!(tally.left(), 20);
@@ -287,7 +303,7 @@ mod tests {
     }
 
     /// A junction, for when making a symbolic link needs Developer Mode.
-    fn junction(target: &Path, link: &Path) -> io::Result<()> {
+    pub fn junction(target: &Path, link: &Path) -> io::Result<()> {
         let status = std::process::Command::new("cmd")
             .args(["/c", "mklink", "/j"])
             .arg(link)
@@ -328,10 +344,10 @@ mod tests {
         assert!(temp_folder(to_outside.clone()).is_some() && temp_folder(to_moved.clone()).is_some());
 
         let cutoff = SystemTime::now() - IN_USE_FOR;
-        assert_eq!(walk(&to_outside, cutoff, false), Tally::default());
-        assert_eq!(walk(&to_outside, cutoff, true), Tally::default());
+        assert_eq!(clean(Some(to_outside.clone()), cutoff, false), Tally::default());
+        assert_eq!(clean(Some(to_outside.clone()), cutoff, true), Tally::default());
         assert!(outside.join("keep.txt").exists());
-        assert_eq!(walk(&to_moved, cutoff, true), Tally { found: 5, deleted: 5 });
+        assert_eq!(clean(Some(to_moved.clone()), cutoff, true), Tally { found: 5, deleted: 5 });
         assert!(!moved.join("old.tmp").exists());
 
         fs::remove_dir(&to_outside).unwrap();

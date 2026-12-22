@@ -69,8 +69,8 @@ fn hold_record() -> MutexGuard<'static, ()> {
 }
 
 /// A startup task's states, as Windows keeps them. The ones a policy set can't be changed.
-const TASK_OFF_BY_USER: u32 = 1;
-const TASK_ON: u32 = 2;
+pub const TASK_OFF_BY_USER: u32 = 1;
+pub const TASK_ON: u32 = 2;
 
 /// One app's way of starting with Windows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,7 +110,7 @@ pub fn approved(value: Option<&[u8]>) -> bool {
 }
 
 /// What Task Manager writes for a sign-in entry: 3 and when it was turned off, or 2 and zeros.
-fn approval(on: bool, now: SystemTime) -> [u8; 12] {
+pub fn approval(on: bool, now: SystemTime) -> [u8; 12] {
     let mut bytes = [0u8; 12];
     if on {
         bytes[0] = 2;

@@ -13,6 +13,7 @@ use crate::applog;
 use crate::apps::Outcome;
 use crate::changes::{self, Step};
 use crate::elevated::{self, Ran, quote};
+use crate::machine::{NO_RIGHTS, STILL_RUNNING};
 use crate::sandbox;
 use crate::system::{self, Hive};
 
@@ -290,7 +291,7 @@ fn service_start(name: &str) -> Option<u32> {
 
 /// How the service starts now: none where it isn't there, or is one of the drivers Windows starts by itself.
 pub fn start_of(name: &str) -> Option<Start> {
-    if let Some(start) = pretended(&format!("service {name}")).and_then(|start| Start::from_sc(&start)) {
+    if let Some(start) = sandbox::pretended(&format!("service {name}")).and_then(|start| Start::from_sc(&start)) {
         return Some(start);
     }
     let key = format!(r"{SERVICES}\{name}");
@@ -308,13 +309,6 @@ pub fn task_enabled(path: &str) -> Option<bool> {
     tasks_enabled(&[path.to_owned()]).pop().flatten()
 }
 
-/// Where a sandbox keeps what services and tasks would be set to.
-const PRETENDED: &str = r"Software\UpdateCheck-sandbox";
-
-fn pretended(name: &str) -> Option<String> {
-    sandbox::on().then(|| system::reg_string(Hive::CurrentUser, PRETENDED, name)).flatten()
-}
-
 /// Runs the script for the plans as administrator, or, in a sandbox, only writes down what it would have done.
 fn run(plans: &[Plan], on: bool, timeout: Duration) -> Result<Ran, String> {
     if !sandbox::on() {
@@ -323,11 +317,11 @@ fn run(plans: &[Plan], on: bool, timeout: Duration) -> Result<Ran, String> {
     let mut message = String::new();
     for plan in plans.iter().filter(|plan| !plan.is_empty()) {
         for (name, start, _) in &plan.services {
-            let _ = system::create_reg_string(Hive::CurrentUser, PRETENDED, &format!("service {name}"), start.sc());
+            sandbox::pretend(&format!("service {name}"), start.sc());
         }
         for task in &plan.tasks {
             let (task, state) = (format!("task {TASKS}{task}"), if on { "on" } else { "off" });
-            let _ = system::create_reg_string(Hive::CurrentUser, PRETENDED, &task, state);
+            sandbox::pretend(&task, state);
         }
         message.push_str(&format!("{} 0\n", plan.key));
     }
@@ -395,7 +389,7 @@ fn tasks_enabled(paths: &[String]) -> Vec<Option<bool>> {
         vec![None; paths.len()]
     });
     for (state, path) in states.iter_mut().zip(paths) {
-        if let Some(pretended) = pretended(&format!("task {path}")) {
+        if let Some(pretended) = sandbox::pretended(&format!("task {path}")) {
             *state = Some(pretended == "on");
         }
     }
@@ -541,9 +535,6 @@ fn outcome(code: Option<i64>, feature: bool) -> Outcome {
     }
 }
 
-const NO_RIGHTS: &str = "Nothing changed: Windows didn't get administrator rights.";
-const STILL_RUNNING: &str = "Windows is still working on it. Look again in a few minutes.";
-
 /// What happened to each plan, from what the script said.
 fn outcomes(plans: &[Plan], ran: Result<Ran, String>) -> Vec<Outcome> {
     let failed = |reason: String| plans.iter().map(|_| Outcome::NotRemoved(reason.clone())).collect();
@@ -628,30 +619,15 @@ pub fn turn_on(part: Part) -> Result<(), String> {
     result
 }
 
-/// Puts services back to how they started before, and tasks, by their full paths, to whether they were enabled,
-/// as administrator. A service that started with Windows is started now as well.
-pub fn restore(services: &[(&str, Start)], tasks: &[(&str, bool)]) -> Result<(), String> {
-    let services: Vec<(&str, Start, &'static str)> = services
-        .iter()
-        .map(|(name, start)| {
-            let verb = match start {
-                Start::Auto | Start::DelayedAuto => "start",
-                Start::Manual => "",
-                Start::Disabled => "stop",
-            };
-            (*name, *start, verb)
-        })
-        .collect();
-    let on = tasks.iter().all(|(_, on)| *on);
-    // A change turns tasks either on or off, never both.
-    if !on && tasks.iter().any(|(_, on)| *on) {
-        return Err("Windows can't turn some tasks on and others off at once.".to_owned());
-    }
-    let tasks: Option<Vec<&str>> = tasks.iter().map(|(path, _)| path.strip_prefix(TASKS)).collect();
-    let tasks = tasks.ok_or("The list of changes names a task that isn't Windows' own.")?;
-    let plan = Plan { key: "undo", services, tasks, feature: None };
-    applog::info("services", format!("Putting back {:?} and {:?}", plan.services, plan.tasks));
-    finished(run(&[plan], on, Duration::from_secs(120)), "put it back")
+/// Whether the app ever changes this service, for checking what the list of changes names.
+pub fn changes_service(name: &str) -> bool {
+    Part::all().any(|part| part.spec().services.iter().any(|service| service.name.eq_ignore_ascii_case(name)))
+}
+
+/// Whether the app ever changes this task, by its full path.
+pub fn changes_task(path: &str) -> bool {
+    let ours = |task: &str| path.strip_prefix(TASKS).is_some_and(|name| name.eq_ignore_ascii_case(task));
+    Part::all().any(|part| part.spec().tasks.iter().any(|task| ours(task)))
 }
 
 /// How the script for a single plan went. `doing` is what it was to do, such as "turn it on".
@@ -801,10 +777,10 @@ mod tests {
     }
 
     #[test]
-    fn undoing_only_takes_tasks_of_windows() {
-        let refused = restore(&[], &[(r"\SomeApp\Task", true)]);
-        assert!(refused.unwrap_err().contains("isn't Windows' own"));
-        assert!(restore(&[], &[(r"\Microsoft\Windows\A", true), (r"\Microsoft\Windows\B", false)]).is_err());
+    fn only_what_is_on_the_list_counts_as_changed_here() {
+        assert!(changes_service("DiagTrack") && !changes_service("WinDefend"));
+        assert!(!changes_task(r"\SomeApp\Task") && !changes_task(r"\Microsoft\Windows\A"));
+        assert!(changes_task(&format!("{TASKS}WwanSvc\\OobeDiscovery")));
         assert_eq!(Start::ALL.map(|start| Start::from_sc(start.sc())), Start::ALL.map(Some));
         assert_eq!(Start::from_sc("boot"), None);
     }

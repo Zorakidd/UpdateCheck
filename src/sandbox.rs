@@ -45,6 +45,19 @@ pub fn on() -> bool {
     folder().is_some()
 }
 
+/// Where a sandbox keeps what would have been set for the whole PC.
+const PRETENDED: &str = r"Software\UpdateCheck-sandbox";
+
+/// What something of the whole PC would be set to by now, if it was changed in this sandbox.
+pub fn pretended(name: &str) -> Option<String> {
+    on().then(|| system::reg_string(system::Hive::CurrentUser, PRETENDED, name)).flatten()
+}
+
+/// Writes down what something of the whole PC would have been set to.
+pub fn pretend(name: &str, text: &str) {
+    let _ = system::create_reg_string(system::Hive::CurrentUser, PRETENDED, name, text);
+}
+
 /// Moves into the sandbox if one is asked for, before anything reads the registry. Without its own registry the
 /// app stops here rather than going on with the real one.
 pub fn enter() {

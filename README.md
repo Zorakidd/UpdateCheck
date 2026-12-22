@@ -240,6 +240,17 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   the Changes page), `update-check.log` (warnings and errors), `removed-apps.log` (what the Apps tab removed)
   and `startup-apps.txt` (the startup apps it turned off). The logs are kept to about 1 MB and 256 KB, with
   the previous log beside each as `.log.1`.
+- **Tidy up > Space.** Deletes for good, after a preview, and only older files: what nothing has created, changed
+  or opened in the account's temp folder for a day, and what hasn't changed for a week in
+  `%LOCALAPPDATA%\CrashDumps`, `%APPDATA%\Code\Crashpad\reports` and `%APPDATA%\Code\CachedExtensionVSIXs`. As a
+  choice of its own, never among "Clean up all": the shader caches of NVIDIA, AMD, Intel and Direct3D (a month)
+  and the Recycle Bin of all drives. It doesn't follow links out of these folders, and leaves files alone that a
+  program has open.
+- **Tidy up > Startup.** Lists the `Run` keys of `HKCU` and `HKLM` (64 and 32 bit), both startup folders and the
+  startup tasks of Store apps, with the memory each program uses at the moment (private bytes). A switch writes
+  what Task Manager writes, the entry's value below `...\Explorer\StartupApproved\Run`, `Run32` or
+  `StartupFolder`. Entries for all users need administrator rights and ask through UAC. The entry itself is never
+  deleted, and virus protection has no switch.
 - **Tidy up > Privacy.** For the signed-in user, with the values Windows' Settings writes, never a policy, and
   only after a preview of what happens, what it brings and what is lost: `RestrictImplicitTextCollection`,
   `RestrictImplicitInkCollection` and `TrainedDataStore\HarvestContacts` in

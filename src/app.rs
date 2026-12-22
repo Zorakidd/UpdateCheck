@@ -357,7 +357,7 @@ enum Action {
     AskRemoveApps(Vec<apps::App>),
     AskUndoChange(Box<changes::Change>),
     AskTidy(Area, Vec<tidy::Item>, bool),
-    DeleteTempFiles,
+    AskTempFiles,
 }
 
 /// A console a step's Open button started, such as the one running `winget upgrade --all`.
@@ -883,7 +883,7 @@ impl App {
                 self.save();
             }
             Action::OpenStep(id) => self.open_step(&id),
-            Action::DeleteTempFiles => self.delete_temp_files(),
+            Action::AskTempFiles => self.ask_temp_files(),
             Action::OpenDriver { vendor, url } => self.open_driver(vendor, &url),
             Action::Tab(tab) => self.show_tab(tab),
             Action::Page(page) => self.show_page(page),
@@ -993,8 +993,11 @@ impl App {
                 }
             }
             Dialog::Tidy { area, items, on } => {
-                if answer == Some(0) {
-                    self.start_tidying(area, items, on);
+                match answer {
+                    // From the checklist, which shows how it goes at its own step.
+                    Some(0) if area == Area::Space && self.page == Page::Main => self.delete_temp_files(),
+                    Some(0) => self.start_tidying(area, items, on),
+                    _ => {}
                 }
             }
         }
@@ -1457,8 +1460,8 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 ..Default::default()
             }
         }
-        Dialog::Tidy { items, on, .. } => {
-            let (title, button) = tidy_tab::question(items, *on);
+        Dialog::Tidy { area, items, on } => {
+            let (title, button) = tidy_tab::question(*area, items, *on);
             let lasting = !on && items.iter().any(|item| item.preview.lasting);
             DialogText {
                 title,

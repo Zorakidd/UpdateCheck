@@ -209,7 +209,7 @@ pub(super) fn undo_text(change: &Change) -> String {
     let (mut settings, mut services, mut tasks) = (0, Vec::new(), 0);
     for step in &change.steps {
         match step {
-            Step::Registry { .. } => settings += 1,
+            Step::Registry { .. } | Step::Machine { .. } => settings += 1,
             Step::Service { name, .. } => services.push(name.as_str()),
             Step::Task { .. } => tasks += 1,
         }

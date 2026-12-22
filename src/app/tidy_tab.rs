@@ -8,7 +8,8 @@ use egui::{Id, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use super::{Action, App, Dialog, Page, Tab, Task, button_row, finished};
 use crate::applog;
-use crate::tidy::{self, Area, Control, Item};
+use crate::system;
+use crate::tidy::{self, Area, Control, Group, Item};
 use crate::ui::{self, Look};
 
 #[derive(Default)]
@@ -85,6 +86,9 @@ impl App {
                 }
                 // A look under way may have been before the change.
                 self.tidy.looking.remove(&area);
+                if area == Area::Space {
+                    self.space_changed();
+                }
                 self.look_at(area);
             }
         }
@@ -141,12 +145,21 @@ impl App {
         };
         let enabled = self.tidy.running.is_none();
         let mut ask = None;
-        let together: Vec<Item> = items.iter().filter(|item| item.on() && item.recommended).cloned().collect();
+        let together: Vec<Item> = items.iter().filter(|item| item.recommended()).cloned().collect();
         if together.len() > 1 {
             ui::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let title = format!("{} recommended to turn off", together.len());
-                let button = if running { "Turning off\u{2026}" } else { "Turn off all" };
+                let (title, button) = match area {
+                    Area::Space => {
+                        let size = system::size(together.iter().map(Item::size).sum());
+                        let button = if running { "Cleaning up\u{2026}" } else { "Clean up all" };
+                        (format!("{size} safe to delete"), button)
+                    }
+                    _ => {
+                        let button = if running { "Turning off\u{2026}" } else { "Turn off all" };
+                        (format!("{} best turned off", together.len()), button)
+                    }
+                };
                 let id = Id::unique(("tidy-all", area));
                 if button_row(ui, id, &title, "Together, or one by one below.", button, Look::Primary, enabled)
                     .clicked()
@@ -156,17 +169,31 @@ impl App {
             });
             ui.add_space(12.0);
         }
-        ui::card(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    separator(ui);
-                }
-                if item_row(ui, item, enabled) {
-                    ask = Some((vec![item.clone()], !item.on()));
-                }
+        if items.is_empty() {
+            ui::text(ui, "There is nothing here.", ui::regular(13.0), p.muted);
+        }
+        let several = items.iter().any(|item| item.group != items[0].group);
+        for group in Group::ALL {
+            let items: Vec<&Item> = items.iter().filter(|item| item.group == group).collect();
+            if items.is_empty() {
+                continue;
             }
-        });
+            if several {
+                ui::section(ui, group.title(area), 12.0);
+            }
+            ui::card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (index, item) in items.into_iter().enumerate() {
+                    if index > 0 {
+                        separator(ui);
+                    }
+                    if item_row(ui, item, enabled) {
+                        let on = item.control == Control::Switch(false);
+                        ask = Some((vec![item.clone()], on));
+                    }
+                }
+            });
+        }
         if let Some((items, on)) = ask {
             self.actions.push(Action::AskTidy(area, items, on));
         }
@@ -180,32 +207,56 @@ fn separator(ui: &mut Ui) {
     ui.painter().hline(rect.x_range(), rect.center().y, egui::Stroke::new(1.0, p.border));
 }
 
-/// An item with its switch on the right. Returns whether it was clicked.
+/// An item with its switch or button on the right. Returns whether that was clicked.
 fn item_row(ui: &mut Ui, item: &Item, enabled: bool) -> bool {
-    const SWITCH: f32 = 40.0;
+    const CLEAN_UP: &str = "Clean up";
+    let size = match item.control {
+        Control::Clean(_) => ui::button_size(ui, CLEAN_UP, Look::Secondary),
+        Control::Switch(_) | Control::Fixed => vec2(40.0, 22.0),
+    };
     let p = ui::palette(ui.ctx());
-    let Control::Switch(on) = item.control;
     let width = ui.available_width();
     let top = ui.cursor().min;
-    let place = UiBuilder::new().max_rect(Rect::from_min_size(top, vec2(width - SWITCH - 20.0, f32::INFINITY)));
+    let place = UiBuilder::new().max_rect(Rect::from_min_size(top, vec2(width - size.x - 20.0, f32::INFINITY)));
     let used = ui
         .scope_builder(place, |ui| {
             ui::text(ui, &item.name, ui::bold(14.0), p.text);
             ui.add_space(2.0);
             ui::text(ui, &item.about, ui::regular(12.0), p.muted);
+            if !item.fact.is_empty() {
+                ui::text(ui, &item.fact, ui::regular(12.0), p.text);
+            }
         })
         .response
         .rect;
-    let place = Rect::from_min_size(pos2(top.x + width - SWITCH, used.center().y - 11.0), vec2(SWITCH, 22.0));
+    let place = Rect::from_min_size(pos2(top.x + width - size.x, used.center().y - size.y / 2.0), size);
+    let on = match item.control {
+        Control::Fixed => return false,
+        Control::Clean(_) if !item.on() => return false,
+        Control::Clean(_) => {
+            let id = Id::unique(("tidy-clean", &item.id));
+            return ui::button_at(ui, place, id, CLEAN_UP, Look::Secondary, enabled).clicked();
+        }
+        Control::Switch(on) => on,
+    };
     let mut child = ui.new_child(UiBuilder::new().max_rect(place).id_salt(("tidy-switch", &item.id)));
     child.add_enabled_ui(enabled, |ui| ui::switch(ui, on, &item.name).clicked()).inner
 }
 
 /// The title and the confirming button of the question before it is done.
-pub(super) fn question(items: &[Item], on: bool) -> (String, String) {
+pub(super) fn question(area: Area, items: &[Item], on: bool) -> (String, String) {
+    if area == Area::Space {
+        let title = match items {
+            [one] => format!("Clean up \u{201c}{}\u{201d}?", one.name),
+            _ => format!("Clean up {} things?", items.len()),
+        };
+        return (title, format!("Delete {}", system::size(items.iter().map(Item::size).sum())));
+    }
     let word = if on { "on" } else { "off" };
+    let at = if area == Area::Startup { " at startup" } else { "" };
     let title = match items {
-        [one] => format!("Turn {word} \u{201c}{}\u{201d}?", one.name),
+        [one] => format!("Turn {word} \u{201c}{}\u{201d}{at}?", one.name),
+        _ if area == Area::Startup => format!("Turn {word} {} programs{at}?", items.len()),
         _ => format!("Turn {word} {} things?", items.len()),
     };
     (title, format!("Turn {word}"))

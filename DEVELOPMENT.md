@@ -22,8 +22,9 @@ opens a tab by its name (`Apps`, `Tidy up`, `PC info`), or a page: `Settings`,
 
 `UPDATE_CHECK_SANDBOX=<folder>` lets a debug build try out turning things off without touching the PC
 (`src/sandbox.rs`). HKEY_CURRENT_USER is then a registry file in that folder, filled once with the keys the app
-reads, the temp folder and `state.json` are in there too, steps as administrator and removing apps are only
-pretended, and nothing else is opened. Delete the folder to start over.
+reads. The temp folder, `state.json` and an `AppData` folder for what Tidy up > Space cleans up are in there too,
+steps as administrator and removing apps are only pretended, and nothing else is opened. Delete the folder to
+start over.
 
 The tests marked `#[ignore]` read this PC (its apps, devices, temp folder, what starts with Windows and
 what the setup would offer), ask Windows Update or NVIDIA's lookup, or run the USB reset script for a disk

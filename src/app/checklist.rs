@@ -12,11 +12,13 @@ use egui::{
     WidgetInfo, pos2, vec2,
 };
 
-use super::{Action, App, Task, finished};
+use super::{Action, App, Dialog, Task, finished};
+use crate::cleanup;
 use crate::graphics::{Card, DriverStatus, Vendor};
 use crate::pending::{self, Status};
 use crate::state::{self, State, Step};
 use crate::temp_files::{self, Tally};
+use crate::tidy::Area;
 use crate::ui::{self, Look, Palette};
 use crate::{applog, system};
 
@@ -138,13 +140,25 @@ impl App {
         temp.measuring = Some(Task::spawn(&self.ctx, "temp-files", temp_files::size));
     }
 
+    pub(super) fn ask_temp_files(&mut self) {
+        if let Some(size) = self.temp_files_to_delete() {
+            self.push_dialog(Dialog::Tidy { area: Area::Space, items: vec![cleanup::temp_item(size)], on: false });
+        }
+    }
+
+    /// Something was cleaned up elsewhere in the window.
+    pub(super) fn space_changed(&mut self) {
+        self.storage = system::system_drive_space();
+        self.measure_temp_files();
+    }
+
     pub(super) fn delete_temp_files(&mut self) {
         if self.temp.deleting.is_none() {
             // A measuring still running would end with the size from before, after deleting set the one left.
             // Deleting measures again once done.
             self.temp.measuring = None;
             self.temp.again = false;
-            self.temp.deleting = Some(Task::spawn(&self.ctx, "delete-temp-files", temp_files::delete));
+            self.temp.deleting = Some(Task::spawn(&self.ctx, "delete-temp-files", cleanup::delete_temp_files));
         }
     }
 
@@ -167,8 +181,7 @@ impl App {
                 }
                 None => self.message("Couldn't delete the temporary files", "Deleting them stopped with an error."),
             }
-            self.storage = system::system_drive_space();
-            self.measure_temp_files();
+            self.space_changed();
         }
     }
 
@@ -323,7 +336,7 @@ impl App {
             let place = Rect::from_min_size(pos2(right - size.x, rect.center().y - size.y / 2.0), size);
             let id = ui.scope_id().with(("clean-up", &step.id));
             if ui::button_at(ui, place, id, "Clean up", Look::Secondary, true).on_hover_text(CLEAN_UP_HINT).clicked() {
-                self.actions.push(Action::DeleteTempFiles);
+                self.actions.push(Action::AskTempFiles);
             }
         }
     }

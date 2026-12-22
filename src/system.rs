@@ -67,6 +67,16 @@ pub fn from_wide(text: &[u16]) -> String {
     String::from_utf16_lossy(&text[..end])
 }
 
+/// The text with the environment variables in it filled in, such as `%ProgramFiles%`.
+pub fn expand(text: &str) -> String {
+    use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
+    let source = wide(text);
+    let mut expanded = vec![0u16; 4096];
+    // SAFETY: The source ends with a zero and outlives the call, and the length given is the buffer's.
+    let length = unsafe { ExpandEnvironmentStringsW(source.as_ptr(), expanded.as_mut_ptr(), expanded.len() as u32) };
+    if length == 0 || length as usize > expanded.len() { text.to_owned() } else { from_wide(&expanded) }
+}
+
 /// Windows' own description of an error code, such as "Access is denied."
 pub fn error_text(code: u32) -> String {
     let mut buffer = [0u16; 512];
@@ -159,7 +169,7 @@ pub fn system32(name: &str) -> PathBuf {
 }
 
 /// A folder of the user's or of Windows', by its known-folder ID, wherever it was moved to.
-fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+pub fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
     let mut path: *mut u16 = std::ptr::null_mut();
     // SAFETY: `id` is a live GUID, a null token means the current user, and `path` is a local out-parameter.
@@ -753,6 +763,7 @@ pub fn size(bytes: u64) -> String {
 
 // Running programs.
 
+#[derive(Debug)]
 pub struct Output {
     pub code: Option<i32>,
     pub stdout: Vec<u8>,
