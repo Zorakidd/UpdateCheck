@@ -236,11 +236,25 @@ pub fn winget_upgrades() -> Result<Option<Found>, String> {
     }))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WindowsUpdateSearch {
     pub software: usize,
     pub drivers: usize,
+    /// What the counts are made of, by name. Empty if the search only counted, as PowerShell's does.
+    pub software_names: Vec<String>,
+    pub driver_names: Vec<String>,
     pub last_installed: Option<NaiveDate>,
+}
+
+/// The names of what waits, in the order to look at them: first what Windows installs by itself, then what it
+/// offers under "Optional updates" and leaves to the user.
+fn in_order(mut waiting: Vec<(String, bool)>) -> Vec<String> {
+    waiting.sort_by_key(|(_, optional)| *optional);
+    let name = |(title, optional): (String, bool)| {
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if optional { format!("{title} (optional)") } else { title }
+    };
+    waiting.into_iter().map(name).collect()
 }
 
 /// Read the PowerShell search's answer, such as "3 1 2026-11-03", or None if it isn't one.
@@ -257,6 +271,7 @@ pub fn parse_search(output: &str) -> Option<WindowsUpdateSearch> {
         software: number(software)?,
         drivers: number(drivers)?,
         last_installed: NaiveDate::parse_from_str(day, "%Y-%m-%d").ok(),
+        ..WindowsUpdateSearch::default()
     })
 }
 
@@ -299,9 +314,11 @@ fn search_with_com() -> Result<WindowsUpdateSearch, ComFailure> {
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     };
-    use windows::Win32::System::UpdateAgent::{AutomaticUpdates, IAutomaticUpdates2, IUpdateSession, UpdateSession};
+    use windows::Win32::System::UpdateAgent::{
+        AutomaticUpdates, IAutomaticUpdates2, IUpdate3, IUpdateSession, UpdateSession,
+    };
     use windows::Win32::System::Variant::VT_DATE;
-    use windows::core::BSTR;
+    use windows::core::{BSTR, Interface};
 
     // SAFETY: COM is started on this thread of its own and stopped only if it started, after the last interface and
     // the last error, which may hold an object of COM's, were dropped. The date is read only from a VARIANT that
@@ -312,13 +329,16 @@ fn search_with_com() -> Result<WindowsUpdateSearch, ComFailure> {
             let session: IUpdateSession = CoCreateInstance(&UpdateSession, None, CLSCTX_ALL)?;
             let updates =
                 session.CreateUpdateSearcher()?.Search(&BSTR::from("IsInstalled=0 and IsHidden=0"))?.Updates()?;
-            let (mut software, mut drivers) = (0, 0);
+            let (mut software, mut drivers) = (Vec::new(), Vec::new());
             for index in 0..updates.Count()? {
-                match updates.get_Item(index)?.Type()?.0 {
-                    1 => software += 1,
-                    2 => drivers += 1,
-                    _ => {}
-                }
+                let update = updates.get_Item(index)?;
+                let list = match update.Type()?.0 {
+                    1 => &mut software,
+                    2 => &mut drivers,
+                    _ => continue,
+                };
+                let optional = update.cast::<IUpdate3>().and_then(|update| update.BrowseOnly());
+                list.push((update.Title()?.to_string(), optional.is_ok_and(|optional| optional.as_bool())));
             }
             let last_installed = (|| -> windows::core::Result<Option<NaiveDate>> {
                 let automatic: IAutomaticUpdates2 = CoCreateInstance(&AutomaticUpdates, None, CLSCTX_ALL)?;
@@ -328,7 +348,13 @@ fn search_with_com() -> Result<WindowsUpdateSearch, ComFailure> {
             })()
             .ok()
             .flatten();
-            Ok(WindowsUpdateSearch { software, drivers, last_installed })
+            Ok(WindowsUpdateSearch {
+                software: software.len(),
+                drivers: drivers.len(),
+                software_names: in_order(software),
+                driver_names: in_order(drivers),
+                last_installed,
+            })
         })()
         .map_err(ComFailure::from);
         CoUninitialize();
@@ -453,14 +479,14 @@ impl SharedSearch {
     pub fn get(&self) -> Option<WindowsUpdateSearch> {
         let mut last = self.last.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let generation = self.generation.load(Ordering::SeqCst);
-        if let Some((when, of, result)) = *last
-            && of == generation
+        if let Some((when, of, result)) = &*last
+            && *of == generation
             && when.elapsed() < self.fresh_for
         {
-            return result;
+            return result.clone();
         }
         let result = (self.search)();
-        *last = Some((Instant::now(), generation, result));
+        *last = Some((Instant::now(), generation, result.clone()));
         result
     }
 
@@ -487,11 +513,17 @@ pub fn standard_lookups(search: Arc<SharedSearch>) -> HashMap<&'static str, Look
             Ok(shared.get().map(|found| Found {
                 last_installed: found.last_installed,
                 restart: pcinfo::restart_pending(),
+                items: found.software_names,
                 ..Found::count(found.software)
             }))
         }),
     );
-    lookups.insert(DRIVERS, Arc::new(move || Ok(search.get().map(|found| Found::count(found.drivers)))));
+    lookups.insert(
+        DRIVERS,
+        Arc::new(move || {
+            Ok(search.get().map(|found| Found { items: found.driver_names, ..Found::count(found.drivers) }))
+        }),
+    );
     lookups
 }
 
@@ -885,10 +917,15 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
     fn the_windows_update_search_is_read_strictly() {
         assert_eq!(
             parse_search("3 1 2026-11-03\n"),
-            Some(WindowsUpdateSearch { software: 3, drivers: 1, last_installed: Some(date(2026, 11, 3)) })
+            Some(WindowsUpdateSearch {
+                software: 3,
+                drivers: 1,
+                last_installed: Some(date(2026, 11, 3)),
+                ..WindowsUpdateSearch::default()
+            })
         );
         // Windows can't tell when it last installed updates.
-        assert_eq!(parse_search("0 0 -"), Some(WindowsUpdateSearch { software: 0, drivers: 0, last_installed: None }));
+        assert_eq!(parse_search("0 0 -"), Some(WindowsUpdateSearch::default()));
         for output in ["", "Zugriff verweigert", "3 1", "5000 0 2026-11-03", "-1 0 -"] {
             assert_eq!(parse_search(output), None, "{output:?}");
         }
@@ -931,7 +968,7 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         let shared = Arc::new(SharedSearch::new(Box::new(move || {
             *counter.lock().unwrap() += 1;
             std::thread::sleep(Duration::from_millis(100));
-            Some(WindowsUpdateSearch { software: 2, drivers: 1, last_installed: Some(date(2026, 11, 3)) })
+            Some(WindowsUpdateSearch { software: 2, drivers: 1, ..WindowsUpdateSearch::default() })
         })));
         let threads: Vec<_> = (0..2)
             .map(|_| {
@@ -941,7 +978,27 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
             .collect();
         let results: Vec<_> = threads.into_iter().map(|thread| thread.join().unwrap()).collect();
         assert_eq!(*searches.lock().unwrap(), 1);
-        assert!(results.iter().all(|result| result.is_some_and(|found| found.software == 2)));
+        assert!(results.iter().all(|result| result.as_ref().is_some_and(|found| found.software == 2)));
+    }
+
+    #[test]
+    fn windows_updates_are_named_with_the_optional_ones_last() {
+        let search = || {
+            Some(WindowsUpdateSearch {
+                software: 2,
+                drivers: 1,
+                software_names: in_order(vec![
+                    ("2026-12 Preview".to_owned(), true),
+                    ("Security  Intelligence\r\nUpdate".to_owned(), false),
+                ]),
+                driver_names: in_order(vec![("Realtek - MEDIA".to_owned(), true)]),
+                last_installed: None,
+            })
+        };
+        let lookups = standard_lookups(Arc::new(SharedSearch::new(Box::new(search))));
+        let items = |id: &str| lookups[id]().unwrap().unwrap().items;
+        assert_eq!(items(WINDOWS_UPDATE), ["Security Intelligence Update", "2026-12 Preview (optional)"]);
+        assert_eq!(items(DRIVERS), ["Realtek - MEDIA (optional)"]);
     }
 
     #[test]

@@ -63,6 +63,7 @@ so you see at a glance which steps matter this week.
   says when you last did it if it has been a while.
 - **Settings** has the reminder day and time, light and dark mode, and lets you add, remove and reorder
   steps. A removed step comes back with **Undo** or Ctrl+Z.
+- The Windows Update and driver steps name what is waiting, and mark what Windows only offers as optional.
 - The Windows Update step also says when Windows last installed updates, and stays open while Windows waits
   for a restart to finish installing them. Driver updates include firmware, which on many brand PCs means
   the BIOS. If Windows gives no clear answer, a step says nothing rather than guess.
