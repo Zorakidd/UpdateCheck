@@ -9,17 +9,19 @@ use crate::changes::Step;
 use crate::elevated::{self, Ran, quote};
 use crate::services::{self, Start};
 use crate::system::{self, Hive, RegData};
-use crate::{applog, sandbox};
+use crate::{applog, power, sandbox};
 
 pub const NO_RIGHTS: &str = "Nothing changed: Windows didn't get administrator rights.";
 pub const STILL_RUNNING: &str = "Windows is still working on it. Look again in a few minutes.";
 
 /// The only keys under HKEY_LOCAL_MACHINE the app ever writes. The list of changes is a file any program of this
 /// account can write, so what it names is checked against these before an administrator's script sees it.
-const KEYS: [&str; 3] = [
-    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
-    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32",
-    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder",
+/// With each is the one value written there, or None where values are named after programs.
+const KEYS: [(&str, Option<&str>); 4] = [
+    (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run", None),
+    (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32", None),
+    (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder", None),
+    (power::FAST_STARTUP_KEY, Some(power::FAST_STARTUP)),
 ];
 
 /// A value under HKEY_LOCAL_MACHINE, or in a sandbox what it would have been set to.
@@ -51,7 +53,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Whether the step is one of those made here.
 pub fn needs_admin(step: &Step) -> bool {
-    !matches!(step, Step::Registry { .. })
+    !matches!(step, Step::Registry { .. } | Step::PowerPlan { .. })
 }
 
 /// The call that brings the step about, or with `back` undoes it.
@@ -76,8 +78,11 @@ fn call(step: &Step, back: bool) -> Result<String, String> {
         }
         Step::Task { path, before, after } => Ok(format!("(T {} {})", quote(path), on(*before, *after))),
         Step::Machine { key, value, before, after } => {
-            let place = KEYS.iter().position(|known| known.eq_ignore_ascii_case(key));
-            let key = KEYS[place.ok_or("The list of changes names a place this app never writes to.")?];
+            let known = |(known, only): &&(&str, Option<&str>)| {
+                known.eq_ignore_ascii_case(key) && only.is_none_or(|only| only.eq_ignore_ascii_case(value))
+            };
+            let (key, _) =
+                KEYS.iter().find(known).ok_or("The list of changes names a place this app never writes to.")?;
             let data = if back { before } else { after };
             let (kind, data) = match data {
                 None => ("", String::new()),
@@ -89,7 +94,8 @@ fn call(step: &Step, back: bool) -> Result<String, String> {
             };
             Ok(format!("(V {} {} {} {})", quote(key), quote(value), quote(kind), quote(&data)))
         }
-        Step::Registry { .. } => Err("Nothing an administrator is needed for.".to_owned()),
+        Step::Hibernation { before, after } => Ok(format!("(P {})", quote(if back { before } else { after }.word()))),
+        Step::Registry { .. } | Step::PowerPlan { .. } => Err("Nothing an administrator is needed for.".to_owned()),
     }
 }
 
@@ -110,6 +116,12 @@ fn script(calls: &[String], message_file: &Path) -> String {
     }
     if has("(T") {
         script.push_str("function T($p,$s){& ($w+'\\schtasks.exe') /Change /TN $p $s|Out-Null;$LASTEXITCODE}");
+    }
+    if has("(P") {
+        script.push_str(
+            "function P($s){$e=$w+'\\powercfg.exe';& $e /hibernate $(if($s -eq 'off'){'off'}else{'on'})|Out-Null;\
+             $c=$LASTEXITCODE;if($c -eq 0 -and $s -ne 'off'){& $e /hibernate /type $s|Out-Null;$c=$LASTEXITCODE};$c}",
+        );
     }
     if has("(V") {
         script.push_str(
@@ -186,20 +198,22 @@ fn pretend(step: &Step, back: bool) {
             let data = if back { before } else { after };
             sandbox::pretend(&format!(r"value {key}\{value}"), &to_text(data.as_ref()));
         }
-        Step::Registry { .. } => {}
+        Step::Hibernation { before, after } => power::pretend_hibernation(if back { *before } else { *after }),
+        Step::Registry { .. } | Step::PowerPlan { .. } => {}
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::power::Hibernation;
 
     fn steps() -> [Step; 3] {
         [
             Step::Service { name: "PcaSvc".to_owned(), before: Start::DelayedAuto, after: Start::Disabled },
             Step::Task { path: r"\Microsoft\Windows\WwanSvc\OobeDiscovery".to_owned(), before: true, after: false },
             Step::Machine {
-                key: KEYS[0].to_owned(),
+                key: KEYS[0].0.to_owned(),
                 value: "Maker's App".to_owned(),
                 before: None,
                 after: Some(RegData::binary(&[3, 0, 0xAB])),
@@ -213,7 +227,7 @@ mod tests {
         let forward = calls(false);
         assert_eq!(forward[0], "(S 'PcaSvc' disabled 'stop')");
         assert_eq!(forward[1], r"(T '\Microsoft\Windows\WwanSvc\OobeDiscovery' /DISABLE)");
-        assert_eq!(forward[2], format!("(V '{}' 'Maker''s App' 'REG_BINARY' '0300ab')", KEYS[0]));
+        assert_eq!(forward[2], format!("(V '{}' 'Maker''s App' 'REG_BINARY' '0300ab')", KEYS[0].0));
         let back = calls(true);
         assert_eq!(back[0], "(S 'PcaSvc' delayed-auto 'start')");
         assert!(back[1].ends_with("/ENABLE)"));
@@ -236,14 +250,34 @@ mod tests {
         assert!(call(&service, true).is_err());
         let task = Step::Task { path: r"\Maker\Updater".to_owned(), before: true, after: false };
         assert!(call(&task, true).is_err());
-        assert!(call(&step(KEYS[0], RegData { kind: 1, bytes: vec![0, 0] }), true).is_err());
-        assert!(call(&step(KEYS[1], RegData::dword(7)), true).unwrap().ends_with("'REG_DWORD' '7')"));
+        assert!(call(&step(KEYS[0].0, RegData { kind: 1, bytes: vec![0, 0] }), true).is_err());
+        assert!(call(&step(KEYS[1].0, RegData::dword(7)), true).unwrap().ends_with("'REG_DWORD' '7')"));
+    }
+
+    #[test]
+    fn hibernation_and_fast_startup_go_there_and_back() {
+        let step = Step::Hibernation { before: Hibernation::Full, after: Hibernation::Reduced };
+        assert_eq!(
+            (call(&step, false).unwrap(), call(&step, true).unwrap()),
+            ("(P 'reduced')".into(), "(P 'full')".into())
+        );
+        let fast = |value: &str| Step::Machine {
+            key: power::FAST_STARTUP_KEY.to_owned(),
+            value: value.to_owned(),
+            before: Some(RegData::dword(1)),
+            after: Some(RegData::dword(0)),
+        };
+        let fast_call = call(&fast(power::FAST_STARTUP), false).unwrap();
+        assert!(fast_call.ends_with("'HiberbootEnabled' 'REG_DWORD' '0')"), "{fast_call}");
+        assert!(call(&fast("AcPolicy"), false).is_err(), "nothing else in that key");
+        let script = script(&["(P 'off')".to_owned(), fast_call], Path::new(r"C:\Temp\message.txt"));
+        assert!(!script.contains('"') && script.len() < elevated::LONGEST_SCRIPT, "{}", script.len());
     }
 
     #[test]
     fn many_changes_go_in_several_scripts() {
         let step = |index: u8| Step::Machine {
-            key: KEYS[2].to_owned(),
+            key: KEYS[2].0.to_owned(),
             value: format!("A program with quite a long name {index}.lnk"),
             before: None,
             after: Some(RegData::binary(&[index; 12])),

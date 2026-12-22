@@ -19,6 +19,7 @@ mod machine;
 mod options;
 mod pcinfo;
 mod pending;
+mod power;
 mod programs;
 mod sandbox;
 mod services;

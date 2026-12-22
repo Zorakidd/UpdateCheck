@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::applog;
 use crate::machine;
+use crate::power::{self, Hibernation, Plan};
 use crate::services::{self, Start};
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
@@ -37,6 +38,10 @@ pub enum Step {
     Service { name: String, before: Start, after: Start },
     /// Whether a scheduled task, by its full path, is enabled.
     Task { path: String, before: bool, after: bool },
+    /// The room Windows keeps on the drive for hibernating.
+    Hibernation { before: Hibernation, after: Hibernation },
+    /// The power plan in use.
+    PowerPlan { before: Plan, after: Plan },
 }
 
 /// A value to set under HKEY_CURRENT_USER, or to delete with None.
@@ -100,6 +105,8 @@ fn now_of(step: &Step) -> Option<Step> {
             let after = services::task_enabled(path)?;
             Some(Step::Task { path: path.clone(), before: *before, after })
         }
+        Step::Hibernation { before, .. } => Some(Step::Hibernation { before: *before, after: power::hibernation()? }),
+        Step::PowerPlan { before, .. } => Some(Step::PowerPlan { before: *before, after: power::plan()? }),
     }
 }
 
@@ -125,6 +132,12 @@ impl Step {
                 json!({ "service": name, "before": before.sc(), "after": after.sc() })
             }
             Step::Task { path, before, after } => json!({ "task": path, "before": before, "after": after }),
+            Step::Hibernation { before, after } => {
+                json!({ "power": "hibernation", "before": before.word(), "after": after.word() })
+            }
+            Step::PowerPlan { before, after } => {
+                json!({ "power": "plan", "before": before.word(), "after": after.word() })
+            }
         }
     }
 
@@ -150,6 +163,17 @@ impl Step {
         if let Some(name) = text("service") {
             let start = |name: &str| Start::from_sc(step.get(name)?.as_str()?);
             return Some(Step::Service { name, before: start("before")?, after: start("after")? });
+        }
+        if let Some(what) = text("power") {
+            let (before, after) = (text("before")?, text("after")?);
+            return match what.as_str() {
+                "hibernation" => Some(Step::Hibernation {
+                    before: Hibernation::from_word(&before)?,
+                    after: Hibernation::from_word(&after)?,
+                }),
+                "plan" => Some(Step::PowerPlan { before: Plan::from_word(&before)?, after: Plan::from_word(&after)? }),
+                _ => None,
+            };
         }
         let enabled = |name: &str| step.get(name)?.as_bool();
         Some(Step::Task { path: text("task")?, before: enabled("before")?, after: enabled("after")? })
@@ -364,10 +388,8 @@ impl Journal {
         let mut result = machine::apply(&admin, false);
         if result.is_ok() {
             for step in &steps {
-                if let Step::Registry { key, value, after, .. } = step
-                    && let Err(error) = put(key, value, after.as_ref())
-                {
-                    applog::warning("changes", format!("Couldn't set {value} in {key}: {error}"));
+                if let Err(error) = make(step, false) {
+                    applog::warning("changes", format!("Couldn't do {step:?}: {error}"));
                     result = Err(format!("Windows didn't let Update Check change everything: {error}"));
                 }
             }
@@ -401,10 +423,8 @@ impl Journal {
         machine::apply(&admin, true)?;
         let mut failed = None;
         for step in &standing {
-            if let Step::Registry { key, value, before, .. } = step
-                && let Err(error) = put(key, value, before.as_ref())
-            {
-                applog::warning("changes", format!("Couldn't put back {value} in {key}: {error}"));
+            if let Err(error) = make(step, true) {
+                applog::warning("changes", format!("Couldn't undo {step:?}: {error}"));
                 failed = Some(error);
             }
         }
@@ -434,7 +454,18 @@ fn is_back(step: &Step) -> bool {
         Some(Step::Machine { before, after, .. }) => before == after,
         Some(Step::Service { before, after, .. }) => before == after,
         Some(Step::Task { before, after, .. }) => before == after,
+        Some(Step::Hibernation { before, after }) => before == after,
+        Some(Step::PowerPlan { before, after }) => before == after,
         None => false,
+    }
+}
+
+/// Does a step that needs no administrator, or with `back` undoes it. The others are up to `machine`.
+fn make(step: &Step, back: bool) -> io::Result<()> {
+    match step {
+        Step::Registry { key, value, before, after } => put(key, value, if back { before } else { after }.as_ref()),
+        Step::PowerPlan { before, after } => power::set_plan(if back { *before } else { *after }),
+        Step::Machine { .. } | Step::Service { .. } | Step::Task { .. } | Step::Hibernation { .. } => Ok(()),
     }
 }
 

@@ -1,22 +1,24 @@
 //! What the Tidy up tab offers, by area: things to turn off, remove or clean up, each with what happens, what it
 //! brings, what it costs and the way back, so the window can say all of it before anything is done.
 
-use crate::{autostart, cleanup, options, system};
+use crate::{autostart, cleanup, options, power, system};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Area {
     Space,
     Startup,
+    Power,
     Privacy,
 }
 
 impl Area {
-    pub const ALL: [Area; 3] = [Area::Space, Area::Startup, Area::Privacy];
+    pub const ALL: [Area; 4] = [Area::Space, Area::Startup, Area::Power, Area::Privacy];
 
     pub fn title(self) -> &'static str {
         match self {
             Area::Space => "Space",
             Area::Startup => "Startup",
+            Area::Power => "Power",
             Area::Privacy => "Privacy",
         }
     }
@@ -31,6 +33,7 @@ impl Area {
                 "Programs that open by themselves when you sign in. The fewer, the sooner the PC is ready and the more \
                  memory stays free. These are the same switches as in Task Manager."
             }
+            Area::Power => "How the PC shuts down, starts and saves electricity. Nothing here has to change.",
             Area::Privacy => {
                 "What Windows notes down about you or shows you unasked. These are the same switches as in Windows' \
                  Settings, for your account only."
@@ -123,6 +126,7 @@ pub fn look(area: Area) -> Result<Vec<Item>, String> {
     match area {
         Area::Space => Ok(cleanup::items()),
         Area::Startup => Ok(autostart::items()),
+        Area::Power => Ok(power::items()),
         Area::Privacy => Ok(options::items(area)),
     }
 }
@@ -151,6 +155,10 @@ pub fn headline(area: Area, items: &[Item]) -> String {
                 _ => format!("{programs} with Windows, {recommended} are best turned off."),
             }
         }
+        (Area::Power, _) => match items.iter().map(|item| item.fact.as_str()).find(|fact| !fact.is_empty()) {
+            Some(fact) => format!("Hibernation is on. {fact}"),
+            None => "Fast startup, hibernation and the power plan.".to_owned(),
+        },
         (Area::Privacy, 0) => "Everything listed here is off.".to_owned(),
         (Area::Privacy, 1) => "1 thing is on that you can turn off.".to_owned(),
         (Area::Privacy, _) => format!("{on} things are on that you can turn off."),
@@ -162,6 +170,7 @@ pub fn run(area: Area, items: &[Item], on: bool) -> Result<String, String> {
     match area {
         Area::Space => cleanup::run(items),
         Area::Startup => autostart::run(items, on),
+        Area::Power => power::run(items, on),
         Area::Privacy => options::run(items, on),
     }
 }

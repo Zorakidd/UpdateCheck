@@ -251,6 +251,11 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   what Task Manager writes, the entry's value below `...\Explorer\StartupApproved\Run`, `Run32` or
   `StartupFolder`. Entries for all users need administrator rights and ask through UAC. The entry itself is never
   deleted, and virus protection has no switch.
+- **Tidy up > Power.** Hibernation runs `powercfg /hibernate on` or `off`, its file's size `powercfg /hibernate /type
+  full` or `reduced`, and fast startup is `HiberbootEnabled` in
+  `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power`. All three need administrator rights and ask
+  through UAC. The power plan switches between Windows' own Balanced and High performance. Nothing here is
+  recommended, and on a PC with a battery hibernation is listed as better left on.
 - **Tidy up > Privacy.** For the signed-in user, with the values Windows' Settings writes, never a policy, and
   only after a preview of what happens, what it brings and what is lost: `RestrictImplicitTextCollection`,
   `RestrictImplicitInkCollection` and `TrainedDataStore\HarvestContacts` in
