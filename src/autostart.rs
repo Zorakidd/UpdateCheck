@@ -38,6 +38,8 @@ enum Verdict {
     Keep,
     /// It protects the PC, so it is never offered to be turned off.
     Protection,
+    /// Nor is what belongs to a driver or brings security updates.
+    Fixed,
 }
 
 const fn known(
@@ -52,7 +54,7 @@ const fn known(
 
 const STORE: &str = "A game store. It keeps games up to date in the background.";
 const STORE_COST: &str = "Games are updated only once you open it, so a game may make you wait.";
-const VIRUS: &str = "Virus protection. It isn't offered to be turned off.";
+const VIRUS: &str = "Virus protection.";
 
 const KNOWN: [Known; 38] = [
     known(&["steam.exe"], "Steam", STORE, Verdict::Off, STORE_COST),
@@ -124,8 +126,8 @@ const KNOWN: [Known; 38] = [
         &["jusched.exe"],
         "Java updater",
         "Tells you about new versions of Java, which often close security holes.",
-        Verdict::Keep,
-        "Java gets old unnoticed. Better remove Java altogether if nothing needs it.",
+        Verdict::Fixed,
+        "",
     ),
     known(&["slack.exe"], "Slack", "Chat for work.", Verdict::Choice, "Messages reach this PC only once you open it."),
     known(&["zoom.exe"], "Zoom", "Video meetings.", Verdict::Choice, "Calls reach this PC only once you open it."),
@@ -182,8 +184,8 @@ const KNOWN: [Known; 38] = [
         &["rtkauduservice64.exe", "ravcpl64.exe", "ravbg64.exe", "rthdvcpl.exe", "waveslogic.exe", "nahimicsvc64.exe"],
         "",
         "Belongs to the sound driver and notices plugged-in headphones.",
-        Verdict::Keep,
-        "Headphones may not be noticed, and sound settings may not apply.",
+        Verdict::Fixed,
+        "",
     ),
     known(
         &[
@@ -197,8 +199,8 @@ const KNOWN: [Known; 38] = [
         ],
         "",
         "Belongs to the graphics driver.",
-        Verdict::Keep,
-        "Its shortcuts and display settings may not apply.",
+        Verdict::Fixed,
+        "",
     ),
     known(
         &["vgtray.exe"],
@@ -365,6 +367,16 @@ pub fn is_protection(file: &Path) -> bool {
     protection.any(|known| known.files.contains(&name.as_str()))
 }
 
+/// What an entry is, by what is known of its program and else by its maker.
+fn verdict(known: Option<&Known>, about: &programs::About) -> Verdict {
+    match known {
+        Some(known) => known.verdict,
+        None if programs::is_protector(&about.maker) => Verdict::Protection,
+        None if programs::is_driver_maker(&about.maker) => Verdict::Fixed,
+        None => Verdict::Choice,
+    }
+}
+
 /// What this app itself starts by, which is the reminder's own switch.
 fn is_own(name: &str) -> bool {
     name.eq_ignore_ascii_case("UpdateCheck")
@@ -477,7 +489,10 @@ fn item(entry: &Entry, memory: &Memory) -> Item {
             (what, maker) => format!("{what}, by {}.", maker.trim_end_matches('.')),
         },
     };
-    let verdict = if missing { Verdict::Off } else { known.map_or(Verdict::Choice, |known| known.verdict) };
+    let verdict = if missing { Verdict::Off } else { verdict(known, &about) };
+    // One that was turned off, by whatever program, can be turned on again.
+    let fixed = matches!(verdict, Verdict::Protection | Verdict::Fixed) && entry.on;
+    let said = if fixed { format!("{said} It has no switch here.") } else { said };
     let used = entry.program.as_deref().map_or(0, |program| memory.of(program));
     let fact = if used > 0 { format!("Uses {} of memory right now.", system::size(used)) } else { String::new() };
     let gain = match (missing, used) {
@@ -495,11 +510,11 @@ fn item(entry: &Entry, memory: &Memory) -> Item {
         name,
         about: said,
         fact,
-        control: if verdict == Verdict::Protection { Control::Fixed } else { Control::Switch(entry.on) },
+        control: if fixed { Control::Fixed } else { Control::Switch(entry.on) },
         group: match verdict {
             Verdict::Off => Group::Off,
             Verdict::Choice => Group::Choice,
-            Verdict::Keep | Verdict::Protection => Group::Keep,
+            Verdict::Keep | Verdict::Protection | Verdict::Fixed => Group::Keep,
         },
         preview: Preview {
             happens:
@@ -540,7 +555,7 @@ fn turn(places: &Places, items: &[Item], on: bool) -> Result<String, String> {
     let steps: Vec<Step> = entries(places)
         .iter()
         .filter(|entry| entry.on != on && items.iter().any(|item| item.id == entry.id()))
-        .filter(|entry| entry.known().is_none_or(|known| known.verdict != Verdict::Protection))
+        .filter(|entry| on || item(entry, &Memory::default()).control != Control::Fixed)
         .map(|entry| entry.step(places, on))
         .collect();
     let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
@@ -583,7 +598,8 @@ mod tests {
         assert_eq!(entry(Source::Store, spotify, "").known().map(|known| known.name), Some("Spotify"));
         for known in &KNOWN {
             assert!(known.files.iter().all(|file| *file == file.to_lowercase()), "{:?}", known.files);
-            assert_eq!(known.cost.is_empty(), known.verdict == Verdict::Protection, "{:?}", known.files);
+            let fixed = matches!(known.verdict, Verdict::Protection | Verdict::Fixed);
+            assert_eq!(known.cost.is_empty(), fixed, "{:?}", known.files);
         }
         for (_, file) in FAMILIES {
             assert!(KNOWN.iter().any(|known| known.files.contains(&file)), "{file}");
@@ -597,6 +613,18 @@ mod tests {
             item(&entry(Source::Machine, "SecurityHealth", r"C:\Windows\system32\SecurityHealthSystray.exe"), &memory);
         assert_eq!((security.control, security.group), (Control::Fixed, Group::Keep));
         assert!(!security.on() && !security.recommended());
+        assert_eq!(security.about, "Virus protection. It has no switch here.");
+        for file in ["RtkAudUService64.exe", "RadeonSoftware.exe", "jusched.exe"] {
+            let entry = entry(Source::Machine, "x", &format!(r"B:\Maker\{file}"));
+            assert_eq!(item(&entry, &memory).control, Control::Fixed, "{file}");
+            let off = item(&Entry { on: false, ..entry }, &memory);
+            assert_eq!((off.control, off.group), (Control::Switch(false), Group::Keep), "it can come back");
+            assert!(!off.about.contains("switch"), "{}", off.about);
+        }
+        let by = |maker: &str| verdict(None, &programs::About { maker: maker.to_owned(), ..Default::default() });
+        assert_eq!(by("Sophos Limited"), Verdict::Protection);
+        assert_eq!(by("Synaptics Incorporated"), Verdict::Fixed);
+        assert_eq!(by("Maker"), Verdict::Choice);
         let vpn = item(&entry(Source::User, "Proton VPN", r"C:\Windows\explorer.exe ProtonVPN.exe"), &memory);
         assert_eq!((vpn.name.as_str(), vpn.group), ("Proton VPN", Group::Keep));
         let gone = item(&entry(Source::User, "Old", r"C:\No Such Folder\old.exe /tray"), &memory);

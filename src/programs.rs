@@ -46,6 +46,54 @@ pub fn about(file: &Path) -> About {
     About { name: text("FileDescription"), maker: text("CompanyName") }
 }
 
+/// Makers of virus protection, by what is in the name they put on their files.
+const PROTECTORS: [&str; 19] = [
+    "avast",
+    "avg",
+    "avira",
+    "bitdefender",
+    "eset",
+    "f-secure",
+    "g data",
+    "gen digital",
+    "kaspersky",
+    "malwarebytes",
+    "mcafee",
+    "norton",
+    "nortonlifelock",
+    "panda",
+    "sophos",
+    "symantec",
+    "trend micro",
+    "webroot",
+    "withsecure",
+];
+
+/// Makers whose background programs belong to a driver: for graphics, sound or a touchpad.
+const DRIVER_MAKERS: [&str; 7] =
+    ["advanced micro devices", "amd", "conexant", "elan microelectronics", "nvidia", "realtek", "synaptics"];
+
+/// Whether the maker is one of those, by whole words: "eset" is no part of "Reset Software".
+fn is_one_of(maker: &str, makers: &[&str]) -> bool {
+    let words =
+        |text: &str| text.split(|char: char| !char.is_alphanumeric()).map(str::to_lowercase).collect::<Vec<_>>();
+    let maker = words(maker);
+    makers.iter().any(|name| {
+        let name = words(name);
+        maker.windows(name.len()).any(|part| part == name)
+    })
+}
+
+/// Whether the maker of a program makes virus protection.
+pub fn is_protector(maker: &str) -> bool {
+    is_one_of(maker, &PROTECTORS)
+}
+
+/// Whether the maker's background programs belong to a driver.
+pub fn is_driver_maker(maker: &str) -> bool {
+    is_one_of(maker, &DRIVER_MAKERS)
+}
+
 /// Whether the program is gone, rather than out of sight: its drive is built in and there, and Windows says there is
 /// no such file. A folder this account can't look into doesn't count.
 pub fn is_gone(file: &Path) -> bool {
@@ -214,6 +262,7 @@ pub fn file_of(id: u32) -> Option<PathBuf> {
 }
 
 /// The programs running right now, each with its file where Windows says it.
+#[derive(Default)]
 pub struct Memory(Vec<(PathBuf, u64)>);
 
 impl Memory {
@@ -261,6 +310,21 @@ fn shared(folder: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn makers_are_known_by_whole_words() {
+        for maker in
+            ["Avast Software", "AVG Technologies CZ, s.r.o.", "G DATA CyberDefense AG", "ESET", "Sophos Limited"]
+        {
+            assert!(is_protector(maker), "{maker}");
+        }
+        for maker in ["Realtek Semiconductor", "NVIDIA Corporation", "Advanced Micro Devices, Inc.", "AMD"] {
+            assert!(is_driver_maker(maker) && !is_protector(maker), "{maker}");
+        }
+        for maker in ["Reset Software", "Ubisoft", "Amdocs", ""] {
+            assert!(!is_protector(maker) && !is_driver_maker(maker), "{maker}");
+        }
+    }
 
     #[test]
     fn the_program_of_a_command_is_found_as_windows_does() {

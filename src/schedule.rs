@@ -4,7 +4,7 @@
 //!
 //! What protects the PC, brings security updates or belongs to a driver is listed but has no switch.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{Local, NaiveDate, NaiveDateTime};
 use windows::Win32::System::TaskScheduler::ITaskFolder;
@@ -34,9 +34,9 @@ enum Verdict {
     Fixed,
 }
 
-const BROWSER: &str = "Brings the browser's security updates, so it has no switch here.";
-const DRIVER: &str = "Belongs to the graphics driver and its updates, so it has no switch here.";
-const PROTECTS: &str = "Virus protection, so it has no switch here.";
+const BROWSER: &str = "Brings the browser's security updates.";
+const DRIVER: &str = "Belongs to a driver and its updates.";
+const PROTECTS: &str = "Virus protection.";
 
 const KNOWN: [Known; 10] = [
     Known {
@@ -77,7 +77,7 @@ const KNOWN: [Known; 10] = [
     Known {
         files: &["adobearm.exe"],
         name: "Adobe Acrobat updater",
-        about: "Brings Acrobat's security updates, so it has no switch here.",
+        about: "Brings Acrobat's security updates.",
         verdict: Verdict::Fixed,
         cost: "",
     },
@@ -109,29 +109,6 @@ const KNOWN: [Known; 10] = [
         verdict: Verdict::Fixed,
         cost: "",
     },
-];
-
-/// Makers of virus protection, by a word in the name they put on their files.
-const PROTECTORS: [&str; 19] = [
-    "avast",
-    "avg ",
-    "avira",
-    "bitdefender",
-    "eset",
-    "f-secure",
-    "g data",
-    "kaspersky",
-    "malwarebytes",
-    "mcafee",
-    "norton",
-    "gen digital",
-    "nortonlifelock",
-    "panda",
-    "sophos",
-    "symantec",
-    "trend micro",
-    "webroot",
-    "withsecure",
 ];
 
 /// Programs that only run what they are given, so what is said is about that.
@@ -188,12 +165,30 @@ struct Task {
     when: Vec<When>,
     program: String,
     arguments: String,
+    /// Further programs it starts, which few tasks do.
+    more: Vec<String>,
+    /// Whether it also does something other than starting programs.
+    does_more: bool,
     last: Option<NaiveDateTime>,
+}
+
+/// The file of a program as a task names it.
+fn file_of(program: &str) -> PathBuf {
+    PathBuf::from(system::expand(program.trim().trim_matches('"')).replace('/', r"\"))
+}
+
+/// Whether the program is gone. A folder named by a variable is another one for each account, and the task may run
+/// for one this app can't look into.
+fn is_gone(program: &str) -> bool {
+    const PER_ACCOUNT: [&str; 7] =
+        ["%localappdata%", "%appdata%", "%userprofile%", "%homepath%", "%username%", "%temp%", "%tmp%"];
+    let lower = program.to_lowercase();
+    !PER_ACCOUNT.iter().any(|variable| lower.contains(variable)) && programs::is_gone(&file_of(program))
 }
 
 impl Task {
     fn file(&self) -> PathBuf {
-        PathBuf::from(system::expand(self.program.trim().trim_matches('"')).replace('/', r"\"))
+        file_of(&self.program)
     }
 
     fn file_name(&self) -> String {
@@ -222,18 +217,32 @@ fn listable(path: &str) -> bool {
         && ![r"\microsoft\", r"\softlanding\", r"\updatecheck"].iter().any(|start| path.starts_with(start))
 }
 
-fn known(task: &Task) -> Option<&'static Known> {
-    let mut file = task.file_name();
-    // Chrome's updater has a name many others share.
-    if file == "updater.exe" && task.file().to_string_lossy().to_lowercase().contains(r"\google\googleupdater\") {
-        file = "googleupdater.exe".to_owned();
-    }
-    KNOWN.iter().find(|known| known.files.contains(&file.as_str()))
+/// Browsers' updaters with a name many other programs share: what else is in the path, and a file of theirs that is
+/// known.
+const SHARED_NAMES: [(&str, &str, &str); 4] = [
+    ("updater.exe", r"\google\googleupdater\", "googleupdater.exe"),
+    ("update_notifier.exe", r"\vivaldi\", "vivaldi.exe"),
+    ("launcher.exe", r"\opera\", "opera.exe"),
+    ("launcher.exe", r"\opera gx\", "opera.exe"),
+];
+
+fn known(file: &Path) -> Option<&'static Known> {
+    let path = file.to_string_lossy().to_lowercase();
+    let name = path.rsplit('\\').next().unwrap_or_default();
+    let shared = SHARED_NAMES.iter().find(|(shared, folder, _)| *shared == name && path.contains(folder));
+    let name = shared.map_or(name, |(_, _, known)| known);
+    KNOWN.iter().find(|known| known.files.contains(&name))
 }
 
-fn is_protector(maker: &str) -> bool {
-    let maker = format!(" {} ", maker.to_lowercase());
-    PROTECTORS.iter().any(|name| maker.contains(&format!(" {name}")))
+/// Whether the program protects the PC, brings security updates or belongs to a driver, and what to say of it.
+fn fixed(file: &Path, about: &programs::About) -> Option<&'static str> {
+    if programs::is_protector(&about.maker) || autostart::is_protection(file) {
+        return Some(PROTECTS);
+    }
+    match known(file) {
+        Some(known) => (known.verdict == Verdict::Fixed).then_some(known.about),
+        None => programs::is_driver_maker(&about.maker).then_some(DRIVER),
+    }
 }
 
 struct Judged {
@@ -245,8 +254,17 @@ struct Judged {
 
 fn judge(task: &Task, about: &programs::About) -> Judged {
     let file = task.file();
-    let gone = programs::is_gone(&file);
-    if gone {
+    let more = || task.more.iter().map(|program| file_of(program));
+    if let Some(why) = fixed(&file, about).or_else(|| more().find_map(|file| fixed(&file, &programs::about(&file)))) {
+        let name = known(&file).map(|known| known.name).filter(|name| !name.is_empty());
+        return Judged {
+            name: name.map_or_else(|| task.name(), str::to_owned),
+            about: if task.enabled { format!("{why} It has no switch here.") } else { why.to_owned() },
+            verdict: Verdict::Fixed,
+            cost: String::new(),
+        };
+    }
+    if !task.does_more && is_gone(&task.program) && task.more.iter().all(|program| is_gone(program)) {
         return Judged {
             name: task.name(),
             about: format!("Its program is gone, so this starts nothing anymore. It was {}.", file.display()),
@@ -254,11 +272,7 @@ fn judge(task: &Task, about: &programs::About) -> Judged {
             cost: String::new(),
         };
     }
-    if is_protector(&about.maker) || autostart::is_protection(&file) {
-        let (about, cost) = (PROTECTS.to_owned(), String::new());
-        return Judged { name: task.name(), about, verdict: Verdict::Fixed, cost };
-    }
-    if let Some(known) = known(task) {
+    if let Some(known) = known(&file) {
         return Judged {
             name: if known.name.is_empty() { task.name() } else { known.name.to_owned() },
             about: known.about.to_owned(),
@@ -305,7 +319,8 @@ fn item(task: &Task, now: NaiveDateTime) -> Item {
         name,
         about,
         fact: format!("Runs {when}.{}", last.unwrap_or_default()),
-        control: if verdict == Verdict::Fixed { Control::Fixed } else { Control::Switch(task.enabled) },
+        // One that was turned off, by whatever program, can be turned on again.
+        control: if verdict == Verdict::Fixed && task.enabled { Control::Fixed } else { Control::Switch(task.enabled) },
         group: match verdict {
             Verdict::Gone => Group::Off,
             Verdict::Choice => Group::Choice,
@@ -366,9 +381,10 @@ pub fn run(items: &[Item], on: bool) -> Result<String, String> {
     Ok(format!("Turned {word} the schedule of {names}. Undo is under Changes."))
 }
 
-/// Whether the task, by its full path, is one with a switch here. The list of changes is a file any program of this
-/// account can write, so this looks at the task itself.
-pub fn changes_task(path: &str) -> bool {
+/// Whether the app ever turns the task, by its full path, on or off. The list of changes is a file any program of
+/// this account can write, so this looks at the task itself. Turning one on is always fine: it may be what undoes a
+/// change made before its program was known to protect the PC.
+pub fn changes_task(path: &str, on: bool) -> bool {
     if !listable(path) {
         return false;
     }
@@ -377,7 +393,9 @@ pub fn changes_task(path: &str) -> bool {
         unsafe { root.GetTask(&path.into()).map(|task| read(&task)) }
     });
     let task = task.ok().flatten();
-    task.is_some_and(|task| task.listed() && judge(&task, &programs::about(&task.file())).verdict != Verdict::Fixed)
+    task.is_some_and(|task| {
+        on || (task.listed() && judge(&task, &programs::about(&task.file())).verdict != Verdict::Fixed)
+    })
 }
 
 // Task Scheduler.
@@ -429,7 +447,7 @@ fn collect(folder: &ITaskFolder, depth: u32, found: &mut Vec<Task>) {
     }
 }
 
-/// What the task is, with the first program it starts.
+/// What the task is, with the programs it starts.
 fn read(task: &windows::Win32::System::TaskScheduler::IRegisteredTask) -> Option<Task> {
     use windows::Win32::System::TaskScheduler::IExecAction;
     use windows::core::{BSTR, Interface};
@@ -439,19 +457,25 @@ fn read(task: &windows::Win32::System::TaskScheduler::IRegisteredTask) -> Option
         let actions = definition.Actions().ok()?;
         let mut count = 0;
         actions.Count(&mut count).ok()?;
-        let action = (1..=count).find_map(|index| actions.get_Item(index).ok()?.cast::<IExecAction>().ok());
-        let (mut program, mut arguments) = (BSTR::new(), BSTR::new());
-        if let Some(action) = action {
+        let starts = |index| -> Option<(String, String)> {
+            let action = actions.get_Item(index).ok()?.cast::<IExecAction>().ok()?;
+            let (mut program, mut arguments) = (BSTR::new(), BSTR::new());
             action.Path(&mut program).ok()?;
             // A task without arguments says so with an error.
             let _ = action.Arguments(&mut arguments);
-        }
+            Some((program.to_string(), arguments.to_string()))
+        };
+        let mut starts: Vec<(String, String)> = (1..=count).filter_map(starts).collect();
+        let does_more = starts.len() < usize::try_from(count).unwrap_or(0);
+        let (program, arguments) = if starts.is_empty() { Default::default() } else { starts.remove(0) };
         Some(Task {
             path: task.Path().ok()?.to_string(),
             enabled: task.Enabled().ok()?.as_bool(),
             when: definition.Triggers().map(|triggers| times(&triggers)).unwrap_or_default(),
-            program: program.to_string(),
-            arguments: arguments.to_string(),
+            program,
+            arguments,
+            more: starts.into_iter().map(|(program, _)| program).collect(),
+            does_more,
             last: task.LastRunTime().ok().and_then(date_time),
         })
     }
@@ -550,6 +574,8 @@ mod tests {
             when: vec![When::Every(15)],
             program: program.to_owned(),
             arguments: String::new(),
+            more: Vec::new(),
+            does_more: false,
             last: Some(now() - chrono::TimeDelta::minutes(5)),
         }
     }
@@ -585,11 +611,43 @@ mod tests {
         assert_eq!(judged("MicrosoftEdgeUpdate.exe", "Microsoft Corporation"), Verdict::Fixed);
         assert_eq!(judged("nvcontainer.exe", "NVIDIA Corporation"), Verdict::Fixed);
         assert_eq!(judged("upc.exe", "Ubisoft"), Verdict::Choice);
-        assert_eq!(judged("other.exe", "Reset Software"), Verdict::Choice, "\"eset\" inside a word isn't ESET");
+        assert_eq!(judged("other.exe", "Reset Software"), Verdict::Choice);
+        assert_eq!(judged("other.exe", "Realtek Semiconductor"), Verdict::Fixed);
+        assert_eq!(judged(r"Vivaldi\Application\update_notifier.exe", "Vivaldi"), Verdict::Fixed);
+        assert_eq!(judged(r"Opera GX\launcher.exe", "Opera Software"), Verdict::Fixed);
+        assert_eq!(judged("launcher.exe", "Maker"), Verdict::Choice, "many programs have a launcher");
         for known in &KNOWN {
             assert!(known.files.iter().all(|file| *file == file.to_lowercase()), "{:?}", known.files);
             assert_eq!(known.cost.is_empty(), known.verdict == Verdict::Fixed, "{:?}", known.files);
         }
+    }
+
+    #[test]
+    fn one_that_is_off_can_be_turned_on_again() {
+        let update = task(r"\Maker\Update", r"B:\Maker\MicrosoftEdgeUpdate.exe");
+        let on = item(&update, now());
+        assert_eq!((on.control, on.group), (Control::Fixed, Group::Keep));
+        assert!(on.about.ends_with("It has no switch here."), "{}", on.about);
+        let off = item(&Task { enabled: false, ..update }, now());
+        assert_eq!((off.control, off.group), (Control::Switch(false), Group::Keep));
+        assert!(!off.about.contains("switch"), "{}", off.about);
+    }
+
+    #[test]
+    fn everything_a_task_starts_counts() {
+        let gone = r"C:\No Such Folder\old.exe";
+        let judged = |program: &str, more: &[&str], does_more: bool| {
+            let more = more.iter().map(|program| (*program).to_owned()).collect();
+            let task = Task { more, does_more, ..task(r"\Maker\Task", program) };
+            judge(&task, &programs::About::default()).verdict
+        };
+        assert_eq!(judged(gone, &[], false), Verdict::Gone);
+        assert_eq!(judged(gone, &[gone], false), Verdict::Gone);
+        assert_eq!(judged(gone, &[r"C:\Windows\System32\cmd.exe"], false), Verdict::Choice);
+        assert_eq!(judged(gone, &[], true), Verdict::Choice, "it does something else too");
+        assert_eq!(judged("cmd.exe", &[r"B:\Maker\mbam.exe"], false), Verdict::Fixed);
+        // Another account's folder, seen from this one.
+        assert_eq!(judged(r"%LocalAppData%\No Such Folder\old.exe", &[], false), Verdict::Choice);
     }
 
     #[test]
@@ -625,8 +683,10 @@ mod tests {
 
     #[test]
     fn windows_own_tasks_are_never_changed_from_here() {
-        assert!(!changes_task(r"\Microsoft\Windows\Defrag\ScheduledDefrag"));
-        assert!(!changes_task(r"\Maker\No such task"));
+        for on in [false, true] {
+            assert!(!changes_task(r"\Microsoft\Windows\Defrag\ScheduledDefrag", on));
+            assert!(!changes_task(r"\Maker\No such task", on));
+        }
     }
 
     #[test]

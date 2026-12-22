@@ -63,7 +63,7 @@ fn call(step: &Step, back: bool) -> Result<String, String> {
         Step::Service { name, .. } if !services::changes_service(name) => {
             Err(format!("The list of changes names a service this app never changes: {name}"))
         }
-        Step::Task { path, .. } if !services::changes_task(path) => {
+        Step::Task { path, before, after } if !services::changes_task(path, if back { *before } else { *after }) => {
             Err(format!("The list of changes names a task this app never changes: {path}"))
         }
         Step::Service { name, before, after } => {

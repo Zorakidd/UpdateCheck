@@ -612,9 +612,9 @@ pub fn changes_service(name: &str) -> bool {
     Part::all().any(|part| part.spec().services.iter().any(|service| service.name.eq_ignore_ascii_case(name)))
 }
 
-/// Whether the app ever changes this task, by its full path.
-pub fn changes_task(path: &str) -> bool {
-    if schedule::changes_task(path) {
+/// Whether the app ever turns this task, by its full path, on or off.
+pub fn changes_task(path: &str, on: bool) -> bool {
+    if schedule::changes_task(path, on) {
         return true;
     }
     let ours = |task: &str| path.strip_prefix(TASKS).is_some_and(|name| name.eq_ignore_ascii_case(task));
@@ -770,8 +770,10 @@ mod tests {
     #[test]
     fn only_what_is_on_the_list_counts_as_changed_here() {
         assert!(changes_service("DiagTrack") && !changes_service("WinDefend"));
-        assert!(!changes_task(r"\SomeApp\Task") && !changes_task(r"\Microsoft\Windows\A"));
-        assert!(changes_task(&format!("{TASKS}WwanSvc\\OobeDiscovery")));
+        for on in [false, true] {
+            assert!(!changes_task(r"\SomeApp\Task", on) && !changes_task(r"\Microsoft\Windows\A", on));
+            assert!(changes_task(&format!("{TASKS}WwanSvc\\OobeDiscovery"), on));
+        }
         assert_eq!(Start::ALL.map(|start| Start::from_sc(start.sc())), Start::ALL.map(Some));
         assert_eq!(Start::from_sc("boot"), None);
     }
