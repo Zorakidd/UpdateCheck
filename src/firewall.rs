@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::changes::{self, Step};
-use crate::elevated::{self, quote};
+use crate::elevated;
 use crate::system::{self, Hive};
 use crate::tidy::{Control, Group, Item, Preview};
 use crate::{applog, machine, programs, sandbox};
@@ -219,19 +219,6 @@ const REMOVE: &str = r"$k=Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Services\Shar
 /// Makes a rule from each set of properties. Windows gives it an id of its own.
 const RESTORE: &str = r"$p=(New-Object -ComObject HNetCfg.FwPolicy2).Rules;foreach($r in $d){try{$n=New-Object -ComObject HNetCfg.FWRule;foreach($q in $r.PSObject.Properties){$n.($q.Name)=$q.Value};[void]$p.Add($n);W 0}catch{W 1}}";
 
-/// The script: `work` with what is in the data file as `$d`, if that is still what this app wrote into it.
-fn script(work: &str, data: &elevated::Data, message_file: &Path) -> String {
-    format!(
-        "{}$m={};function W($c){{[IO.File]::AppendAllText($m,''+$c+[char]10)}};$b=[IO.File]::ReadAllBytes({});\
-         if([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -ne '{}'){{exit 3}};\
-         $d=[Text.Encoding]::UTF8.GetString($b)|ConvertFrom-Json;{work}",
-        elevated::PREAMBLE,
-        quote(&message_file.to_string_lossy()),
-        quote(&data.path.to_string_lossy()),
-        data.hash,
-    )
-}
-
 /// What the script works on: the rules to remove, or with `back` the properties to make them again.
 fn data(rules: &[(&str, &str)], back: bool) -> Result<Value, String> {
     // The list of changes is a file any program of this account can write, so what it says is looked at again.
@@ -244,8 +231,27 @@ fn data(rules: &[(&str, &str)], back: bool) -> Result<Value, String> {
     rules.map(Value::Array).ok_or_else(|| "The list of changes names a rule this app never removes.".to_owned())
 }
 
+/// The rules that aren't there, whatever their id: one made again gets a new one, and undoing twice, as after an
+/// error halfway, mustn't make a rule twice.
+fn missing<'a>(rules: &[(&'a str, &'a str)], there: &BTreeMap<String, String>) -> Vec<(&'a str, &'a str)> {
+    let said = |text: &str| {
+        let mut rule = Rule::from_text(text)?;
+        rule.program = system::expand(&rule.program).to_lowercase();
+        rule.local_ports.sort();
+        rule.remote_ports.sort();
+        Some(rule)
+    };
+    let there: Vec<Rule> = there.values().filter_map(|text| said(text)).collect();
+    rules.iter().copied().filter(|(_, text)| said(text).is_none_or(|rule| !there.contains(&rule))).collect()
+}
+
 /// Removes the rules as administrator, or with `back` makes them again. In a sandbox it only writes that down.
 pub fn apply(rules: &[(&str, &str)], back: bool) -> Result<(), String> {
+    let missing = missing(rules, &self::rules());
+    let rules = if back { missing.as_slice() } else { rules };
+    if rules.is_empty() {
+        return Ok(());
+    }
     let data = data(rules, back)?;
     if sandbox::on() {
         let mut all = self::rules();
@@ -264,14 +270,8 @@ pub fn apply(rules: &[(&str, &str)], back: bool) -> Result<(), String> {
     }
     let what = if back { "Making" } else { "Removing" };
     applog::info("firewall", format!("{what} {} rules as administrator", rules.len()));
-    let data = elevated::Data::new(&std::env::temp_dir(), "rules", data.to_string().as_bytes())
-        .map_err(|error| format!("Nothing changed: {error}"))?;
     let work = if back { RESTORE } else { REMOVE };
-    let ran = elevated::run("firewall", Duration::from_secs(120), |file| script(work, &data, file));
-    if matches!(ran, Ok(elevated::Ran::TimedOut)) {
-        // The script may yet read it.
-        std::mem::forget(data);
-    }
+    let ran = elevated::run_with("firewall", Duration::from_secs(120), work, &data);
     machine::finished(ran, rules.len())
 }
 
@@ -361,6 +361,17 @@ mod tests {
         assert!(data(&[("a", GAME)], true).is_ok());
     }
 
+    #[test]
+    fn a_rule_that_is_back_already_isnt_made_twice() {
+        let again = GAME
+            .replace(r"C:\Games", r"c:\games")
+            .replace("LPort=27015|LPort2_10=5000-5010", "LPort2_10=5000-5010|LPort=27015");
+        let other = GAME.replace("Protocol=17", "Protocol=6");
+        let there = all(&[("{new id}", &again), ("{windows}", "v2.33|Action=Block|")]);
+        assert_eq!(missing(&[("a", GAME), ("b", &other)], &there), [("b", other.as_str())]);
+        assert_eq!(missing(&[("a", GAME)], &all(&[])).len(), 1);
+    }
+
     /// Runs the script with real PowerShell, with `swaps` in place of what would change the firewall.
     fn dry_run(work: &str, data: &Value, swaps: &[(&str, &str)], after: &str) -> (Vec<String>, String) {
         let folder = crate::state::tests::temp_dir("firewall-script");
@@ -373,7 +384,12 @@ mod tests {
         }
         let output = system::run_hidden(
             &system::powershell(),
-            &["-NoProfile", "-NonInteractive", "-Command", &format!("{};{after}", script(&work, &data, &message))],
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!("{};{after}", elevated::with_data(&work, &data, &message)),
+            ],
             Duration::from_secs(60),
         )
         .unwrap();
@@ -388,7 +404,7 @@ mod tests {
         let path = folder.join("UpdateCheck-firewall-0123456789abcdef.txt");
         let real = elevated::Data::new(&std::env::temp_dir(), "rules", b"[]").unwrap();
         for work in [REMOVE, RESTORE] {
-            let script = script(work, &real, &path);
+            let script = elevated::with_data(work, &real, &path);
             assert!(!script.contains('"') && script.len() < elevated::LONGEST_SCRIPT, "{}", script.len());
         }
         assert!(REMOVE.contains(RULES), "the script looks where the app does");

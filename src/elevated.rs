@@ -8,6 +8,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::system;
@@ -96,6 +97,31 @@ impl Data {
         data.file = Some(File::options().read(true).share_mode(FILE_SHARE_READ).open(&data.path)?);
         Ok(data)
     }
+}
+
+/// The script: `work` with what is in the data file as `$d`, if that is still what this app wrote into it. `work`
+/// writes a line for each thing it does with `W`.
+pub fn with_data(work: &str, data: &Data, message_file: &Path) -> String {
+    format!(
+        "{PREAMBLE}$m={};function W($c){{[IO.File]::AppendAllText($m,''+$c+[char]10)}};$b=[IO.File]::ReadAllBytes({});\
+         if([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -ne '{}'){{exit 3}};\
+         $d=[Text.Encoding]::UTF8.GetString($b)|ConvertFrom-Json;{work}",
+        quote(&message_file.to_string_lossy()),
+        quote(&data.path.to_string_lossy()),
+        data.hash,
+    )
+}
+
+/// Runs `work` on the data as administrator, as `run` does. However much data there is, Windows asks once.
+pub fn run_with(purpose: &str, timeout: Duration, work: &str, data: &Value) -> Result<Ran, String> {
+    let data =
+        Data::new(&std::env::temp_dir(), purpose, data.to_string().as_bytes()).map_err(|error| error.to_string())?;
+    let ran = run(purpose, timeout, |message_file| with_data(work, &data, message_file));
+    if matches!(ran, Ok(Ran::TimedOut)) {
+        // The script may yet read it.
+        std::mem::forget(data);
+    }
+    ran
 }
 
 impl Drop for Data {

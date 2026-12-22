@@ -2,11 +2,12 @@
 //! enabled, and a few values under HKEY_LOCAL_MACHINE. All of one change goes in one script, so Windows asks once,
 //! and the same steps read backwards put everything back.
 
-use std::path::Path;
 use std::time::Duration;
 
+use serde_json::{Value, json};
+
 use crate::changes::Step;
-use crate::elevated::{self, Ran, quote};
+use crate::elevated::{self, Ran};
 use crate::services::{self, Start};
 use crate::system::{self, Hive, RegData};
 use crate::{applog, firewall, power, sandbox};
@@ -56,8 +57,8 @@ pub fn needs_admin(step: &Step) -> bool {
     !matches!(step, Step::Registry { .. } | Step::PowerPlan { .. })
 }
 
-/// The call that brings the step about, or with `back` undoes it.
-fn call(step: &Step, back: bool) -> Result<String, String> {
+/// The call that brings the step about, or with `back` undoes it: one of the functions in `WORK`, and its arguments.
+fn call(step: &Step, back: bool) -> Result<Value, String> {
     let on = |before: bool, after: bool| if if back { before } else { after } { "/ENABLE" } else { "/DISABLE" };
     match step {
         Step::Service { name, .. } if !services::changes_service(name) => {
@@ -74,9 +75,9 @@ fn call(step: &Step, back: bool) -> Result<String, String> {
                 Start::Manual => "",
                 Start::Disabled => "stop",
             };
-            Ok(format!("(S {} {} {})", quote(name), start.sc(), quote(verb)))
+            Ok(json!({ "do": "S", "with": [name, start.sc(), verb] }))
         }
-        Step::Task { path, before, after } => Ok(format!("(T {} {})", quote(path), on(*before, *after))),
+        Step::Task { path, before, after } => Ok(json!({ "do": "T", "with": [path, on(*before, *after)] })),
         Step::Machine { key, value, before, after } => {
             let known = |(known, only): &&(&str, Option<&str>)| {
                 known.eq_ignore_ascii_case(key) && only.is_none_or(|only| only.eq_ignore_ascii_case(value))
@@ -92,47 +93,27 @@ fn call(step: &Step, back: bool) -> Result<String, String> {
                     _ => return Err("The list of changes names a kind of value this app never writes.".to_owned()),
                 },
             };
-            Ok(format!("(V {} {} {} {})", quote(key), quote(value), quote(kind), quote(&data)))
+            Ok(json!({ "do": "V", "with": [key, value, kind, data] }))
         }
-        Step::Hibernation { before, after } => Ok(format!("(P {})", quote(if back { before } else { after }.word()))),
+        Step::Hibernation { before, after } => {
+            Ok(json!({ "do": "P", "with": [if back { before } else { after }.word()] }))
+        }
         Step::Firewall { .. } => Err("Firewall rules have a script of their own.".to_owned()),
         Step::Registry { .. } | Step::PowerPlan { .. } => Err("Nothing an administrator is needed for.".to_owned()),
     }
 }
 
-/// The script for the calls. For each it writes the code Windows gave into `message_file`, on a line of its own.
-/// The short names of its functions mustn't be aliases, which PowerShell runs first.
-fn script(calls: &[String], message_file: &Path) -> String {
-    let has = |function: &str| calls.iter().any(|call| call.starts_with(function));
-    let mut script = format!(
-        "{}$w=[Environment]::SystemDirectory;$m={};",
-        elevated::PREAMBLE,
-        quote(&message_file.to_string_lossy()),
-    );
-    if has("(S") {
-        script.push_str(
-            "function S($n,$t,$g){& ($w+'\\sc.exe') config $n start= $t|Out-Null;$c=$LASTEXITCODE;\
-             if($g){& ($w+'\\sc.exe') $g $n|Out-Null};$c}",
-        );
-    }
-    if has("(T") {
-        script.push_str("function T($p,$s){& ($w+'\\schtasks.exe') /Change /TN $p $s|Out-Null;$LASTEXITCODE}");
-    }
-    if has("(P") {
-        script.push_str(
-            "function P($s){$e=$w+'\\powercfg.exe';& $e /hibernate $(if($s -eq 'off'){'off'}else{'on'})|Out-Null;\
-             $c=$LASTEXITCODE;if($c -eq 0 -and $s -ne 'off'){& $e /hibernate /type $s|Out-Null;$c=$LASTEXITCODE};$c}",
-        );
-    }
-    if has("(V") {
-        script.push_str(
-            "function V($k,$v,$t,$d){$k='HKLM\\'+$k;if($t){& ($w+'\\reg.exe') add $k /v $v /t $t /d $d /f /reg:64\
-             |Out-Null}else{& ($w+'\\reg.exe') delete $k /v $v /f /reg:64|Out-Null};$LASTEXITCODE}",
-        );
-    }
-    script.push_str(&format!("foreach($c in @({})){{[IO.File]::AppendAllText($m,''+$c+[char]10)}}", calls.join(",")));
-    script
-}
+/// Does every call: a function by its name, and what to give it. For each it writes the code Windows gave. The short
+/// names mustn't be aliases, which PowerShell runs first.
+const WORK: &str = "$w=[Environment]::SystemDirectory;\
+    function S($n,$t,$g){& ($w+'\\sc.exe') config $n start= $t|Out-Null;$c=$LASTEXITCODE;\
+    if($g){& ($w+'\\sc.exe') $g $n|Out-Null};$c}\
+    function T($p,$s){& ($w+'\\schtasks.exe') /Change /TN $p $s|Out-Null;$LASTEXITCODE}\
+    function P($s){$e=$w+'\\powercfg.exe';& $e /hibernate $(if($s -eq 'off'){'off'}else{'on'})|Out-Null;\
+    $c=$LASTEXITCODE;if($c -eq 0 -and $s -ne 'off'){& $e /hibernate /type $s|Out-Null;$c=$LASTEXITCODE};$c}\
+    function V($k,$v,$t,$d){$k='HKLM\\'+$k;if($t){& ($w+'\\reg.exe') add $k /v $v /t $t /d $d /f /reg:64|Out-Null}\
+    else{& ($w+'\\reg.exe') delete $k /v $v /f /reg:64|Out-Null};$LASTEXITCODE}\
+    foreach($r in $d){$a=@($r.with);W (& $r.do @a)}";
 
 /// Whether every one of `count` calls went well, from the lines the script wrote.
 pub fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
@@ -156,7 +137,7 @@ pub fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
 pub fn apply(steps: &[&Step], back: bool) -> Result<(), String> {
     let rule = |step: &&Step| matches!(step, Step::Firewall { .. });
     let (rules, steps): (Vec<&Step>, Vec<&Step>) = steps.iter().copied().partition(rule);
-    let calls: Vec<String> = steps.iter().map(|step| call(step, back)).collect::<Result<_, _>>()?;
+    let calls: Vec<Value> = steps.iter().map(|step| call(step, back)).collect::<Result<_, _>>()?;
     if !rules.is_empty() {
         let rules = rules.iter().filter_map(|step| match step {
             Step::Firewall { id, rule } => Some((id.as_str(), rule.as_str())),
@@ -171,29 +152,10 @@ pub fn apply(steps: &[&Step], back: bool) -> Result<(), String> {
         steps.iter().for_each(|step| pretend(step, back));
         return Ok(());
     }
-    // Nearly always one. Windows asks once for each.
-    for calls in in_scripts(&calls) {
-        applog::info("machine", format!("As administrator: {}", calls.join(" ")));
-        finished(elevated::run("change", Duration::from_secs(120), |file| script(calls, file)), calls.len())?;
-    }
-    Ok(())
-}
-
-/// The calls in as few parts as give scripts short enough for the command line.
-fn in_scripts(calls: &[String]) -> Vec<&[String]> {
-    // Room for the functions and the message file's path.
-    const ROOM: usize = elevated::LONGEST_SCRIPT - 750;
-    let mut parts = Vec::new();
-    let (mut from, mut length) = (0, 0);
-    for (index, call) in calls.iter().enumerate() {
-        if index > from && length + call.len() > ROOM {
-            parts.push(&calls[from..index]);
-            (from, length) = (index, 0);
-        }
-        length += call.len() + 1;
-    }
-    parts.push(&calls[from..]);
-    parts
+    let count = calls.len();
+    let calls = Value::Array(calls);
+    applog::info("machine", format!("As administrator: {calls}"));
+    finished(elevated::run_with("change", Duration::from_secs(120), WORK, &calls), count)
 }
 
 fn pretend(step: &Step, back: bool) {
@@ -215,6 +177,8 @@ fn pretend(step: &Step, back: bool) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::power::Hibernation;
 
@@ -235,16 +199,15 @@ mod tests {
     fn steps_become_calls_and_back() {
         let calls = |back| steps().iter().map(|step| call(step, back).unwrap()).collect::<Vec<_>>();
         let forward = calls(false);
-        assert_eq!(forward[0], "(S 'PcaSvc' disabled 'stop')");
-        assert_eq!(forward[1], r"(T '\Microsoft\Windows\WwanSvc\OobeDiscovery' /DISABLE)");
-        assert_eq!(forward[2], format!("(V '{}' 'Maker''s App' 'REG_BINARY' '0300ab')", KEYS[0].0));
+        let call = |name: &str, with: &[&str]| json!({ "do": name, "with": with });
+        let task = r"\Microsoft\Windows\WwanSvc\OobeDiscovery";
+        assert_eq!(forward[0], call("S", &["PcaSvc", "disabled", "stop"]));
+        assert_eq!(forward[1], call("T", &[task, "/DISABLE"]));
+        assert_eq!(forward[2], call("V", &[KEYS[0].0, "Maker's App", "REG_BINARY", "0300ab"]));
         let back = calls(true);
-        assert_eq!(back[0], "(S 'PcaSvc' delayed-auto 'start')");
-        assert!(back[1].ends_with("/ENABLE)"));
-        assert!(back[2].ends_with("'Maker''s App' '' '')"), "a value that wasn't there is deleted");
-        let script = script(&forward, Path::new(r"C:\Temp\message.txt"));
-        assert!(!script.contains('"'), "it goes on the command line in double quotes");
-        assert!(script.len() < elevated::LONGEST_SCRIPT, "{}", script.len());
+        assert_eq!(back[0], call("S", &["PcaSvc", "delayed-auto", "start"]));
+        assert_eq!(back[1], call("T", &[task, "/ENABLE"]));
+        assert_eq!(back[2], call("V", &[KEYS[0].0, "Maker's App", "", ""]), "a value that wasn't there is deleted");
     }
 
     #[test]
@@ -261,16 +224,15 @@ mod tests {
         let task = Step::Task { path: r"\Maker\Updater".to_owned(), before: true, after: false };
         assert!(call(&task, true).is_err());
         assert!(call(&step(KEYS[0].0, RegData { kind: 1, bytes: vec![0, 0] }), true).is_err());
-        assert!(call(&step(KEYS[1].0, RegData::dword(7)), true).unwrap().ends_with("'REG_DWORD' '7')"));
+        let allowed = call(&step(KEYS[1].0, RegData::dword(7)), true).unwrap();
+        assert_eq!(allowed["with"], json!([KEYS[1].0, "x", "REG_DWORD", "7"]));
     }
 
     #[test]
     fn hibernation_and_fast_startup_go_there_and_back() {
         let step = Step::Hibernation { before: Hibernation::Full, after: Hibernation::Reduced };
-        assert_eq!(
-            (call(&step, false).unwrap(), call(&step, true).unwrap()),
-            ("(P 'reduced')".into(), "(P 'full')".into())
-        );
+        assert_eq!(call(&step, false).unwrap(), json!({ "do": "P", "with": ["reduced"] }));
+        assert_eq!(call(&step, true).unwrap(), json!({ "do": "P", "with": ["full"] }));
         let fast = |value: &str| Step::Machine {
             key: power::FAST_STARTUP_KEY.to_owned(),
             value: value.to_owned(),
@@ -278,27 +240,8 @@ mod tests {
             after: Some(RegData::dword(0)),
         };
         let fast_call = call(&fast(power::FAST_STARTUP), false).unwrap();
-        assert!(fast_call.ends_with("'HiberbootEnabled' 'REG_DWORD' '0')"), "{fast_call}");
+        assert_eq!(fast_call["with"], json!([power::FAST_STARTUP_KEY, "HiberbootEnabled", "REG_DWORD", "0"]));
         assert!(call(&fast("AcPolicy"), false).is_err(), "nothing else in that key");
-        let script = script(&["(P 'off')".to_owned(), fast_call], Path::new(r"C:\Temp\message.txt"));
-        assert!(!script.contains('"') && script.len() < elevated::LONGEST_SCRIPT, "{}", script.len());
-    }
-
-    #[test]
-    fn many_changes_go_in_several_scripts() {
-        let step = |index: u8| Step::Machine {
-            key: KEYS[2].0.to_owned(),
-            value: format!("A program with quite a long name {index}.lnk"),
-            before: None,
-            after: Some(RegData::binary(&[index; 12])),
-        };
-        let calls: Vec<String> = (0..20).map(|index| call(&step(index), false).unwrap()).collect();
-        let parts = in_scripts(&calls);
-        assert_eq!(parts.concat(), calls);
-        let folder =
-            Path::new(r"C:\Users\A name of twenty ch\AppData\Local\Temp\UpdateCheck-change-0123456789abcdef.txt");
-        assert!(parts.iter().all(|part| script(part, folder).len() < elevated::LONGEST_SCRIPT));
-        assert_eq!(in_scripts(&calls[..2]).len(), 1);
     }
 
     #[test]
@@ -317,21 +260,77 @@ mod tests {
         }
     }
 
-    /// The real reg.exe and PowerShell run the script, but on a file of the test's own and without a change.
     #[test]
-    fn powershell_runs_the_script() {
+    fn the_script_fits_on_the_command_line() {
+        let folder = Path::new(r"C:\Users\A name of twenty ch\AppData\Local\Temp");
+        let real = elevated::Data::new(&std::env::temp_dir(), "change", b"[]").unwrap();
+        let script = elevated::with_data(WORK, &real, &folder.join("UpdateCheck-change-0123456789abcdef.txt"));
+        assert!(!script.contains('"'), "it goes there in double quotes");
+        assert!(script.len() + folder.as_os_str().len() < elevated::LONGEST_SCRIPT, "{}", script.len());
+    }
+
+    /// Real PowerShell runs the script on `calls`, with `swaps` in it. Returns the codes and what it said.
+    fn run(calls: &Value, swaps: &[(&str, &str)]) -> (Vec<String>, String) {
         let folder = crate::state::tests::temp_dir("machine-script");
         let file = folder.join("codes.txt");
-        // Deleting a value that isn't there changes nothing, whether or not the test runs as administrator.
-        let gone = r"(V 'SOFTWARE\UpdateCheck-test-missing' 'none' '' '')".to_owned();
-        let script = script(&[gone.clone(), gone], &file);
+        let data = elevated::Data::new(&folder, "change", calls.to_string().as_bytes()).unwrap();
+        let mut work = WORK.to_owned();
+        for (from, to) in swaps {
+            assert!(work.contains(from), "{from}");
+            work = work.replace(from, to);
+        }
         let output = system::run_hidden(
             &system::powershell(),
-            &["-NoProfile", "-NonInteractive", "-Command", &script],
+            &["-NoProfile", "-NonInteractive", "-Command", &elevated::with_data(&work, &data, &file)],
             Duration::from_secs(60),
         )
         .unwrap();
-        let written = std::fs::read_to_string(&file).unwrap_or_default();
-        assert_eq!(written.lines().collect::<Vec<_>>(), ["1", "1"], "{output:?}");
+        let said = [output.stdout, output.stderr].map(|text| String::from_utf8_lossy(&text).into_owned()).concat();
+        let codes = std::fs::read_to_string(&file).unwrap_or_default();
+        (codes.lines().map(str::to_owned).collect(), said)
+    }
+
+    /// The real reg.exe, but without a change: deleting a value that isn't there does nothing, whether or not the
+    /// test runs as administrator.
+    #[test]
+    fn powershell_runs_every_call() {
+        let gone = |name: &str| json!({ "do": "V", "with": [r"SOFTWARE\UpdateCheck-test-missing", name, "", ""] });
+        for count in [1, 40] {
+            let calls: Vec<Value> = (0..count).map(|index| gone(&format!("Maker's \u{201c}{index}\u{201d}"))).collect();
+            let (codes, said) = run(&Value::Array(calls), &[]);
+            assert_eq!(codes, vec!["1"; count], "{said}");
+        }
+    }
+
+    /// The calls with a program that only says what it was given, in place of Windows' own.
+    #[test]
+    fn windows_programs_get_what_the_steps_say() {
+        let mut steps = steps().to_vec();
+        steps.push(Step::Hibernation { before: Hibernation::Full, after: Hibernation::Reduced });
+        let calls = steps.iter().map(|step| call(step, false).unwrap()).collect::<Vec<_>>();
+        let echo = "$e={[Console]::Out.WriteLine('<'+($args -join '|')+'>');$global:LASTEXITCODE=0};";
+        let swaps = [
+            ("|Out-Null", ""),
+            ("$e=$w+'\\powercfg.exe';", echo),
+            ("& ($w+'\\sc.exe')", "&$e 'sc'"),
+            ("& ($w+'\\schtasks.exe')", "&$e 'schtasks'"),
+            ("& ($w+'\\reg.exe')", "&$e 'reg'"),
+            ("$w=[Environment]::SystemDirectory;", echo),
+        ];
+        let (codes, said) = run(&Value::Array(calls), &swaps);
+        assert_eq!(codes, ["0"; 4], "{said}");
+        let said: Vec<&str> = said.lines().map(str::trim).collect();
+        let run = format!(r"HKLM\{}", KEYS[0].0);
+        assert_eq!(
+            said,
+            [
+                "<sc|config|PcaSvc|start=|disabled>".to_owned(),
+                "<sc|stop|PcaSvc>".to_owned(),
+                r"<schtasks|/Change|/TN|\Microsoft\Windows\WwanSvc\OobeDiscovery|/DISABLE>".to_owned(),
+                format!("<reg|add|{run}|/v|Maker's App|/t|REG_BINARY|/d|0300ab|/f|/reg:64>"),
+                "</hibernate|on>".to_owned(),
+                "</hibernate|/type|reduced>".to_owned(),
+            ]
+        );
     }
 }
