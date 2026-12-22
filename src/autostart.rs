@@ -345,6 +345,19 @@ impl Entry {
     }
 }
 
+/// What is known about a program, by its file: its name, which may be empty, and what it is.
+pub fn about(file: &Path) -> Option<(&'static str, &'static str)> {
+    let name = file.file_name()?.to_string_lossy().to_lowercase();
+    // Many programs have a launcher.
+    let known = KNOWN.iter().filter(|_| name != "launcher.exe").find(|known| known.files.contains(&name.as_str()))?;
+    Some((known.name, known.about))
+}
+
+/// The programs that open by themselves at the next sign-in.
+pub fn programs_on() -> Vec<PathBuf> {
+    entries(&windows()).into_iter().filter(|entry| entry.on).filter_map(|entry| entry.program).collect()
+}
+
 /// Whether the program is part of a known virus protection.
 pub fn is_protection(file: &Path) -> bool {
     let name = file.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();

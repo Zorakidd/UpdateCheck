@@ -246,7 +246,12 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `%LOCALAPPDATA%\CrashDumps`, `%APPDATA%\Code\Crashpad\reports` and `%APPDATA%\Code\CachedExtensionVSIXs`. As a
   choice of its own, never among "Clean up all": the shader caches of NVIDIA, AMD, Intel and Direct3D (a month)
   and the Recycle Bin of all drives. It doesn't follow links out of these folders, and leaves files alone that a
-  program has open.
+  program has open. Folders of 500 MB and more that only you can judge, such as Downloads, CurseForge, Spotify's
+  music cache or AI models, are listed with their size and an **Open** button and never cleaned up from here.
+- **Tidy up > Memory.** Asks Windows for the running programs twice, a second apart, and lists what they use:
+  memory (private bytes, so nothing shared is counted twice) and processor time across all cores. What runs from
+  one program's folder is counted together, and a script goes by the program that started it. It only shows this
+  and never closes anything.
 - **Tidy up > Startup.** Lists the `Run` keys of `HKCU` and `HKLM` (64 and 32 bit), both startup folders and the
   startup tasks of Store apps, with the memory each program uses at the moment (private bytes). A switch writes
   what Task Manager writes, the entry's value below `...\Explorer\StartupApproved\Run`, `Run32` or

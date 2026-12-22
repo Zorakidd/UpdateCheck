@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_RoamingAppData, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI,
-    SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO, SHQueryRecycleBinW,
+    FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Profile, FOLDERID_ProgramData,
+    FOLDERID_RoamingAppData, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW,
+    SHQUERYRBINFO, SHQueryRecycleBinW,
 };
 
 use crate::temp_files::{self, Age, Tally};
@@ -28,6 +29,9 @@ enum Base {
     Local,
     LocalLow,
     Roaming,
+    Profile,
+    Downloads,
+    ProgramData,
 }
 
 /// Where this account's programs keep what they need. A test and the sandbox have folders of their own.
@@ -35,6 +39,9 @@ struct Roots {
     local: Option<PathBuf>,
     local_low: Option<PathBuf>,
     roaming: Option<PathBuf>,
+    profile: Option<PathBuf>,
+    downloads: Option<PathBuf>,
+    program_data: Option<PathBuf>,
 }
 
 impl Roots {
@@ -45,13 +52,23 @@ impl Roots {
                 local: system::known_folder(&FOLDERID_LocalAppData),
                 local_low: system::known_folder(&FOLDERID_LocalAppDataLow),
                 roaming: system::known_folder(&FOLDERID_RoamingAppData),
+                profile: system::known_folder(&FOLDERID_Profile),
+                downloads: system::known_folder(&FOLDERID_Downloads),
+                program_data: system::known_folder(&FOLDERID_ProgramData),
             },
         }
     }
 
     fn below(folder: &Path) -> Roots {
         let at = |name| Some(folder.join(name));
-        Roots { local: at("Local"), local_low: at("LocalLow"), roaming: at("Roaming") }
+        Roots {
+            local: at("Local"),
+            local_low: at("LocalLow"),
+            roaming: at("Roaming"),
+            profile: at("Profile"),
+            downloads: at("Downloads"),
+            program_data: at("ProgramData"),
+        }
     }
 
     fn folder(&self, base: Base, path: &str) -> Option<PathBuf> {
@@ -59,8 +76,13 @@ impl Roots {
             Base::Local => &self.local,
             Base::LocalLow => &self.local_low,
             Base::Roaming => &self.roaming,
+            Base::Profile => &self.profile,
+            Base::Downloads => &self.downloads,
+            Base::ProgramData => &self.program_data,
         };
-        Some(base.as_ref()?.join(path))
+        let base = base.as_ref()?;
+        // Joining nothing would end the path with a backslash.
+        Some(if path.is_empty() { base.clone() } else { base.join(path) })
     }
 }
 
@@ -121,6 +143,95 @@ const PLACES: [Place; 3] = [
         cost: "Games you still play prepare them again: the next start takes longer, and they may stutter for a while.",
     },
 ];
+
+/// A folder that is only ever shown: what is in it is the user's, or its own program clears it out better.
+struct Big {
+    name: &'static str,
+    about: &'static str,
+    at: (Base, &'static str),
+}
+
+const BIG: [Big; 9] = [
+    Big {
+        name: "Downloads",
+        about: "Everything you ever downloaded. Installers you already ran can go.",
+        at: (Base::Downloads, ""),
+    },
+    Big {
+        name: "CurseForge",
+        about: "Mods and modpacks. Delete a modpack you no longer play in the CurseForge app. Its saved worlds go with \
+                it, so copy those first.",
+        at: (Base::Profile, "curseforge"),
+    },
+    Big {
+        name: "Spotify",
+        about: "Music kept for playing without the internet. Spotify deletes it itself: Settings > Storage > Clear \
+                cache. Songs you downloaded stay.",
+        at: (Base::Local, r"Packages\SpotifyAB.SpotifyMusic_zpdnekdrzrea0\LocalCache"),
+    },
+    Big {
+        name: "Spotify",
+        about: "Music kept for playing without the internet. Spotify deletes it itself: Settings > Storage > Clear \
+                cache. Songs you downloaded stay.",
+        at: (Base::Local, "Spotify"),
+    },
+    Big {
+        name: "AI models from Hugging Face",
+        about: "Models that Python programs downloaded, one folder each. They download a deleted one again when they \
+                need it.",
+        at: (Base::Profile, r".cache\huggingface"),
+    },
+    Big {
+        name: "AI models from PyTorch",
+        about: "Models that Python programs downloaded. They download a deleted one again when they need it.",
+        at: (Base::Profile, r".cache\torch"),
+    },
+    Big {
+        name: "Python packages of uv",
+        about: "Kept so that they needn't be downloaded again. uv cache prune deletes what no longer serves anything.",
+        at: (Base::Local, r"uv\cache"),
+    },
+    Big {
+        name: "Node packages of npm",
+        about: "Kept so that they needn't be downloaded again. npm cache clean --force deletes them.",
+        at: (Base::Local, "npm-cache"),
+    },
+    Big {
+        name: "NVIDIA App downloads",
+        about: "Installers of updates, also of those long installed. Leave what is newer than a week. Windows asks for \
+                an administrator when you delete here.",
+        at: (Base::ProgramData, r"NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts"),
+    },
+];
+
+/// A folder below this isn't worth looking through.
+const BIG_ENOUGH: u64 = 500 << 20;
+
+impl Big {
+    fn item(&self, roots: &Roots) -> Option<Item> {
+        let folder = roots.folder(self.at.0, self.at.1)?;
+        let inside = fs::canonicalize(&folder).ok()?;
+        // Everything up to now is older than tomorrow.
+        let size = temp_files::walk(&folder, &inside, SystemTime::now() + DAY, Age::Changed, false).found;
+        (size >= BIG_ENOUGH).then(|| Item {
+            id: folder.display().to_string(),
+            name: self.name.to_owned(),
+            about: self.about.to_owned(),
+            fact: system::size(size),
+            control: Control::Open(size),
+            group: Group::Yourself,
+            preview: Preview::default(),
+        })
+    }
+}
+
+/// The big folders, looked at side by side: some hold tens of thousands of files.
+fn big(roots: &Roots) -> Vec<Item> {
+    std::thread::scope(|scope| {
+        let looks: Vec<_> = BIG.iter().map(|big| scope.spawn(|| big.item(roots))).collect();
+        looks.into_iter().filter_map(|look| look.join().ok().flatten()).collect()
+    })
+}
 
 impl Place {
     /// Counts what is old enough, and deletes it with `delete`.
@@ -231,7 +342,11 @@ pub fn items() -> Vec<Item> {
     items.extend(
         PLACES.iter().filter(|place| place.there(&roots)).map(|place| place.item(place.walk(&roots, false).found)),
     );
-    items.sort_by_key(|item| std::cmp::Reverse(item.size()));
+    items.extend(big(&roots));
+    items.sort_by_key(|item| match item.control {
+        Control::Open(size) => std::cmp::Reverse(size),
+        _ => std::cmp::Reverse(item.size()),
+    });
     items
 }
 
@@ -300,6 +415,36 @@ fn clean(journal: &changes::Journal, roots: &Roots, items: &[Item]) -> Tally {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_big_folder_is_only_shown() {
+        let dir = crate::state::tests::temp_dir("cleanup-big");
+        let roots = Roots::below(&dir);
+        let folder = dir.join("Downloads");
+        fs::create_dir_all(&folder).unwrap();
+        assert!(big(&roots).is_empty(), "nothing in it");
+        // It takes no room on the drive until something is written.
+        fs::File::create(folder.join("setup.exe")).unwrap().set_len(BIG_ENOUGH).unwrap();
+        let shown = big(&roots);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            (shown[0].id.as_str(), shown[0].control),
+            (&*folder.display().to_string(), Control::Open(BIG_ENOUGH))
+        );
+        assert!(!shown[0].on() && !shown[0].recommended() && shown[0].size() == 0, "never cleaned up from here");
+        assert_eq!(clean(&changes::Journal(dir.join("changes.json")), &roots, &shown), Tally::default());
+        assert!(folder.join("setup.exe").exists());
+    }
+
+    #[test]
+    #[ignore = "prints what takes room on this PC"]
+    fn print_big() {
+        let began = std::time::Instant::now();
+        for item in big(&Roots::here()) {
+            println!("{} | {} | {}", item.name, item.fact, item.id);
+        }
+        println!("{:?}", began.elapsed());
+    }
     use crate::state::tests::temp_dir;
     use crate::temp_files::tests::{file, junction};
 

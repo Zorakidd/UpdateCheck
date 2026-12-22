@@ -17,6 +17,7 @@ mod graphics;
 mod hardware;
 mod http;
 mod machine;
+mod memory;
 mod options;
 mod pcinfo;
 mod pending;

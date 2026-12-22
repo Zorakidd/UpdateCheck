@@ -201,7 +201,12 @@ impl App {
                     if index > 0 {
                         separator(ui);
                     }
-                    if item_row(ui, item, enabled) {
+                    if !item_row(ui, item, enabled) {
+                        continue;
+                    }
+                    if let Control::Open(_) = item.control {
+                        self.actions.push(Action::OpenUrl(item.id.clone()));
+                    } else {
                         let on = item.control == Control::Switch(false);
                         ask = Some((vec![item.clone()], on));
                     }
@@ -223,9 +228,14 @@ fn separator(ui: &mut Ui) {
 
 /// An item with its switch or button on the right. Returns whether that was clicked.
 fn item_row(ui: &mut Ui, item: &Item, enabled: bool) -> bool {
-    let button = if item.control == Control::Remove { "Remove" } else { "Clean up" };
+    let button = match item.control {
+        Control::Remove => "Remove",
+        Control::Open(_) => "Open",
+        _ => "Clean up",
+    };
     let size = match item.control {
-        Control::Clean(_) | Control::Remove => ui::button_size(ui, button, Look::Secondary),
+        Control::Clean(_) | Control::Remove | Control::Open(_) => ui::button_size(ui, button, Look::Secondary),
+        Control::Uses(_) => vec2(64.0, 20.0),
         Control::Switch(_) | Control::Fixed => vec2(40.0, 22.0),
     };
     let p = ui::palette(ui.ctx());
@@ -246,8 +256,14 @@ fn item_row(ui: &mut Ui, item: &Item, enabled: bool) -> bool {
     let place = Rect::from_min_size(pos2(top.x + width - size.x, used.center().y - size.y / 2.0), size);
     let on = match item.control {
         Control::Fixed => return false,
+        Control::Uses(memory) => {
+            let right = egui::Layout::right_to_left(egui::Align::Center);
+            let mut child = ui.new_child(UiBuilder::new().max_rect(place).layout(right));
+            ui::text(&mut child, system::size(memory), ui::bold(13.0), p.text);
+            return false;
+        }
         Control::Clean(_) if !item.on() => return false,
-        Control::Clean(_) | Control::Remove => {
+        Control::Clean(_) | Control::Remove | Control::Open(_) => {
             let id = Id::unique(("tidy-clean", &item.id));
             return ui::button_at(ui, place, id, button, Look::Secondary, enabled).clicked();
         }

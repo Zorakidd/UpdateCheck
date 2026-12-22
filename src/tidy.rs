@@ -1,11 +1,12 @@
 //! What the Tidy up tab offers, by area: things to turn off, remove or clean up, each with what happens, what it
 //! brings, what it costs and the way back, so the window can say all of it before anything is done.
 
-use crate::{autostart, cleanup, firewall, options, power, schedule, system};
+use crate::{autostart, cleanup, firewall, memory, options, power, schedule, system};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Area {
     Space,
+    Memory,
     Startup,
     Schedule,
     Power,
@@ -14,11 +15,13 @@ pub enum Area {
 }
 
 impl Area {
-    pub const ALL: [Area; 6] = [Area::Space, Area::Startup, Area::Schedule, Area::Power, Area::Privacy, Area::Firewall];
+    pub const ALL: [Area; 7] =
+        [Area::Space, Area::Memory, Area::Startup, Area::Schedule, Area::Power, Area::Privacy, Area::Firewall];
 
     pub fn title(self) -> &'static str {
         match self {
             Area::Space => "Space",
+            Area::Memory => "Memory",
             Area::Startup => "Startup",
             Area::Schedule => "Schedule",
             Area::Power => "Power",
@@ -32,6 +35,10 @@ impl Area {
         match self {
             Area::Space => {
                 "What piles up by itself and may go, with the room it takes. Files in use and recent ones stay."
+            }
+            Area::Memory => {
+                "What is running right now and how much memory it keeps for itself. This page only shows it: close a \
+                 program you don't need, and its memory is free again."
             }
             Area::Startup => {
                 "Programs that open by themselves when you sign in. The fewer, the sooner the PC is ready and the more \
@@ -77,6 +84,10 @@ pub enum Control {
     Clean(u64),
     /// Something left behind, to remove.
     Remove,
+    /// A folder with its size in bytes, for the user to look through. The item's id is its path.
+    Open(u64),
+    /// Only shown, with the memory it uses in bytes.
+    Uses(u64),
     /// Shown, but never offered to be changed.
     Fixed,
 }
@@ -88,18 +99,22 @@ pub enum Group {
     Off,
     Choice,
     Keep,
+    Yourself,
 }
 
 impl Group {
-    pub const ALL: [Group; 3] = [Group::Off, Group::Choice, Group::Keep];
+    pub const ALL: [Group; 4] = [Group::Off, Group::Choice, Group::Keep, Group::Yourself];
 
     pub fn title(self, area: Area) -> &'static str {
         match self {
             Group::Off if area == Area::Space => "Safe to delete",
             Group::Off if area == Area::Firewall => "Safe to remove",
             Group::Off => "Best turned off",
+            Group::Choice if area == Area::Memory => "Programs",
+            Group::Keep if area == Area::Memory => "Windows and virus protection",
             Group::Choice => "Your choice",
             Group::Keep => "Better left on",
+            Group::Yourself => "Look through it yourself",
         }
     }
 }
@@ -123,7 +138,7 @@ impl Item {
             Control::Switch(on) => on,
             Control::Clean(size) => size >= cleanup::WORTH_IT,
             Control::Remove => true,
-            Control::Fixed => false,
+            Control::Open(_) | Control::Uses(_) | Control::Fixed => false,
         }
     }
 
@@ -141,6 +156,7 @@ impl Item {
 pub fn look(area: Area) -> Result<Vec<Item>, String> {
     match area {
         Area::Space => Ok(cleanup::items()),
+        Area::Memory => Ok(memory::items()),
         Area::Startup => Ok(autostart::items()),
         Area::Schedule => schedule::items(),
         Area::Power => Ok(power::items()),
@@ -162,6 +178,18 @@ pub fn headline(area: Area, items: &[Item]) -> String {
                 (_, 0) => format!("{} is safe to delete.", system::size(safe)),
                 (0, _) => format!("{} could go if you like.", system::size(more)),
                 _ => format!("{} is safe to delete, {} more is your choice.", system::size(safe), system::size(more)),
+            }
+        }
+        (Area::Memory, _) => {
+            let most = items.iter().find(|item| item.group == Group::Choice);
+            let most = most.and_then(|item| match item.control {
+                Control::Uses(size) => Some(format!("{} uses {}.", item.name, system::size(size))),
+                _ => None,
+            });
+            let most = most.unwrap_or_default();
+            match memory::free() {
+                Some((all, free)) => format!("{} of {} free. {most}", system::size(free), system::size(all)),
+                None => most,
             }
         }
         (Area::Startup, 0) => "Nothing you could turn off starts with Windows.".to_owned(),
@@ -199,6 +227,8 @@ pub fn headline(area: Area, items: &[Item]) -> String {
 pub fn run(area: Area, items: &[Item], on: bool) -> Result<String, String> {
     match area {
         Area::Space => cleanup::run(items),
+        // It has nothing to switch.
+        Area::Memory => Ok(String::new()),
         Area::Startup => autostart::run(items, on),
         Area::Schedule => schedule::run(items, on),
         Area::Power => power::run(items, on),
