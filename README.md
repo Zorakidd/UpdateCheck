@@ -240,8 +240,17 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   the Changes page), `update-check.log` (warnings and errors), `removed-apps.log` (what the Apps tab removed)
   and `startup-apps.txt` (the startup apps it turned off). The logs are kept to about 1 MB and 256 KB, with
   the previous log beside each as `.log.1`.
-- **Undo.** Before the app changes a setting, service or scheduled task, it writes down what is there. Settings
-  > Changes lists everything with an Undo button that puts exactly that back, and leaves alone what was changed
+- **Tidy up > Privacy.** For the signed-in user, with the values Windows' Settings writes, never a policy, and
+  only after a preview of what happens, what it brings and what is lost: `RestrictImplicitTextCollection`,
+  `RestrictImplicitInkCollection` and `TrainedDataStore\HarvestContacts` in
+  `HKCU\Software\Microsoft\InputPersonalization` with `AcceptedPrivacyPolicy` in
+  `HKCU\Software\Microsoft\Personalization\Settings` (typing and inking), `Start_TrackProgs` in
+  `...\Explorer\Advanced` (app launches), `NumberOfSIUFInPeriod` and `PeriodInNanoSeconds` in
+  `HKCU\Software\Microsoft\Siuf\Rules` (feedback requests), `IsDynamicSearchBoxEnabled` in
+  `...\CurrentVersion\SearchSettings` (search highlights) and `HasAccepted` in
+  `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy` (online speech recognition).
+- **Undo.** Before the app changes a setting, service or scheduled task, it writes down what is there. Tidy up >
+  Changes lists everything with an Undo button that puts exactly that back, and leaves alone what was changed
   again since. What can't be brought back, such as the data of a removed app, is marked there.
 
 ## Build it yourself

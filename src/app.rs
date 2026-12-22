@@ -9,6 +9,7 @@ mod devices_page;
 mod info_tab;
 mod settings;
 mod setup_tab;
+mod tidy_tab;
 mod usb_page;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -30,6 +31,7 @@ use egui::{
 use crate::graphics::{DriverChecks, Vendor, VendorApp};
 use crate::pending::{self, PendingChecks, SharedSearch, Status};
 use crate::state::{self, Now, State, Step};
+use crate::tidy::{self, Area};
 use crate::ui::{self, Look};
 use crate::{applog, apps, changes, system};
 
@@ -39,6 +41,7 @@ use devices_page::DevicesPage;
 use info_tab::InfoPage;
 use settings::SettingsPage;
 use setup_tab::SetupPage;
+use tidy_tab::TidyPage;
 use usb_page::UsbPage;
 
 const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/window-icon.png"));
@@ -229,13 +232,14 @@ fn finished<T>(slot: &mut Option<Task<T>>) -> Option<Option<T>> {
 enum Tab {
     Checklist,
     Apps,
+    Tidy,
     Setup,
     Info,
 }
 
 impl Tab {
-    const ALL: [Tab; 4] = [Tab::Checklist, Tab::Apps, Tab::Setup, Tab::Info];
-    const NAMES: [&str; 4] = ["Checklist", "Apps", "Set up (beta)", "PC info"];
+    const ALL: [Tab; 5] = [Tab::Checklist, Tab::Apps, Tab::Tidy, Tab::Setup, Tab::Info];
+    const NAMES: [&str; 5] = ["Checklist", "Apps", "Tidy up", "Set up (beta)", "PC info"];
 
     fn name(self) -> &'static str {
         Tab::NAMES[Tab::ALL.iter().position(|tab| *tab == self).unwrap_or(0)]
@@ -249,10 +253,17 @@ enum Page {
     Usb,
     Devices,
     Changes,
+    /// An area of the Tidy up tab.
+    Tidy(Area),
 }
 
 impl Page {
-    const ALL: [Page; 5] = [Page::Main, Page::Settings, Page::Usb, Page::Devices, Page::Changes];
+    /// The page of a name such as "Settings" or "Privacy".
+    fn named(name: &str) -> Option<Page> {
+        let areas = Area::ALL.into_iter().map(|area| (format!("{area:?}"), Page::Tidy(area)));
+        let pages = [Page::Settings, Page::Usb, Page::Devices, Page::Changes].map(|page| (format!("{page:?}"), page));
+        pages.into_iter().chain(areas).find(|(known, _)| known == name).map(|(_, page)| page)
+    }
 }
 
 /// How far the page is scrolled and how far it can be, in points, as the last frame left it.
@@ -280,20 +291,32 @@ impl Scrolled {
 }
 
 enum Dialog {
-    Message { title: String, body: String },
+    Message {
+        title: String,
+        body: String,
+    },
     AskReminder,
     RestoreDefaults,
     RemoveApps(Vec<apps::App>),
     UndoChange(Box<changes::Change>),
+    /// Whether to turn these on or off.
+    Tidy {
+        area: Area,
+        items: Vec<tidy::Item>,
+        on: bool,
+    },
 }
 
 /// What a dialog says and the buttons it has, from left to right.
+#[derive(Default)]
 struct DialogText {
     title: String,
     body: String,
     buttons: Vec<(String, Look)>,
     /// The button the keyboard starts on: the one that changes nothing, where a dialog erases something.
     focus: usize,
+    /// Under headings, what is said before something is done.
+    points: Vec<tidy::Point>,
 }
 
 /// A change the page asked for while it was drawn, made once it is drawn.
@@ -333,6 +356,7 @@ enum Action {
     },
     AskRemoveApps(Vec<apps::App>),
     AskUndoChange(Box<changes::Change>),
+    AskTidy(Area, Vec<tidy::Item>, bool),
     DeleteTempFiles,
 }
 
@@ -446,6 +470,7 @@ pub struct App {
     usb: UsbPage,
     devices: DevicesPage,
     changes: ChangesPage,
+    tidy: TidyPage,
 }
 
 impl App {
@@ -476,6 +501,7 @@ impl App {
             usb: UsbPage::new(),
             devices: DevicesPage::new(),
             changes: ChangesPage::default(),
+            tidy: TidyPage::default(),
             ctx,
             state,
             path,
@@ -519,7 +545,7 @@ impl App {
         {
             if let Some(tab) = app.tabs().into_iter().find(|tab| tab.name() == name) {
                 app.show_tab(tab);
-            } else if let Some(page) = Page::ALL.into_iter().find(|page| format!("{page:?}") == name) {
+            } else if let Some(page) = Page::named(&name) {
                 app.show_page(page);
             }
         }
@@ -611,6 +637,7 @@ impl App {
         self.usb_focus_gained();
         self.devices_focus_gained();
         self.changes_focus_gained();
+        self.tidy_focus_gained();
     }
 
     fn poll_consoles(&mut self) {
@@ -762,6 +789,7 @@ impl App {
         match tab {
             Tab::Checklist => {}
             Tab::Apps => self.apps_visited(),
+            Tab::Tidy => self.tidy_visited(),
             Tab::Setup => self.setup_visited(),
             Tab::Info => {
                 self.info_visited();
@@ -776,14 +804,15 @@ impl App {
             Page::Usb => self.usb_visited(),
             Page::Devices => self.devices_visited(),
             Page::Changes => self.changes_visited(),
+            Page::Tidy(area) => self.area_visited(area),
             Page::Main | Page::Settings => {}
         }
     }
 
     fn go_back(&mut self) {
         match self.page {
-            Page::Usb | Page::Changes => self.show_page(Page::Settings),
-            Page::Settings | Page::Devices => self.show_tab(self.tab),
+            Page::Usb => self.show_page(Page::Settings),
+            Page::Settings | Page::Devices | Page::Changes | Page::Tidy(_) => self.show_tab(self.tab),
             Page::Main => {}
         }
     }
@@ -936,6 +965,7 @@ impl App {
                 }
             }
             Action::AskUndoChange(change) => self.push_dialog(Dialog::UndoChange(change)),
+            Action::AskTidy(area, items, on) => self.ask_tidy(area, items, on),
         }
     }
 
@@ -962,6 +992,11 @@ impl App {
                     self.undo_change(change.id);
                 }
             }
+            Dialog::Tidy { area, items, on } => {
+                if answer == Some(0) {
+                    self.start_tidying(area, items, on);
+                }
+            }
         }
     }
 
@@ -977,6 +1012,7 @@ impl App {
                 Page::Usb => self.sub_header(ui, "Reset a USB drive"),
                 Page::Devices => self.sub_header(ui, "Connected devices"),
                 Page::Changes => self.sub_header(ui, "Changes"),
+                Page::Tidy(area) => self.sub_header(ui, area.title()),
             }
         });
     }
@@ -1039,7 +1075,7 @@ impl App {
                 match self.tab {
                     Tab::Apps => self.apps_footer(ui),
                     Tab::Setup => self.setup_footer(ui),
-                    Tab::Checklist | Tab::Info => self.footer_content(ui),
+                    Tab::Checklist | Tab::Tidy | Tab::Info => self.footer_content(ui),
                 }
             });
         let rect = panel.response.rect;
@@ -1110,12 +1146,14 @@ impl App {
                     match (self.page, self.tab) {
                         (Page::Main, Tab::Checklist) => self.checklist(ui),
                         (Page::Main, Tab::Apps) => self.apps_tab(ui),
+                        (Page::Main, Tab::Tidy) => self.tidy_tab(ui),
                         (Page::Main, Tab::Setup) => self.setup_tab(ui),
                         (Page::Main, Tab::Info) => self.info_tab(ui),
                         (Page::Settings, _) => self.settings_page(ui),
                         (Page::Usb, _) => self.usb_page(ui),
                         (Page::Devices, _) => self.devices_page(ui),
                         (Page::Changes, _) => self.changes_page(ui),
+                        (Page::Tidy(area), _) => self.area_page(ui, area),
                     }
                 });
             });
@@ -1139,8 +1177,19 @@ impl App {
             ui.set_width(380.0);
             ui::text(ui, &text.title, ui::bold(16.0), p.text);
             ui.add_space(8.0);
-            ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
-                ui::text(ui, &text.body, ui::regular(13.0), p.text);
+            ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
+                if !text.body.is_empty() {
+                    ui::text(ui, &text.body, ui::regular(13.0), p.text);
+                }
+                for (index, point) in text.points.iter().enumerate() {
+                    if index > 0 {
+                        ui.add_space(10.0);
+                    }
+                    let color = if point.warn { p.danger } else { p.muted };
+                    ui::text(ui, &point.label, ui::bold(12.0), color);
+                    ui.add_space(1.0);
+                    ui::text(ui, &point.text, ui::regular(13.0), p.text);
+                }
             });
             ui.add_space(20.0);
             let mut answer = None;
@@ -1231,6 +1280,7 @@ impl eframe::App for App {
         self.collect_usb();
         self.collect_devices();
         self.collect_changes();
+        self.collect_tidy();
         self.poll_consoles();
         self.tick();
         self.usb_poll();
@@ -1255,6 +1305,8 @@ impl eframe::App for App {
         if ctx.input(|input| input.viewport().close_requested()) {
             let still = if self.removing_apps() {
                 Some(("Still removing apps", "Wait a moment until it is done, so the log can record what was removed."))
+            } else if self.tidying() {
+                Some(("Still tidying up", "Wait a moment until it is done."))
             } else if self.undoing_change() {
                 Some(("Still undoing a change", "Wait a moment until everything is back as it was."))
             } else if self.resetting_drive() {
@@ -1387,7 +1439,7 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
     let ok = || vec![("OK".to_owned(), Look::Primary)];
     match dialog {
         Dialog::Message { title, body } => {
-            DialogText { title: title.clone(), body: body.clone(), buttons: ok(), focus: 0 }
+            DialogText { title: title.clone(), body: body.clone(), buttons: ok(), ..Default::default() }
         }
         Dialog::AskReminder => {
             let weekday = state::WEEKDAYS[settings.weekday as usize % 7];
@@ -1402,6 +1454,21 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 ),
                 buttons: vec![("Turn on reminder".to_owned(), Look::Primary), ("Not now".to_owned(), Look::Secondary)],
                 focus: 0,
+                ..Default::default()
+            }
+        }
+        Dialog::Tidy { items, on, .. } => {
+            let (title, button) = tidy_tab::question(items, *on);
+            let lasting = !on && items.iter().any(|item| item.preview.lasting);
+            DialogText {
+                title,
+                points: tidy::points(items, *on),
+                buttons: vec![
+                    (button, if lasting { Look::Danger } else { Look::Primary }),
+                    ("Cancel".to_owned(), Look::Secondary),
+                ],
+                focus: usize::from(lasting),
+                ..Default::default()
             }
         }
         Dialog::RestoreDefaults => DialogText {
@@ -1409,12 +1476,14 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             body: "Steps you added yourself are removed. Right afterwards, Undo brings them back.".to_owned(),
             buttons: vec![("Replace checklist".to_owned(), Look::Danger), ("Cancel".to_owned(), Look::Secondary)],
             focus: 1,
+            ..Default::default()
         },
         Dialog::UndoChange(change) => DialogText {
             title: format!("Undo \u{201c}{}\u{201d}?", change.title),
             body: changes_page::undo_text(change),
             buttons: vec![("Undo".to_owned(), Look::Primary), ("Cancel".to_owned(), Look::Secondary)],
             focus: 0,
+            ..Default::default()
         },
         Dialog::RemoveApps(apps) => {
             let count = apps.len();
@@ -1486,6 +1555,7 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 body: format!("{}\n\n{}", names.join("\n"), notes.join(" ")),
                 buttons: vec![(button, Look::Danger), ("Cancel".to_owned(), Look::Secondary)],
                 focus: 1,
+                ..Default::default()
             }
         }
     }

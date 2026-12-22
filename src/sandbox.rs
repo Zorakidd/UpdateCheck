@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, KEY_READ, REG_OPTION_NON_VOLATILE, RegCloseKey, RegCopyTreeW,
-    RegCreateKeyExW, RegLoadAppKeyW, RegOpenKeyExW, RegOverridePredefKey,
+    HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_OPTION_NON_VOLATILE, RegCloseKey, RegCreateKeyExW, RegLoadAppKeyW,
+    RegOverridePredefKey, RegSetValueExW,
 };
 
 use crate::system;
@@ -78,18 +78,19 @@ fn override_registry(file: &Path) {
     assert!(status == 0, "the sandbox's registry: {}", system::error_text(status));
 }
 
-/// Copies a key of the real HKEY_CURRENT_USER below `root`. One that isn't there is left out.
+/// Copies a key of the real HKEY_CURRENT_USER below `root`, value by value: RegCopyTreeW also copies who may
+/// change a key, which such a registry file doesn't take. One that isn't there is left out.
 fn copy(key: &str, root: HKEY) {
     let name = system::wide(key);
-    let mut from: HKEY = std::ptr::null_mut();
     let mut to: HKEY = std::ptr::null_mut();
-    // SAFETY: The name ends with a zero and outlives the calls, the out-parameters are locals, both keys are
-    // closed once, and only if they were opened.
-    unsafe {
-        if RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_READ, &mut from) != 0 {
-            return;
-        }
-        let made = RegCreateKeyExW(
+    let values = system::reg_value_names(system::Hive::CurrentUser, key);
+    let keys = system::reg_subkeys(system::Hive::CurrentUser, key);
+    if values.is_empty() && keys.is_empty() {
+        return;
+    }
+    // SAFETY: The name ends with a zero and outlives the call, `root` is open, and `to` is a local out-parameter.
+    let status = unsafe {
+        RegCreateKeyExW(
             root,
             name.as_ptr(),
             0,
@@ -99,11 +100,16 @@ fn copy(key: &str, root: HKEY) {
             std::ptr::null(),
             &mut to,
             std::ptr::null_mut(),
-        );
-        if made == 0 {
-            RegCopyTreeW(from, std::ptr::null(), to);
-            RegCloseKey(to);
-        }
-        RegCloseKey(from);
+        )
+    };
+    assert!(status == 0, "copying {key} into the sandbox: {}", system::error_text(status));
+    for value in values {
+        let Some(data) = system::reg_data(system::Hive::CurrentUser, key, &value) else { continue };
+        let name = system::wide(&value);
+        // SAFETY: `to` is open, and the name, which ends with a zero, and the data outlive the call.
+        unsafe { RegSetValueExW(to, name.as_ptr(), 0, data.kind, data.bytes.as_ptr(), data.bytes.len() as u32) };
     }
+    // SAFETY: `to` was opened above and isn't used after this.
+    unsafe { RegCloseKey(to) };
+    keys.iter().for_each(|below| copy(&format!(r"{key}\{below}"), root));
 }
