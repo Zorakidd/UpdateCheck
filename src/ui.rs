@@ -422,13 +422,16 @@ pub fn segmented(ui: &mut Ui, id: Id, options: &[&str], picked: usize) -> Option
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let painter = ui.painter().clone();
     painter.rect_filled(rect, CornerRadius::same(9), p.subtle);
-    let width = (rect.width() - 6.0) / options.len().max(1) as f32;
+    // Measured in bold, so nothing moves when another one is picked.
+    let texts: Vec<f32> = options
+        .iter()
+        .map(|option| painter.layout_no_wrap((*option).to_owned(), bold(13.0), p.text).size().x)
+        .collect();
     let mut clicked = None;
-    for (index, option) in options.iter().enumerate() {
-        let segment = Rect::from_min_size(
-            pos2(rect.left() + 3.0 + width * index as f32, rect.top() + 3.0),
-            vec2(width, height - 6.0),
-        );
+    let mut left = rect.left() + 3.0;
+    for (index, (option, width)) in options.iter().zip(segment_widths(&texts, rect.width() - 6.0)).enumerate() {
+        let segment = Rect::from_min_size(pos2(left, rect.top() + 3.0), vec2(width, height - 6.0));
+        left += width;
         let response = ui.interact(segment, id.with(index), Sense::click());
         response.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), index == picked, option));
         let chosen = index == picked;
@@ -449,6 +452,19 @@ pub fn segmented(ui: &mut Ui, id: Id, options: &[&str], picked: usize) -> Option
         }
     }
     clicked
+}
+
+/// How wide the segments for texts this wide are: all the same, or, where that leaves too little room around the
+/// longest, each as wide as its text with the same room around all of them.
+fn segment_widths(texts: &[f32], width: f32) -> Vec<f32> {
+    const ROOM: f32 = 16.0;
+    let count = texts.len().max(1) as f32;
+    let same = width / count;
+    if texts.iter().all(|text| text + ROOM <= same) {
+        return vec![same; texts.len()];
+    }
+    let spare = (width - texts.iter().sum::<f32>()) / count;
+    texts.iter().map(|text| text + spare).collect()
 }
 
 /// A thin bar that fills up, as far as `fraction`.
@@ -510,6 +526,12 @@ mod tests {
 
     fn date(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    #[test]
+    fn a_long_segment_gets_the_room_it_needs() {
+        assert_eq!(segment_widths(&[40.0, 60.0], 200.0), [100.0, 100.0]);
+        assert_eq!(segment_widths(&[40.0, 100.0], 200.0), [70.0, 130.0]);
     }
 
     #[test]
