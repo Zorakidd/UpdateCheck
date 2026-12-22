@@ -11,12 +11,14 @@ use std::time::Duration;
 
 use crate::applog;
 use crate::apps::Outcome;
+use crate::changes::{self, Step};
 use crate::elevated::{self, Ran, quote};
+use crate::sandbox;
 use crate::system::{self, Hive};
 
-/// How a service starts, as `sc config` names it.
+/// How a service starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Start {
+pub enum Start {
     Auto,
     DelayedAuto,
     Manual,
@@ -24,7 +26,14 @@ enum Start {
 }
 
 impl Start {
-    fn sc(self) -> &'static str {
+    const ALL: [Start; 4] = [Start::Auto, Start::DelayedAuto, Start::Manual, Start::Disabled];
+
+    pub fn from_sc(name: &str) -> Option<Start> {
+        Start::ALL.into_iter().find(|start| start.sc() == name)
+    }
+
+    /// As `sc config` names it.
+    pub fn sc(self) -> &'static str {
         match self {
             Start::Auto => "auto",
             Start::DelayedAuto => "delayed-auto",
@@ -276,7 +285,53 @@ pub fn scan() -> Vec<(Part, bool)> {
 }
 
 fn service_start(name: &str) -> Option<u32> {
-    system::reg_dword(Hive::LocalMachine, &format!(r"{SERVICES}\{name}"), "Start")
+    start_of(name).map(Start::value)
+}
+
+/// How the service starts now: none where it isn't there, or is one of the drivers Windows starts by itself.
+pub fn start_of(name: &str) -> Option<Start> {
+    if let Some(start) = pretended(&format!("service {name}")).and_then(|start| Start::from_sc(&start)) {
+        return Some(start);
+    }
+    let key = format!(r"{SERVICES}\{name}");
+    match system::reg_dword(Hive::LocalMachine, &key, "Start")? {
+        2 if system::reg_dword(Hive::LocalMachine, &key, "DelayedAutostart") == Some(1) => Some(Start::DelayedAuto),
+        2 => Some(Start::Auto),
+        3 => Some(Start::Manual),
+        4 => Some(Start::Disabled),
+        _ => None,
+    }
+}
+
+/// Whether the task, by its full path, is enabled: none where it isn't there.
+pub fn task_enabled(path: &str) -> Option<bool> {
+    tasks_enabled(&[path.to_owned()]).pop().flatten()
+}
+
+/// Where a sandbox keeps what services and tasks would be set to.
+const PRETENDED: &str = r"Software\UpdateCheck-sandbox";
+
+fn pretended(name: &str) -> Option<String> {
+    sandbox::on().then(|| system::reg_string(Hive::CurrentUser, PRETENDED, name)).flatten()
+}
+
+/// Runs the script for the plans as administrator, or, in a sandbox, only writes down what it would have done.
+fn run(plans: &[Plan], on: bool, timeout: Duration) -> Result<Ran, String> {
+    if !sandbox::on() {
+        return elevated::run("services", timeout, |message_file| script(plans, on, message_file));
+    }
+    let mut message = String::new();
+    for plan in plans.iter().filter(|plan| !plan.is_empty()) {
+        for (name, start, _) in &plan.services {
+            let _ = system::create_reg_string(Hive::CurrentUser, PRETENDED, &format!("service {name}"), start.sc());
+        }
+        for task in &plan.tasks {
+            let (task, state) = (format!("task {TASKS}{task}"), if on { "on" } else { "off" });
+            let _ = system::create_reg_string(Hive::CurrentUser, PRETENDED, &task, state);
+        }
+        message.push_str(&format!("{} 0\n", plan.key));
+    }
+    Ok(Ran::Done(0, message))
 }
 
 fn feature_there(feature: &Feature) -> bool {
@@ -335,10 +390,16 @@ fn tasks_enabled(paths: &[String]) -> Vec<Option<bool>> {
         }
         states
     };
-    states.unwrap_or_else(|error| {
+    let mut states = states.unwrap_or_else(|error| {
         applog::warning("services", format!("Couldn't ask Task Scheduler: {error}"));
         vec![None; paths.len()]
-    })
+    });
+    for (state, path) in states.iter_mut().zip(paths) {
+        if let Some(pretended) = pretended(&format!("task {path}")) {
+            *state = Some(pretended == "on");
+        }
+    }
+    states
 }
 
 // Changing them.
@@ -346,20 +407,36 @@ fn tasks_enabled(paths: &[String]) -> Vec<Option<bool>> {
 /// The pieces of a part to change, the ones that are there.
 struct Plan<'a> {
     key: &'a str,
-    services: Vec<&'a Service>,
+    /// Each service with how it is to start, and what `sc` is told besides: to start or stop it, or nothing.
+    services: Vec<(&'a str, Start, &'static str)>,
     tasks: Vec<&'a str>,
     feature: Option<&'a str>,
 }
 
+impl Service {
+    /// What the script does with it to turn it on or off.
+    fn change(&self, on: bool) -> (&'static str, Start, &'static str) {
+        match on {
+            true => (self.name, self.default, if self.start { "start" } else { "" }),
+            false => (self.name, self.off, "stop"),
+        }
+    }
+}
+
 impl Plan<'static> {
     /// What of the part is there now, which is all the script changes. Empty once it all went.
-    fn of(part: Part) -> Plan<'static> {
+    fn of(part: Part, on: bool) -> Plan<'static> {
         let spec = part.spec();
         let paths: Vec<String> = spec.tasks.iter().map(|task| format!("{TASKS}{task}")).collect();
         let tasks = tasks_enabled(&paths);
         Plan {
             key: spec.key,
-            services: spec.services.iter().filter(|service| service_start(service.name).is_some()).collect(),
+            services: spec
+                .services
+                .iter()
+                .filter(|service| service_start(service.name).is_some())
+                .map(|service| service.change(on))
+                .collect(),
             tasks: spec.tasks.iter().zip(tasks).filter(|(_, state)| state.is_some()).map(|(task, _)| *task).collect(),
             feature: spec.feature.as_ref().filter(|feature| feature_there(feature)).map(|feature| feature.name),
         }
@@ -369,6 +446,21 @@ impl Plan<'static> {
 impl Plan<'_> {
     fn is_empty(&self) -> bool {
         self.services.is_empty() && self.tasks.is_empty() && self.feature.is_none()
+    }
+
+    /// What of it would be another way than now, for the list of changes.
+    fn steps(&self, on: bool) -> Vec<Step> {
+        let services = self.services.iter().filter_map(|(name, after, _)| {
+            let before = start_of(name)?;
+            (before != *after).then(|| Step::Service { name: (*name).to_owned(), before, after: *after })
+        });
+        let paths: Vec<String> = self.tasks.iter().map(|task| format!("{TASKS}{task}")).collect();
+        let states = tasks_enabled(&paths);
+        let tasks = paths.into_iter().zip(states).filter_map(|(path, before)| {
+            let before = before?;
+            (before != on).then_some(Step::Task { path, before, after: on })
+        });
+        services.chain(tasks).collect()
     }
 }
 
@@ -382,7 +474,7 @@ const NO_SERVICE: i64 = 1060;
 /// their full path, and only with single quotes, as the script goes on the command line in double quotes. The
 /// short names of its functions mustn't be aliases, which PowerShell runs first: `R` is Invoke-History.
 fn script(plans: &[Plan], on: bool, message_file: &Path) -> String {
-    let (verb, switch) = if on { ("start", "/ENABLE") } else { ("stop", "/DISABLE") };
+    let switch = if on { "/ENABLE" } else { "/DISABLE" };
     let mut script = format!(
         "{}$w=[Environment]::SystemDirectory;$m={};$x={};\
          function W($k,$c){{[IO.File]::AppendAllText($m,$k+' '+$c+[char]10)}}\
@@ -401,13 +493,10 @@ fn script(plans: &[Plan], on: bool, message_file: &Path) -> String {
         );
     }
     for plan in plans.iter().filter(|plan| !plan.is_empty()) {
-        let services = plan.services.iter().map(|service| {
-            let (start, verb) = match on {
-                true => (service.default, if service.start { verb } else { "" }),
-                false => (service.off, verb),
-            };
-            format!("(S {} {} {})", quote(service.name), start.sc(), quote(verb))
-        });
+        let services = plan
+            .services
+            .iter()
+            .map(|(name, start, verb)| format!("(S {} {} {})", quote(name), start.sc(), quote(verb)));
         let tasks = plan.tasks.iter().map(|task| format!("(T {})", quote(task)));
         // Features are only removed: Windows Features installs them again.
         let feature = plan.feature.filter(|_| !on).map(|feature| format!("(F {})", quote(feature)));
@@ -479,18 +568,43 @@ fn outcomes(plans: &[Plan], ran: Result<Ran, String>) -> Vec<Outcome> {
 
 /// Turns the parts off, or removes them, in one script as administrator, and says what happened to each.
 pub fn turn_off(parts: &[Part]) -> Vec<Outcome> {
-    let plans: Vec<Plan> = parts.iter().map(|part| Plan::of(*part)).collect();
+    let plans: Vec<Plan> = parts.iter().map(|part| Plan::of(*part, false)).collect();
     if plans.iter().all(Plan::is_empty) {
         return plans.iter().map(|_| Outcome::AlreadyGone).collect();
     }
     let keys: Vec<&str> = parts.iter().map(|part| part.key()).collect();
+    let journal = changes::journal();
+    let written: std::io::Result<Vec<u64>> = parts
+        .iter()
+        .zip(&plans)
+        .map(|(part, plan)| {
+            let lasting = plan.feature.map(|_| "Windows Features in Control Panel installs it again.");
+            let title = if plan.feature.is_some() { "Removed" } else { "Turned off" };
+            journal.begin(&format!("{title} {}", part.name()), part.note(), plan.steps(false), lasting)
+        })
+        .collect();
+    let written = match written {
+        Ok(written) => written,
+        Err(error) => {
+            let reason = format!("Nothing changed: the way back can't be written down. ({error})");
+            return plans.iter().map(|_| Outcome::NotRemoved(reason.clone())).collect();
+        }
+    };
     applog::info("services", format!("Turning off {}", keys.join(", ")));
     // DISM can take minutes for a feature.
-    let ran = elevated::run("services", Duration::from_secs(600), |message_file| script(&plans, false, message_file));
-    let outcomes = outcomes(&plans, ran);
-    for (part, outcome) in parts.iter().zip(&outcomes) {
-        if let Outcome::NotRemoved(reason) = outcome {
-            applog::warning("services", format!("Couldn't turn off {}: {reason}", part.key()));
+    let outcomes = outcomes(&plans, run(&plans, false, Duration::from_secs(600)));
+    for ((part, outcome), id) in parts.iter().zip(&outcomes).zip(written) {
+        // One still at work, or one that did half of it, stays on the list: undoing looks at what is there.
+        let nothing_done = match outcome {
+            Outcome::AlreadyGone => true,
+            Outcome::NotRemoved(reason) => {
+                applog::warning("services", format!("Couldn't turn off {}: {reason}", part.key()));
+                reason != STILL_RUNNING
+            }
+            _ => false,
+        };
+        if nothing_done && !journal.stands(id) {
+            journal.forget(id);
         }
     }
     outcomes
@@ -498,16 +612,54 @@ pub fn turn_off(parts: &[Part]) -> Vec<Outcome> {
 
 /// Turns a part on again as Windows had it, as administrator.
 pub fn turn_on(part: Part) -> Result<(), String> {
-    let plan = Plan::of(part);
+    let plan = Plan::of(part, true);
     if plan.is_empty() {
         return Err("It isn't on this PC anymore.".to_owned());
     }
     applog::info("services", format!("Turning on {}", part.key()));
-    let plans = [plan];
-    match elevated::run("services", Duration::from_secs(120), |message_file| script(&plans, true, message_file)) {
+    let journal = changes::journal();
+    let id = journal
+        .begin(&format!("Turned on {}", part.name()), "As Windows had it.", plan.steps(true), None)
+        .map_err(|error| format!("Nothing changed: the way back can't be written down. ({error})"))?;
+    let result = finished(run(&[plan], true, Duration::from_secs(120)), "turn it on");
+    if result.is_err() && !journal.stands(id) {
+        journal.forget(id);
+    }
+    result
+}
+
+/// Puts services back to how they started before, and tasks, by their full paths, to whether they were enabled,
+/// as administrator. A service that started with Windows is started now as well.
+pub fn restore(services: &[(&str, Start)], tasks: &[(&str, bool)]) -> Result<(), String> {
+    let services: Vec<(&str, Start, &'static str)> = services
+        .iter()
+        .map(|(name, start)| {
+            let verb = match start {
+                Start::Auto | Start::DelayedAuto => "start",
+                Start::Manual => "",
+                Start::Disabled => "stop",
+            };
+            (*name, *start, verb)
+        })
+        .collect();
+    let on = tasks.iter().all(|(_, on)| *on);
+    // A change turns tasks either on or off, never both.
+    if !on && tasks.iter().any(|(_, on)| *on) {
+        return Err("Windows can't turn some tasks on and others off at once.".to_owned());
+    }
+    let tasks: Option<Vec<&str>> = tasks.iter().map(|(path, _)| path.strip_prefix(TASKS)).collect();
+    let tasks = tasks.ok_or("The list of changes names a task that isn't Windows' own.")?;
+    let plan = Plan { key: "undo", services, tasks, feature: None };
+    applog::info("services", format!("Putting back {:?} and {:?}", plan.services, plan.tasks));
+    finished(run(&[plan], on, Duration::from_secs(120)), "put it back")
+}
+
+/// How the script for a single plan went. `doing` is what it was to do, such as "turn it on".
+fn finished(ran: Result<Ran, String>, doing: &str) -> Result<(), String> {
+    match ran {
         Ok(Ran::Done(_, message)) => match codes(&message).first() {
             Some((_, 0)) => Ok(()),
-            Some((_, code)) => Err(failure(*code, "turn it on")),
+            Some((_, code)) => Err(failure(*code, doing)),
             None => Err("Windows stopped before it got to it.".to_owned()),
         },
         Ok(Ran::Cancelled) => Err(NO_RIGHTS.to_owned()),
@@ -520,11 +672,11 @@ pub fn turn_on(part: Part) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn plan_of(part: Part) -> Plan<'static> {
+    fn plan_of(part: Part, on: bool) -> Plan<'static> {
         let spec = part.spec();
         Plan {
             key: spec.key,
-            services: spec.services.iter().collect(),
+            services: spec.services.iter().map(|service| service.change(on)).collect(),
             tasks: spec.tasks.to_vec(),
             feature: spec.feature.as_ref().map(|feature| feature.name),
         }
@@ -608,7 +760,7 @@ mod tests {
     #[test]
     fn the_script_turns_off_only_what_is_there_with_windows_own_programs() {
         let message = Path::new(r"C:\Users\O'Brien\AppData\Local\Temp\UpdateCheck-services-0123456789abcdef.txt");
-        let plans: Vec<Plan> = Part::all().map(plan_of).collect();
+        let plans: Vec<Plan> = Part::all().map(|part| plan_of(part, false)).collect();
         let text = script(&plans, false, message);
         assert!(text.starts_with(elevated::PREAMBLE));
         // PowerShell gets the script as one word in double quotes, which one in it would end.
@@ -631,13 +783,13 @@ mod tests {
         assert!(text.contains(r"& ($w+'\Dism.exe') /Online /Disable-Feature ('/FeatureName:'+$f) /NoRestart /Quiet"));
         // What isn't there anymore isn't in it, and without a feature DISM isn't either.
         let empty = Plan { key: "PcaSvc", services: Vec::new(), tasks: Vec::new(), feature: None };
-        let text = script(&[empty, plan_of(part("lfsvc"))], false, message);
+        let text = script(&[empty, plan_of(part("lfsvc"), false)], false, message);
         assert!(!text.contains("PcaSvc") && text.contains("'lfsvc'") && !text.contains("Dism"));
     }
 
     #[test]
     fn turning_on_goes_back_to_what_windows_had() {
-        let plans: Vec<Plan> = Part::all().filter(|part| part.turns_off()).map(plan_of).collect();
+        let plans: Vec<Plan> = Part::all().filter(|part| part.turns_off()).map(|part| plan_of(part, true)).collect();
         let text = script(&plans, true, Path::new("m.txt"));
         assert!(text.contains("/ENABLE") && !text.contains("/DISABLE") && !text.contains("Dism"));
         assert!(text.contains("(S 'DiagTrack' auto 'start')"));
@@ -649,9 +801,18 @@ mod tests {
     }
 
     #[test]
+    fn undoing_only_takes_tasks_of_windows() {
+        let refused = restore(&[], &[(r"\SomeApp\Task", true)]);
+        assert!(refused.unwrap_err().contains("isn't Windows' own"));
+        assert!(restore(&[], &[(r"\Microsoft\Windows\A", true), (r"\Microsoft\Windows\B", false)]).is_err());
+        assert_eq!(Start::ALL.map(|start| Start::from_sc(start.sc())), Start::ALL.map(Some));
+        assert_eq!(Start::from_sc("boot"), None);
+    }
+
+    #[test]
     fn each_part_gets_what_the_script_said_of_it() {
         let plans: Vec<Plan> = ["DiagTrack", "PcaSvc", "WorkFolders-Client", "SmbDirect", "lfsvc", "OobeDiscovery"]
-            .map(|key| plan_of(part(key)))
+            .map(|key| plan_of(part(key), false))
             .into();
         let gone = Plan { key: "WSAIFabricSvc", services: Vec::new(), tasks: Vec::new(), feature: None };
         let plans: Vec<Plan> = plans.into_iter().chain([gone]).collect();
@@ -697,9 +858,14 @@ mod tests {
         let missing =
             Service { name: "UpdateCheckNoSuchService", off: Start::Disabled, default: Start::Auto, start: true };
         let plans = [
-            Plan { key: "a", services: vec![&missing], tasks: Vec::new(), feature: None },
+            Plan { key: "a", services: vec![missing.change(false)], tasks: Vec::new(), feature: None },
             Plan { key: "b", services: Vec::new(), tasks: vec![r"UpdateCheck\NoSuchTask"], feature: None },
-            Plan { key: "c", services: vec![&missing], tasks: vec![r"UpdateCheck\NoSuchTask"], feature: None },
+            Plan {
+                key: "c",
+                services: vec![missing.change(false)],
+                tasks: vec![r"UpdateCheck\NoSuchTask"],
+                feature: None,
+            },
         ];
         let folder =
             std::env::temp_dir().join(format!("UpdateCheck-test-services-{} O\u{2019}Brien", std::process::id()));

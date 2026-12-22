@@ -1,0 +1,269 @@
+//! The page with everything the app changed on this PC, newest first, each with a button that undoes it. What can't
+//! be brought back says so.
+
+use eframe::egui;
+use egui::{Id, Margin, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+
+use super::{Action, App, Page, Task, finished};
+use crate::changes::{self, Change, Step, Undo};
+use crate::ui::{self, Look};
+use crate::{applog, state};
+
+type Listed = Vec<(Change, Undo)>;
+
+#[derive(Default)]
+pub(super) struct ChangesPage {
+    /// The changes as last read, each with whether it can be undone, or why the list can't be read.
+    list: Option<Result<Listed, String>>,
+    loading: Option<Task<Result<Listed, String>>>,
+    undoing: Option<Task<Result<String, String>>>,
+    /// The change being undone.
+    undoing_id: u64,
+    result: Option<String>,
+}
+
+fn read() -> Result<Listed, String> {
+    let changes = changes::journal().list().map_err(|error| error.to_string())?;
+    Ok(changes
+        .into_iter()
+        .map(|change| {
+            let undo = change.undo_state();
+            (change, undo)
+        })
+        .collect())
+}
+
+impl App {
+    pub(super) fn changes_visited(&mut self) {
+        self.changes.result = None;
+        self.load_changes();
+    }
+
+    pub(super) fn changes_focus_gained(&mut self) {
+        if self.page == Page::Changes {
+            self.load_changes();
+        }
+    }
+
+    /// Reads the list in the background, as Windows is asked what is there now for each change.
+    fn load_changes(&mut self) {
+        if self.changes.loading.is_none() {
+            self.changes.loading = Some(Task::spawn(&self.ctx, "changes", read));
+        }
+    }
+
+    pub(super) fn undoing_change(&self) -> bool {
+        self.changes.undoing.is_some()
+    }
+
+    pub(super) fn undo_change(&mut self, id: u64) {
+        if self.changes.undoing.is_none() {
+            self.changes.result = None;
+            self.changes.undoing_id = id;
+            self.changes.undoing = Some(Task::spawn(&self.ctx, "undo", move || changes::journal().undo(id)));
+        }
+    }
+
+    pub(super) fn collect_changes(&mut self) {
+        if let Some(list) = finished(&mut self.changes.loading) {
+            let list = list.unwrap_or_else(|| Err("Reading the list stopped unexpectedly.".to_owned()));
+            if let Err(error) = &list {
+                applog::warning("changes", format!("Couldn't read the list of changes: {error}"));
+            }
+            self.changes.list = Some(list);
+        }
+        if let Some(result) = finished(&mut self.changes.undoing) {
+            match result.unwrap_or_else(|| Err("Undoing it stopped unexpectedly.".to_owned())) {
+                Ok(text) => self.changes.result = Some(text),
+                Err(error) => {
+                    applog::warning("changes", format!("Couldn't undo a change: {error}"));
+                    self.message("Couldn't undo it", error);
+                }
+            }
+            // A listing under way may have looked before the change was undone.
+            self.changes.loading = None;
+            self.load_changes();
+            // The Apps tab says what is turned off.
+            if self.apps_shown() {
+                self.start_scan();
+            }
+        }
+    }
+
+    pub(super) fn changes_page(&mut self, ui: &mut Ui) {
+        let p = ui::palette(ui.ctx());
+        let intro = "Everything Update Check changed on this PC, with what was there before. Undo puts exactly that \
+                     back.";
+        ui::text(ui, intro, ui::regular(13.0), p.muted);
+        ui.add_space(14.0);
+        if let Some(result) = &self.changes.result {
+            ui::text(ui, result, ui::bold(13.0), p.success_text);
+            ui.add_space(12.0);
+        }
+        let list = match &self.changes.list {
+            None => {
+                ui::text(ui, "Reading the list\u{2026}", ui::regular(13.0), p.muted);
+                return;
+            }
+            Some(Err(error)) => {
+                notice(ui, "Couldn't read the list of changes", error);
+                return;
+            }
+            Some(Ok(list)) if list.is_empty() => {
+                notice(ui, "Nothing changed yet", "What you turn off, remove or clean up here is listed on this page.");
+                return;
+            }
+            Some(Ok(list)) => list,
+        };
+        let today = state::local_now().date_naive();
+        let busy = self.changes.undoing.is_some();
+        let mut undo = None;
+        for (index, day) in list.chunk_by(|(a, _), (b, _)| a.at.date_naive() == b.at.date_naive()).enumerate() {
+            let date = day[0].0.at.date_naive();
+            let title = match (today - date).num_days() {
+                0 => "Today".to_owned(),
+                1 => "Yesterday".to_owned(),
+                _ => ui::on(date, today),
+            };
+            ui::section(ui, &title, if index == 0 { 0.0 } else { 18.0 });
+            ui::card(p).inner_margin(Margin { left: 16, right: 12, top: 14, bottom: 14 }).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (row, (change, state)) in day.iter().enumerate() {
+                    if row > 0 {
+                        ui.add_space(14.0);
+                    }
+                    let undoing = busy && self.changes.undoing_id == change.id;
+                    if change_row(ui, change, *state, undoing, !busy) {
+                        undo = Some(change.clone());
+                    }
+                }
+            });
+        }
+        if let Some(change) = undo {
+            self.actions.push(Action::AskUndoChange(Box::new(change)));
+        }
+    }
+}
+
+fn notice(ui: &mut Ui, title: &str, text: &str) {
+    let p = ui::palette(ui.ctx());
+    ui::card(p).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui::text(ui, title, ui::bold(14.0), p.text);
+        ui.add_space(2.0);
+        ui::text(ui, text, ui::regular(12.0), p.muted);
+    });
+}
+
+/// What was done and when, with a button that undoes it on the right, or what became of it. Returns whether the
+/// button was clicked.
+fn change_row(ui: &mut Ui, change: &Change, state: Undo, undoing: bool, enabled: bool) -> bool {
+    let p = ui::palette(ui.ctx());
+    let width = ui.available_width();
+    // Every row keeps the same room on the right, so the texts line up whatever is said there.
+    let button = ui::button_size(ui, "Undoing\u{2026}", Look::Secondary);
+    let top = ui.cursor().min;
+    let side = match state {
+        Undo::Done => "Undone",
+        Undo::Over => "Not in effect",
+        Undo::Never => "Can't be undone",
+        Undo::Possible => "",
+    };
+    let place = UiBuilder::new().max_rect(Rect::from_min_size(top, vec2(width - button.x - 16.0, f32::INFINITY)));
+    let used = ui
+        .scope_builder(place, |ui| {
+            let color = if matches!(state, Undo::Possible | Undo::Never) { p.text } else { p.muted };
+            ui::text(ui, &change.title, ui::bold(14.0), color);
+            ui.add_space(2.0);
+            let text = format!("{} {}", change.at.format("%H:%M."), change.detail);
+            ui::text(ui, text, ui::regular(12.0), p.muted);
+            if let Some(lasting) = &change.lasting {
+                ui.add_space(2.0);
+                ui::text(ui, lasting, ui::regular(12.0), p.muted);
+            }
+        })
+        .response
+        .rect;
+    let height = used.height().max(button.y);
+    ui.add_space(height - used.height());
+    let right = Rect::from_min_size(pos2(top.x + width - button.x, top.y + (height - button.y) / 2.0), button);
+    if side.is_empty() {
+        let label = if undoing { "Undoing\u{2026}" } else { "Undo" };
+        let id = Id::unique(("undo-change", change.id));
+        return ui::button_at(ui, right, id, label, Look::Secondary, enabled).clicked();
+    }
+    let color = if state == Undo::Never { p.danger } else { p.muted };
+    let galley = ui.painter().layout_no_wrap(side.to_owned(), ui::regular(12.0), color);
+    let at = pos2(right.right() - galley.size().x, right.center().y - galley.size().y / 2.0);
+    let response = ui.interact(right, Id::unique(("change-state", change.id)), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, side));
+    ui.painter().galley(at, galley, color);
+    if state == Undo::Over {
+        response.on_hover_text("Windows, or something else, has changed it again since.");
+    }
+    false
+}
+
+/// What the question before undoing says.
+pub(super) fn undo_text(change: &Change) -> String {
+    let (mut settings, mut services, mut tasks) = (0, Vec::new(), 0);
+    for step in &change.steps {
+        match step {
+            Step::Registry { .. } => settings += 1,
+            Step::Service { name, .. } => services.push(name.as_str()),
+            Step::Task { .. } => tasks += 1,
+        }
+    }
+    let counted = |count: usize, what: &str| match count {
+        1 => format!("1 {what}"),
+        _ => format!("{count} {what}s"),
+    };
+    let mut parts = Vec::new();
+    if settings > 0 {
+        parts.push(counted(settings, "setting"));
+    }
+    if !services.is_empty() {
+        parts.push(format!("{} ({})", counted(services.len(), "service"), services.join(", ")));
+    }
+    if tasks > 0 {
+        parts.push(counted(tasks, "scheduled task"));
+    }
+    let mut text =
+        format!("This puts back {} as before. What was changed since then stays.", crate::apps::and_list(&parts));
+    if change.needs_admin() {
+        text.push_str("\n\nWindows asks for administrator rights.");
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::Start;
+
+    #[test]
+    fn the_question_names_what_is_put_back() {
+        let setting = |value: &str| Step::Registry {
+            key: "Software".to_owned(),
+            value: value.to_owned(),
+            before: None,
+            after: None,
+        };
+        let service = Step::Service { name: "DiagTrack".to_owned(), before: Start::Auto, after: Start::Disabled };
+        let mut change = Change {
+            id: 1,
+            at: state::local_now(),
+            title: "Turned off ads".to_owned(),
+            detail: String::new(),
+            steps: vec![setting("a")],
+            lasting: None,
+            undone: None,
+        };
+        let text = undo_text(&change);
+        assert!(text.starts_with("This puts back 1 setting as before.") && !text.contains("administrator"));
+        change.steps = vec![setting("a"), setting("b"), service];
+        let text = undo_text(&change);
+        assert!(text.starts_with("This puts back 2 settings and 1 service (DiagTrack) as before."), "{text}");
+        assert!(text.contains("administrator"));
+    }
+}

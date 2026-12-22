@@ -374,6 +374,15 @@ impl App {
                 }
             }
         });
+        ui.add_space(8.0);
+        ui::card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let text = "What Update Check turned off, removed or cleaned up on this PC, and a way to undo it.";
+            let id = Id::unique(("settings", "changes"));
+            if super::button_row(ui, id, "Changes", text, "Show", Look::Secondary, true).clicked() {
+                self.actions.push(Action::Page(Page::Changes));
+            }
+        });
         if check && !checking && !installed {
             self.settings.update_text = None;
             let data_dir = self.path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();

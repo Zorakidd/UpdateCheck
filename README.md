@@ -236,9 +236,13 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
 - **Updates.** Each release is built from this repository's code by GitHub Actions. The app installs a new
   version only after checking it against the SHA-256 digest GitHub publishes for the download.
 - **Files.** `UpdateCheck` in the user's Downloads folder (the known folder, wherever it was moved) holds
-  `state.json` (the checklist), `update-check.log` (warnings and errors), `removed-apps.log` (what the
-  Apps tab removed) and `startup-apps.txt` (the startup apps it turned off). The logs are kept to about 1 MB and 256 KB, with the previous log beside each as
-  `.log.1`.
+  `state.json` (the checklist), `changes.json` (what the app changed, with the exact values from before, for
+  the Changes page), `update-check.log` (warnings and errors), `removed-apps.log` (what the Apps tab removed)
+  and `startup-apps.txt` (the startup apps it turned off). The logs are kept to about 1 MB and 256 KB, with
+  the previous log beside each as `.log.1`.
+- **Undo.** Before the app changes a setting, service or scheduled task, it writes down what is there. Settings
+  > Changes lists everything with an Undo button that puts exactly that back, and leaves alone what was changed
+  again since. What can't be brought back, such as the data of a removed app, is marked there.
 
 ## Build it yourself
 

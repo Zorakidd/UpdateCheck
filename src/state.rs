@@ -409,6 +409,9 @@ pub fn data_file() -> PathBuf {
     if let Some(path) = std::env::var_os("UPDATE_CHECK_DATA").filter(|path| !path.is_empty()) {
         return PathBuf::from(path);
     }
+    if let Some(folder) = crate::sandbox::folder() {
+        return folder.join("state.json");
+    }
     static DEFAULT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DEFAULT
         .get_or_init(|| {
@@ -439,10 +442,15 @@ pub fn load(path: &Path) -> io::Result<State> {
     }
 }
 
-/// Save atomically: a crash, a power cut or a full disk midway leaves the previous file as it was. A checklist
-/// that is saved as it already is leaves the file alone.
+/// Saves the checklist as `save_json` does.
 pub fn save(state: &State, path: &Path) -> io::Result<()> {
-    let mut text = serde_json::to_string_pretty(&state.to_json()).map_err(io::Error::other)?;
+    save_json(&state.to_json(), path)
+}
+
+/// Save atomically: a crash, a power cut or a full disk midway leaves the previous file as it was. A file that
+/// already says the same is left alone.
+pub fn save_json(value: &Value, path: &Path) -> io::Result<()> {
+    let mut text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     text.push('\n');
     if std::fs::read(path).is_ok_and(|saved| saved == text.as_bytes()) {
         return Ok(());

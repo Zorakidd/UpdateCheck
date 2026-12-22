@@ -15,7 +15,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::applog;
-use crate::system::{self, Hive};
+use crate::changes::{self, Journal, Set};
+use crate::system::{self, Hive, RegData};
 
 /// An app on the list, by the programs its sign-in entry starts and its Store package's family.
 struct Known {
@@ -44,6 +45,7 @@ struct Places {
     tasks: String,
     accounts: String,
     record: PathBuf,
+    journal: Journal,
 }
 
 fn windows() -> Places {
@@ -54,6 +56,7 @@ fn windows() -> Places {
             .to_owned(),
         accounts: r"Software\Microsoft\OneDrive\Accounts".to_owned(),
         record: crate::state::data_file().with_file_name("startup-apps.txt"),
+        journal: changes::journal(),
     }
 }
 
@@ -182,16 +185,29 @@ fn write_record(places: &Places, keys: &BTreeSet<String>) -> io::Result<()> {
     std::fs::write(&places.record, text)
 }
 
-fn set(places: &Places, entry: &Entry, on: bool) -> io::Result<()> {
+fn set(places: &Places, entry: &Entry, on: bool) -> Set {
     match &entry.launch {
-        Launch::Run(value) => {
-            system::create_reg_binary(Hive::CurrentUser, &places.approved, value, &approval(on, SystemTime::now()))
-        }
+        Launch::Run(value) => Set {
+            key: places.approved.clone(),
+            value: value.clone(),
+            to: Some(RegData::binary(&approval(on, SystemTime::now()))),
+        },
         Launch::Task(family, task) => {
             let key = format!(r"{}\{family}\{task}", places.tasks);
-            system::set_reg_dword(Hive::CurrentUser, &key, "State", if on { TASK_ON } else { TASK_OFF_BY_USER })
+            Set::dword(&key, "State", if on { TASK_ON } else { TASK_OFF_BY_USER })
         }
     }
+}
+
+/// Turns the entries on or off as one change on the list of changes, and says for each how it went.
+fn set_all(places: &Places, entries: &[&Entry], on: bool) -> Vec<io::Result<()>> {
+    let sets: Vec<Set> = entries.iter().map(|entry| set(places, entry, on)).collect();
+    let names = crate::apps::and_list(&names(entries.iter().copied()));
+    let (title, detail) = match on {
+        true => (format!("Turned on {names} at startup"), "Opens again when you sign in."),
+        false => (format!("Turned off {names} at startup"), "No longer opens by itself when you sign in."),
+    };
+    places.journal.set(&title, detail, &sets)
 }
 
 /// The names of the apps, each once, in the list's order.
@@ -247,8 +263,10 @@ fn turn_off_in(places: &Places, named: &[&str]) -> io::Result<()> {
     let _record = hold_record();
     let (entries, mut record) = read(places);
     let mut result = Ok(());
-    for entry in to_turn_off(places, &entries).into_iter().filter(|entry| named.contains(&entry.name)) {
-        match set(places, entry, false) {
+    let chosen: Vec<&Entry> =
+        to_turn_off(places, &entries).into_iter().filter(|entry| named.contains(&entry.name)).collect();
+    for (entry, done) in chosen.iter().zip(set_all(places, &chosen, false)) {
+        match done {
             Ok(()) => {
                 applog::info("apps", format!("Turned off {} at startup ({})", entry.name, entry.key()));
                 record.insert(entry.key());
@@ -268,8 +286,8 @@ fn turn_on_in(places: &Places) -> io::Result<()> {
     let (entries, mut record) = read(places);
     let mut result = Ok(());
     let recorded: Vec<&Entry> = entries.iter().filter(|entry| !entry.on && record.contains(&entry.key())).collect();
-    for entry in recorded {
-        match set(places, entry, true) {
+    for (entry, done) in recorded.iter().zip(set_all(places, &recorded, true)) {
+        match done {
             Ok(()) => {
                 applog::info("apps", format!("Turned on {} at startup ({})", entry.name, entry.key()));
                 record.remove(&entry.key());
@@ -365,9 +383,11 @@ mod tests {
             tasks: format!(r"{root}\Tasks"),
             accounts: format!(r"{root}\Accounts"),
             record: std::env::temp_dir().join(format!("update-check-{name}-{}.txt", std::process::id())),
+            journal: Journal(std::env::temp_dir().join(format!("update-check-{name}-{}.json", std::process::id()))),
         };
         system::delete_reg_tree(USER, &root).unwrap();
         let _ = std::fs::remove_file(&places.record);
+        let _ = std::fs::remove_file(&places.journal.0);
         (root, places)
     }
 
@@ -375,6 +395,7 @@ mod tests {
     fn clean_up(root: &str, places: &Places) {
         system::delete_reg_tree(USER, root).unwrap();
         let _ = std::fs::remove_file(&places.record);
+        let _ = std::fs::remove_file(&places.journal.0);
         system::delete_empty_reg_key(r"Software\UpdateCheck-test");
     }
 

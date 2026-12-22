@@ -7,6 +7,7 @@
 mod app;
 mod applog;
 mod apps;
+mod changes;
 mod devices;
 mod elevated;
 mod graphics;
@@ -14,6 +15,7 @@ mod hardware;
 mod http;
 mod pcinfo;
 mod pending;
+mod sandbox;
 mod services;
 mod setup;
 mod startup;
@@ -42,6 +44,7 @@ options:
 fn main() -> ExitCode {
     // Before anything loads a DLL.
     system::load_dlls_from_system32_only();
+    sandbox::enter();
     applog::install_panic_hook();
     let mut check_only = false;
     let mut unknown = Vec::new();

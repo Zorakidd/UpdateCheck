@@ -17,7 +17,12 @@ A debug build never updates itself or registers with Windows startup on its own,
 reminder on its first start; the footer switch still works. For testing the window without disturbing the
 desktop, `UPDATE_CHECK_WINDOW_POS=x,y` opens it at that position without taking the focus (for example
 `-20000,-20000`, off screen), `UPDATE_CHECK_DATA` uses a different state file and `UPDATE_CHECK_TAB`
-opens a tab by its name (`Apps`, `PC info`) or one of the pages `Settings`, `Usb` and `Devices`.
+opens a tab by its name (`Apps`, `PC info`) or one of the pages `Settings`, `Usb`, `Devices` and `Changes`.
+
+`UPDATE_CHECK_SANDBOX=<folder>` lets a debug build try out turning things off without touching the PC
+(`src/sandbox.rs`). HKEY_CURRENT_USER is then a registry file in that folder, filled once with the keys the app
+reads, the temp folder and `state.json` are in there too, steps as administrator and removing apps are only
+pretended, and nothing else is opened. Delete the folder to start over.
 
 The tests marked `#[ignore]` read this PC (its apps, devices, temp folder, what starts with Windows and
 what the setup would offer), ask Windows Update or NVIDIA's lookup, or run the USB reset script for a disk

@@ -19,7 +19,7 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_BINARY, REG_DWORD,
     REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_QWORD, RRF_RT_REG_SZ,
     RRF_SUBKEY_WOW6464KEY, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW,
-    RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    RegGetValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -245,6 +245,9 @@ pub fn processes_named(name: &str) -> io::Result<Vec<u32>> {
 /// Ends the processes of this session that run a program of the file name `name`, as `taskkill /f /im` does,
 /// but not those of other accounts signed in, which have sessions of their own. How many it ended.
 pub fn end_processes(name: &str) -> io::Result<usize> {
+    if crate::sandbox::on() {
+        return Ok(0);
+    }
     use windows_sys::Win32::System::Threading::{PROCESS_TERMINATE, TerminateProcess};
     let (mut ended, mut failed) = (0, None);
     for process_id in processes_named(name)? {
@@ -347,6 +350,9 @@ pub fn powershell() -> PathBuf {
 /// wherever PATH has it. Never by its bare name, which would also find a winget.exe in the folder this app is
 /// in, often Downloads, and run that instead.
 pub fn winget() -> Option<PathBuf> {
+    if crate::sandbox::on() {
+        return None;
+    }
     let local = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData);
     let alias = local.map(|local| local.join(r"Microsoft\WindowsApps\winget.exe")).filter(|alias| alias.exists());
     alias.or_else(|| {
@@ -458,6 +464,57 @@ pub fn reg_binary(hive: Hive, key: &str, value: &str) -> Option<Vec<u8>> {
     reg_value(hive, key, value, RRF_RT_REG_BINARY)
 }
 
+/// A value as it is, whatever its type, for putting it back exactly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegData {
+    pub kind: u32,
+    pub bytes: Vec<u8>,
+}
+
+impl RegData {
+    pub fn dword(data: u32) -> RegData {
+        RegData { kind: REG_DWORD, bytes: data.to_le_bytes().to_vec() }
+    }
+
+    pub fn binary(data: &[u8]) -> RegData {
+        RegData { kind: REG_BINARY, bytes: data.to_vec() }
+    }
+}
+
+/// A value of any type, exactly as it is stored: nothing in it is expanded.
+pub fn reg_data(hive: Hive, key: &str, value: &str) -> Option<RegData> {
+    let key = open_key(hive, key, KEY_READ).ok()?;
+    let value = wide(value);
+    let mut bytes = vec![0u8; 256];
+    // The value can grow between two calls.
+    for _ in 0..4 {
+        let (mut kind, mut size) = (0u32, bytes.len() as u32);
+        // SAFETY: The key is open for reading, the name ends with a zero, and `size` is the buffer's length in bytes.
+        let status = unsafe {
+            RegQueryValueExW(key.0, value.as_ptr(), std::ptr::null(), &mut kind, bytes.as_mut_ptr(), &mut size)
+        };
+        match status {
+            0 => {
+                bytes.truncate(size as usize);
+                return Some(RegData { kind, bytes });
+            }
+            ERROR_MORE_DATA => bytes.resize(size as usize + 8, 0),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Sets a value of any type, and creates the key first if it doesn't exist yet.
+pub fn create_reg_data(hive: Hive, key: &str, value: &str, data: &RegData) -> io::Result<()> {
+    let key = create_key(hive, key)?;
+    // SAFETY: Pointer and length come from one slice, and the key is open with KEY_SET_VALUE.
+    let status = unsafe {
+        RegSetValueExW(key.0, wide(value).as_ptr(), 0, data.kind, data.bytes.as_ptr(), data.bytes.len() as u32)
+    };
+    if status == 0 { Ok(()) } else { Err(os_error(status)) }
+}
+
 struct Key(HKEY);
 
 impl Drop for Key {
@@ -553,11 +610,6 @@ fn write_string(key: &Key, value: &str, data: &str) -> io::Result<()> {
     if status == 0 { Ok(()) } else { Err(os_error(status)) }
 }
 
-/// Sets a DWORD in a key that already exists.
-pub fn set_reg_dword(hive: Hive, key: &str, value: &str, data: u32) -> io::Result<()> {
-    write_dword(&open_key(hive, key, KEY_SET_VALUE).map_err(os_error)?, value, data)
-}
-
 /// Sets a DWORD, and creates the key first if it doesn't exist yet.
 pub fn create_reg_dword(hive: Hive, key: &str, value: &str, data: u32) -> io::Result<()> {
     write_dword(&create_key(hive, key)?, value, data)
@@ -608,6 +660,7 @@ fn write_dword(key: &Key, value: &str, data: u32) -> io::Result<()> {
 }
 
 /// Sets a binary value, and creates the key first if it doesn't exist yet.
+#[cfg(test)]
 pub fn create_reg_binary(hive: Hive, key: &str, value: &str, data: &[u8]) -> io::Result<()> {
     let key = create_key(hive, key)?;
     // SAFETY: Pointer and length come from one slice, and the key is open with KEY_SET_VALUE.
@@ -880,6 +933,9 @@ pub fn command_line<S: AsRef<str>>(args: &[S]) -> String {
 /// Open a file, folder, web address or settings page the way Explorer would, or run a program with `verb`
 /// "runas" as administrator, without waiting for it.
 pub fn shell_execute(verb: &str, file: &str, parameters: Option<&str>) -> Result<(), u32> {
+    if crate::sandbox::on() {
+        return Ok(());
+    }
     let verb = wide(verb);
     let file = wide(file);
     let parameters = parameters.map(wide);
@@ -938,7 +994,7 @@ fn opened_by_the_shell(action: &str) -> bool {
 /// so the window can tell when it has been closed.
 pub fn open_action(action: &str) -> Result<Option<Child>, String> {
     let action = action.trim();
-    if opened_by_the_shell(action) {
+    if opened_by_the_shell(action) || crate::sandbox::on() {
         return shell_execute("open", action, None).map(|()| None).map_err(error_text);
     }
     Command::new(system32("cmd.exe"))
@@ -1014,6 +1070,9 @@ pub fn flush_dns() -> Result<bool, String> {
 /// Run a program as administrator without a window, and wait up to `timeout` for it to finish. Returns its
 /// exit code, or None if it was still running; `Err(ERROR_CANCELLED)` if the user said no.
 pub fn run_elevated(program: &Path, parameters: &str, timeout: Duration) -> Result<Option<u32>, u32> {
+    if crate::sandbox::on() {
+        return Err(ERROR_CANCELLED);
+    }
     let verb = wide("runas");
     let file = wide(program);
     let parameters = wide(parameters);

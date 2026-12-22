@@ -17,9 +17,10 @@ use windows::ApplicationModel::PackageSignatureKind;
 use windows::Management::Deployment::{PackageManager, PackageTypes};
 use windows::core::{HRESULT, HSTRING};
 
+use crate::changes::{self, Set};
 use crate::services::{self, Part};
 use crate::system::{self, Hive};
-use crate::{applog, startup_apps};
+use crate::{applog, sandbox, startup_apps};
 
 /// An app on the list, by the name of its package.
 pub struct Known {
@@ -599,16 +600,9 @@ fn ads_on() -> Option<bool> {
 
 /// Turns all of the switches off, and goes on past one that fails. The error is the first one.
 fn turn_off_ads() -> io::Result<()> {
-    let mut result = Ok(());
-    for (key, value, off) in ADS {
-        if let Err(error) = system::create_reg_dword(Hive::CurrentUser, key, value, off) {
-            applog::warning("apps", format!("Couldn't set {value} in {key}: {error}"));
-            if result.is_ok() {
-                result = Err(error);
-            }
-        }
-    }
-    result
+    let sets = ADS.map(|(key, value, off)| Set::dword(key, value, off));
+    let detail = "Ads, tips and suggested apps in Windows, for your account.";
+    changes::all(changes::journal().set("Turned off Windows ads", detail, &sets))
 }
 
 // Game Bar's links.
@@ -679,11 +673,11 @@ fn quiet_link(link: &str, key: &str, command_key: &str, quiet: &str) -> io::Resu
 }
 
 /// Names in a sentence, such as "Windows ads and Resume".
-pub fn and_list(names: &[&str]) -> String {
+pub fn and_list<S: std::borrow::Borrow<str>>(names: &[S]) -> String {
     match names {
         [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [one] => one.borrow().to_owned(),
+        [rest @ .., last] => format!("{} and {}", rest.join(", "), last.borrow()),
     }
 }
 
@@ -708,7 +702,12 @@ fn resume_on() -> Option<bool> {
 
 /// Turns Resume on or off for this account, as its switch in Settings does.
 fn set_resume(on: bool) -> io::Result<()> {
-    system::create_reg_dword(Hive::CurrentUser, RESUME_SETTING, RESUME_ALLOWED, u32::from(on))
+    let (title, detail) = match on {
+        true => ("Turned on Resume", "This PC offers again what you had open on your phone."),
+        false => ("Turned off Resume", "This PC no longer offers what you had open on your phone."),
+    };
+    let set = Set::dword(RESUME_SETTING, RESUME_ALLOWED, u32::from(on));
+    changes::all(changes::journal().set(title, detail, &[set]))
 }
 
 /// Ends CrossDeviceResume.exe while Resume is off for this account. Windows starts it at every sign-in whatever
@@ -815,6 +814,9 @@ pub fn remove(manager: &PackageManager, app: &App) -> Outcome {
         Removal::TurnOff { switch, startup } => return turn_off(*switch, startup),
         Removal::Pc(part) => return services::turn_off(&[*part]).remove(0),
     };
+    if sandbox::on() {
+        return Outcome::Removed;
+    }
     let mut full_names = Vec::new();
     for family in families {
         match packages_of(manager, family) {
@@ -872,6 +874,19 @@ pub fn remove_all(apps: &[App], progress: impl Fn(usize)) -> Vec<Outcome> {
             }
         })
         .collect();
+    let removed: Vec<&str> = apps
+        .iter()
+        .zip(&outcomes)
+        .filter(|(app, outcome)| matches!(app.removal, Removal::Packages(_)) && **outcome == Outcome::Removed)
+        .map(|(app, _)| app.name.as_str())
+        .collect();
+    if !removed.is_empty() {
+        changes::journal().note(
+            &format!("Removed {}", and_list(&removed)),
+            "Uninstalled for your account, with what was saved in it.",
+            "Install it again from the Microsoft Store. What was saved only in it is gone.",
+        );
+    }
     let now = chrono::Local::now().naive_local();
     write_log(&log_text(now, apps, &outcomes));
     outcomes

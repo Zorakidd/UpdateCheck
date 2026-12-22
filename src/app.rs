@@ -3,6 +3,7 @@
 //! waits and draws only when something changed.
 
 mod apps_tab;
+mod changes_page;
 mod checklist;
 mod devices_page;
 mod info_tab;
@@ -30,9 +31,10 @@ use crate::graphics::{DriverChecks, Vendor, VendorApp};
 use crate::pending::{self, PendingChecks, SharedSearch, Status};
 use crate::state::{self, Now, State, Step};
 use crate::ui::{self, Look};
-use crate::{applog, apps, system};
+use crate::{applog, apps, changes, system};
 
 use apps_tab::AppsPage;
+use changes_page::ChangesPage;
 use devices_page::DevicesPage;
 use info_tab::InfoPage;
 use settings::SettingsPage;
@@ -246,6 +248,11 @@ enum Page {
     Settings,
     Usb,
     Devices,
+    Changes,
+}
+
+impl Page {
+    const ALL: [Page; 5] = [Page::Main, Page::Settings, Page::Usb, Page::Devices, Page::Changes];
 }
 
 /// How far the page is scrolled and how far it can be, in points, as the last frame left it.
@@ -277,6 +284,7 @@ enum Dialog {
     AskReminder,
     RestoreDefaults,
     RemoveApps(Vec<apps::App>),
+    UndoChange(Box<changes::Change>),
 }
 
 /// What a dialog says and the buttons it has, from left to right.
@@ -324,6 +332,7 @@ enum Action {
         step: &'static str,
     },
     AskRemoveApps(Vec<apps::App>),
+    AskUndoChange(Box<changes::Change>),
     DeleteTempFiles,
 }
 
@@ -436,6 +445,7 @@ pub struct App {
     settings: SettingsPage,
     usb: UsbPage,
     devices: DevicesPage,
+    changes: ChangesPage,
 }
 
 impl App {
@@ -465,6 +475,7 @@ impl App {
             info: InfoPage::default(),
             usb: UsbPage::new(),
             devices: DevicesPage::new(),
+            changes: ChangesPage::default(),
             ctx,
             state,
             path,
@@ -508,9 +519,7 @@ impl App {
         {
             if let Some(tab) = app.tabs().into_iter().find(|tab| tab.name() == name) {
                 app.show_tab(tab);
-            } else if let Some(page) =
-                [Page::Settings, Page::Usb, Page::Devices].into_iter().find(|page| format!("{page:?}") == name)
-            {
+            } else if let Some(page) = Page::ALL.into_iter().find(|page| format!("{page:?}") == name) {
                 app.show_page(page);
             }
         }
@@ -601,6 +610,7 @@ impl App {
         self.setup_focus_gained();
         self.usb_focus_gained();
         self.devices_focus_gained();
+        self.changes_focus_gained();
     }
 
     fn poll_consoles(&mut self) {
@@ -765,13 +775,14 @@ impl App {
         match page {
             Page::Usb => self.usb_visited(),
             Page::Devices => self.devices_visited(),
+            Page::Changes => self.changes_visited(),
             Page::Main | Page::Settings => {}
         }
     }
 
     fn go_back(&mut self) {
         match self.page {
-            Page::Usb => self.show_page(Page::Settings),
+            Page::Usb | Page::Changes => self.show_page(Page::Settings),
             Page::Settings | Page::Devices => self.show_tab(self.tab),
             Page::Main => {}
         }
@@ -924,6 +935,7 @@ impl App {
                     self.push_dialog(Dialog::RemoveApps(apps));
                 }
             }
+            Action::AskUndoChange(change) => self.push_dialog(Dialog::UndoChange(change)),
         }
     }
 
@@ -945,6 +957,11 @@ impl App {
                     self.start_removal(apps);
                 }
             }
+            Dialog::UndoChange(change) => {
+                if answer == Some(0) {
+                    self.undo_change(change.id);
+                }
+            }
         }
     }
 
@@ -959,6 +976,7 @@ impl App {
                 Page::Settings => self.sub_header(ui, "Settings"),
                 Page::Usb => self.sub_header(ui, "Reset a USB drive"),
                 Page::Devices => self.sub_header(ui, "Connected devices"),
+                Page::Changes => self.sub_header(ui, "Changes"),
             }
         });
     }
@@ -1097,6 +1115,7 @@ impl App {
                         (Page::Settings, _) => self.settings_page(ui),
                         (Page::Usb, _) => self.usb_page(ui),
                         (Page::Devices, _) => self.devices_page(ui),
+                        (Page::Changes, _) => self.changes_page(ui),
                     }
                 });
             });
@@ -1211,6 +1230,7 @@ impl eframe::App for App {
         self.collect_autostart();
         self.collect_usb();
         self.collect_devices();
+        self.collect_changes();
         self.poll_consoles();
         self.tick();
         self.usb_poll();
@@ -1235,6 +1255,8 @@ impl eframe::App for App {
         if ctx.input(|input| input.viewport().close_requested()) {
             let still = if self.removing_apps() {
                 Some(("Still removing apps", "Wait a moment until it is done, so the log can record what was removed."))
+            } else if self.undoing_change() {
+                Some(("Still undoing a change", "Wait a moment until everything is back as it was."))
             } else if self.resetting_drive() {
                 Some(("Still resetting the drive", "Wait until it is done, and don't unplug the drive until then."))
             } else {
@@ -1387,6 +1409,12 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             body: "Steps you added yourself are removed. Right afterwards, Undo brings them back.".to_owned(),
             buttons: vec![("Replace checklist".to_owned(), Look::Danger), ("Cancel".to_owned(), Look::Secondary)],
             focus: 1,
+        },
+        Dialog::UndoChange(change) => DialogText {
+            title: format!("Undo \u{201c}{}\u{201d}?", change.title),
+            body: changes_page::undo_text(change),
+            buttons: vec![("Undo".to_owned(), Look::Primary), ("Cancel".to_owned(), Look::Secondary)],
+            focus: 0,
         },
         Dialog::RemoveApps(apps) => {
             let count = apps.len();
