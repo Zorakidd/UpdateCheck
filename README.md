@@ -25,7 +25,8 @@ so you see at a glance which steps matter this week.
 - **Shows what's waiting.** Windows Update, optional driver updates and your desktop apps say how many
   updates are queued, for example "2 upgrades waiting", and each step ticks itself off when there are none.
   So do Graphics drivers when NVIDIA's driver is up to date, Microsoft Defender when its protection updated
-  within a day, Free up space with 20 GB or more free, and Preinstalled apps once none are left.
+  within a day, Free up space with 20 GB or more free, Preinstalled apps once none are left, and Firewall once
+  no removed program is still allowed through.
 - **Graphics drivers.** Lists your NVIDIA, AMD or Intel graphics with the installed driver, tells you when
   NVIDIA has a newer one, and opens NVIDIA App, AMD Software or Intel Graphics Software for you.
 - **Removes apps you never use.** Preinstalled apps such as Solitaire, the MSN apps or Clipchamp, removed
@@ -265,9 +266,15 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `HKCU\Software\Microsoft\Siuf\Rules` (feedback requests), `IsDynamicSearchBoxEnabled` in
   `...\CurrentVersion\SearchSettings` (search highlights) and `HasAccepted` in
   `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy` (online speech recognition).
-- **Undo.** Before the app changes a setting, service or scheduled task, it writes down what is there. Tidy up >
-  Changes lists everything with an Undo button that puts exactly that back, and leaves alone what was changed
-  again since. What can't be brought back, such as the data of a removed app, is marked there.
+- **Tidy up > Firewall.** Reads the rules in
+  `HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules` and lists those
+  that let a program through whose file is gone. It leaves out what is on a drive that isn't there or isn't a
+  fixed one, everything in the Windows folder, Store apps, blocking rules, and any rule with a part it doesn't
+  know. Removing goes by the rule's ID, never its name, asks once through UAC and checks again that the file is
+  missing and the rule is unchanged. The whole rule is written down first, and undo makes it again under a new ID.
+- **Undo.** Before the app changes a setting, service, scheduled task or firewall rule, it writes down what is
+  there. Tidy up > Changes lists everything with an Undo button that puts exactly that back, and leaves alone what
+  was changed again since. What can't be brought back, such as the data of a removed app, is marked there.
 
 ## Build it yourself
 

@@ -1,7 +1,7 @@
 //! What the Tidy up tab offers, by area: things to turn off, remove or clean up, each with what happens, what it
 //! brings, what it costs and the way back, so the window can say all of it before anything is done.
 
-use crate::{autostart, cleanup, options, power, system};
+use crate::{autostart, cleanup, firewall, options, power, system};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Area {
@@ -9,10 +9,11 @@ pub enum Area {
     Startup,
     Power,
     Privacy,
+    Firewall,
 }
 
 impl Area {
-    pub const ALL: [Area; 4] = [Area::Space, Area::Startup, Area::Power, Area::Privacy];
+    pub const ALL: [Area; 5] = [Area::Space, Area::Startup, Area::Power, Area::Privacy, Area::Firewall];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -20,6 +21,7 @@ impl Area {
             Area::Startup => "Startup",
             Area::Power => "Power",
             Area::Privacy => "Privacy",
+            Area::Firewall => "Firewall",
         }
     }
 
@@ -37,6 +39,10 @@ impl Area {
             Area::Privacy => {
                 "What Windows notes down about you or shows you unasked. These are the same switches as in Windows' \
                  Settings, for your account only."
+            }
+            Area::Firewall => {
+                "A program allowed through the firewall keeps its rules there even after it is gone. Those can go. The \
+                 firewall itself stays on, and no other rule is touched."
             }
         }
     }
@@ -63,6 +69,8 @@ pub enum Control {
     Switch(bool),
     /// Something to clean up, with its size in bytes.
     Clean(u64),
+    /// Something left behind, to remove.
+    Remove,
     /// Shown, but never offered to be changed.
     Fixed,
 }
@@ -82,6 +90,7 @@ impl Group {
     pub fn title(self, area: Area) -> &'static str {
         match self {
             Group::Off if area == Area::Space => "Safe to delete",
+            Group::Off if area == Area::Firewall => "Safe to remove",
             Group::Off => "Best turned off",
             Group::Choice => "Your choice",
             Group::Keep => "Better left on",
@@ -107,6 +116,7 @@ impl Item {
         match self.control {
             Control::Switch(on) => on,
             Control::Clean(size) => size >= cleanup::WORTH_IT,
+            Control::Remove => true,
             Control::Fixed => false,
         }
     }
@@ -128,6 +138,7 @@ pub fn look(area: Area) -> Result<Vec<Item>, String> {
         Area::Startup => Ok(autostart::items()),
         Area::Power => Ok(power::items()),
         Area::Privacy => Ok(options::items(area)),
+        Area::Firewall => Ok(firewall::items()),
     }
 }
 
@@ -162,6 +173,9 @@ pub fn headline(area: Area, items: &[Item]) -> String {
         (Area::Privacy, 0) => "Everything listed here is off.".to_owned(),
         (Area::Privacy, 1) => "1 thing is on that you can turn off.".to_owned(),
         (Area::Privacy, _) => format!("{on} things are on that you can turn off."),
+        (Area::Firewall, 0) => "No rules left behind by removed programs.".to_owned(),
+        (Area::Firewall, 1) => "1 removed program is still allowed through.".to_owned(),
+        (Area::Firewall, _) => format!("{on} removed programs are still allowed through."),
     }
 }
 
@@ -172,6 +186,7 @@ pub fn run(area: Area, items: &[Item], on: bool) -> Result<String, String> {
         Area::Startup => autostart::run(items, on),
         Area::Power => power::run(items, on),
         Area::Privacy => options::run(items, on),
+        Area::Firewall => firewall::run(items),
     }
 }
 
@@ -193,7 +208,11 @@ pub fn points(items: &[Item], on: bool) -> Vec<Point> {
         points.push(point("Way back", "Turn it off here again at any time.".to_owned()));
     } else {
         match items {
-            [Item { preview, .. }] => {
+            [Item { preview, .. }, others @ ..] if others.iter().all(|item| item.preview == *preview) => {
+                if !others.is_empty() {
+                    let names: Vec<String> = items.iter().map(|item| format!("\u{2022} {}", item.name)).collect();
+                    points.push(point("What goes", names.join("\n")));
+                }
                 points.push(point("What happens", preview.happens.clone()));
                 points.push(point("What it brings", preview.gain.clone()));
                 points.push(point("What you lose", preview.cost.clone()));
@@ -285,6 +304,15 @@ mod tests {
         let labels: Vec<&str> = said.iter().map(|point| point.label.as_str()).collect();
         assert_eq!(labels, ["What happens", "What it brings", "Way back"], "nothing is lost, so no heading");
         assert!(said.iter().all(|point| !point.warn));
+    }
+
+    #[test]
+    fn what_is_the_same_for_all_is_said_once() {
+        let same = |name: &str| Item { preview: item("It", false).preview, ..item(name, false) };
+        let said = points(&[same("Alpha"), same("Beta")], false);
+        let labels: Vec<&str> = said.iter().map(|point| point.label.as_str()).collect();
+        assert_eq!(labels, ["What goes", "What happens", "What it brings", "Way back"]);
+        assert_eq!(said[0].text, "\u{2022} Alpha\n\u{2022} Beta");
     }
 
     #[test]

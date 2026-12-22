@@ -40,7 +40,12 @@ impl App {
         }
     }
 
-    fn look_at(&mut self, area: Area) {
+    /// How many programs that are gone the firewall still lets through, once looked at.
+    pub(super) fn left_in_firewall(&self) -> Option<Result<usize, ()>> {
+        self.tidy.found.get(&Area::Firewall).map(|found| found.as_ref().map(Vec::len).map_err(|_| ()))
+    }
+
+    pub(super) fn look_at(&mut self, area: Area) {
         if !self.tidy.looking.contains_key(&area) {
             self.tidy.looking.insert(area, Task::spawn(&self.ctx, "tidy", move || tidy::look(area)));
         }
@@ -155,6 +160,10 @@ impl App {
                         let button = if running { "Cleaning up\u{2026}" } else { "Clean up all" };
                         (format!("{size} safe to delete"), button)
                     }
+                    Area::Firewall => {
+                        let button = if running { "Removing\u{2026}" } else { "Remove all" };
+                        (format!("{} programs that are gone", together.len()), button)
+                    }
                     _ => {
                         let button = if running { "Turning off\u{2026}" } else { "Turn off all" };
                         (format!("{} best turned off", together.len()), button)
@@ -170,7 +179,11 @@ impl App {
             ui.add_space(12.0);
         }
         if items.is_empty() {
-            ui::text(ui, "There is nothing here.", ui::regular(13.0), p.muted);
+            let text = match area {
+                Area::Firewall => "Nothing to remove: every program allowed through is still there.",
+                _ => "There is nothing here.",
+            };
+            ui::text(ui, text, ui::regular(13.0), p.muted);
         }
         let several = items.iter().any(|item| item.group != items[0].group);
         for group in Group::ALL {
@@ -209,9 +222,9 @@ fn separator(ui: &mut Ui) {
 
 /// An item with its switch or button on the right. Returns whether that was clicked.
 fn item_row(ui: &mut Ui, item: &Item, enabled: bool) -> bool {
-    const CLEAN_UP: &str = "Clean up";
+    let button = if item.control == Control::Remove { "Remove" } else { "Clean up" };
     let size = match item.control {
-        Control::Clean(_) => ui::button_size(ui, CLEAN_UP, Look::Secondary),
+        Control::Clean(_) | Control::Remove => ui::button_size(ui, button, Look::Secondary),
         Control::Switch(_) | Control::Fixed => vec2(40.0, 22.0),
     };
     let p = ui::palette(ui.ctx());
@@ -233,9 +246,9 @@ fn item_row(ui: &mut Ui, item: &Item, enabled: bool) -> bool {
     let on = match item.control {
         Control::Fixed => return false,
         Control::Clean(_) if !item.on() => return false,
-        Control::Clean(_) => {
+        Control::Clean(_) | Control::Remove => {
             let id = Id::unique(("tidy-clean", &item.id));
-            return ui::button_at(ui, place, id, CLEAN_UP, Look::Secondary, enabled).clicked();
+            return ui::button_at(ui, place, id, button, Look::Secondary, enabled).clicked();
         }
         Control::Switch(on) => on,
     };
@@ -251,6 +264,13 @@ pub(super) fn question(area: Area, items: &[Item], on: bool) -> (String, String)
             _ => format!("Clean up {} things?", items.len()),
         };
         return (title, format!("Delete {}", system::size(items.iter().map(Item::size).sum())));
+    }
+    if area == Area::Firewall {
+        let title = match items {
+            [one] => format!("Remove the firewall rules of \u{201c}{}\u{201d}?", one.name),
+            _ => format!("Remove the firewall rules of {} programs?", items.len()),
+        };
+        return (title, "Remove".to_owned());
     }
     let word = if on { "on" } else { "off" };
     let at = if area == Area::Startup { " at startup" } else { "" };

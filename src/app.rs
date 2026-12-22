@@ -575,6 +575,9 @@ impl App {
         if ids.iter().any(|id| id == state::STORAGE_STEP) && (recheck || !self.temp.looked_at()) {
             self.measure_temp_files();
         }
+        if ids.iter().any(|id| id == state::FIREWALL_STEP) && (recheck || self.left_in_firewall().is_none()) {
+            self.look_at(Area::Firewall);
+        }
         self.pending.refresh(ids.iter().map(String::as_str), recheck);
     }
 
@@ -820,6 +823,10 @@ impl App {
     fn open_step(&mut self, id: &str) {
         if id == state::APPS_STEP {
             self.show_tab(Tab::Apps);
+            return;
+        }
+        if id == state::FIREWALL_STEP {
+            self.show_page(Page::Tidy(Area::Firewall));
             return;
         }
         let Some(step) = self.state.steps.iter().find(|step| step.id == id) else { return };
@@ -1176,11 +1183,13 @@ impl App {
         let focus = std::mem::take(&mut self.dialog_focus_pending);
         let shadow = Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(70) };
         let frame = ui::card(p).inner_margin(Margin::same(24)).shadow(shadow);
+        // As high as the window has room for, beside the title, the buttons and some of the page behind.
+        let room = (ctx.content_rect().height() - 240.0).max(200.0);
         let modal = egui::Modal::new(Id::unique("dialog")).frame(frame).show(ctx, |ui| {
             ui.set_width(380.0);
             ui::text(ui, &text.title, ui::bold(16.0), p.text);
             ui.add_space(8.0);
-            ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
+            ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| {
                 if !text.body.is_empty() {
                     ui::text(ui, &text.body, ui::regular(13.0), p.text);
                 }

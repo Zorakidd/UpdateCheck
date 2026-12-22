@@ -44,6 +44,7 @@ const TICKED_WHEN_NOTHING_WAITS: &[&str] = &[
     state::DEFENDER_STEP,
     state::STORAGE_STEP,
     state::APPS_STEP,
+    state::FIREWALL_STEP,
 ];
 /// Protection updates this old or newer leave nothing for the Defender step to do.
 const DEFENDER_FRESH: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
@@ -228,6 +229,11 @@ impl App {
                 Some((_, tone)) => found(tone == Tone::Good),
                 None => Status::Checking,
             },
+            state::FIREWALL_STEP => match self.left_in_firewall() {
+                Some(Ok(count)) => found(count == 0),
+                Some(Err(())) => Status::CheckFailed,
+                None => Status::Checking,
+            },
             // A time still to come counts as just now.
             state::DEFENDER_STEP => match self.registry.defender_updated {
                 Some(updated) => found(updated.elapsed().unwrap_or_default() <= DEFENDER_FRESH),
@@ -265,7 +271,8 @@ impl App {
         let p = ui::palette(ui.ctx());
         let done = self.state.done.contains(&step.id);
         let width = ui.available_width();
-        let has_button = !step.action.trim().is_empty() || step.id == state::APPS_STEP;
+        let inside = [state::APPS_STEP, state::FIREWALL_STEP].contains(&step.id.as_str());
+        let has_button = !step.action.trim().is_empty() || inside;
         let button = has_button.then(|| ui::button_size(ui, "Open", Look::Secondary));
         let clean_up = (step.id == state::STORAGE_STEP && self.temp_files_to_delete().is_some())
             .then(|| ui::button_size(ui, "Clean up", Look::Secondary));
@@ -374,6 +381,15 @@ impl App {
             && let Some(part) = self.apps_meta()
         {
             parts.push(part);
+        }
+        if id == state::FIREWALL_STEP {
+            match self.left_in_firewall() {
+                Some(Ok(0)) => parts.push(("nothing left behind".to_owned(), Tone::Good)),
+                Some(Ok(1)) => parts.push(("1 removed program is still allowed".to_owned(), Tone::ToDo)),
+                Some(Ok(count)) => parts.push((format!("{count} removed programs are still allowed"), Tone::ToDo)),
+                Some(Err(())) => {}
+                None => parts.push(("checking\u{2026}".to_owned(), Tone::Plain)),
+            }
         }
         if let Some(date) = self.state.last_done.get(id) {
             parts.push((format!("last done {}", ui::ago(*date, today)), Tone::Plain));

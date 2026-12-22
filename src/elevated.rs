@@ -4,9 +4,11 @@
 
 use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use sha2::{Digest, Sha256};
 
 use crate::system;
 
@@ -69,6 +71,38 @@ pub fn read_message(file: &mut File) -> String {
     let mut bytes = Vec::new();
     let _ = file.read_to_end(&mut bytes);
     String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_owned()
+}
+
+/// Data for a script that would be too long for the command line, in a file of its own. The script gets the file's
+/// hash on its command line, and does nothing if what it reads isn't what this app wrote.
+#[derive(Debug)]
+pub struct Data {
+    pub path: PathBuf,
+    /// SHA-256, the way .NET's BitConverter writes it: "0A-1B-...".
+    pub hash: String,
+    /// Open so that nothing changes the file before the script has read it.
+    file: Option<File>,
+}
+
+impl Data {
+    pub fn new(folder: &Path, purpose: &str, content: &[u8]) -> std::io::Result<Data> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        let (path, made) = message_file(folder, purpose)?;
+        let hash: Vec<String> = Sha256::digest(content).iter().map(|byte| format!("{byte:02X}")).collect();
+        let mut data = Data { path, hash: hash.join("-"), file: None };
+        File::options().append(true).open(&data.path)?.write_all(content)?;
+        drop(made);
+        data.file = Some(File::options().read(true).share_mode(FILE_SHARE_READ).open(&data.path)?);
+        Ok(data)
+    }
+}
+
+impl Drop for Data {
+    fn drop(&mut self) {
+        self.file = None;
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -150,6 +184,18 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert!(moved.is_err() && deleted.is_err(), "{moved:?} {deleted:?}");
         assert_eq!(message, "Zugriff verweigert");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn data_for_a_script_stays_as_it_was_written() {
+        let data = Data::new(&std::env::temp_dir(), "test", b"abc").unwrap();
+        assert!(data.hash.starts_with("BA-78-16-BF-") && data.hash.len() == 95);
+        assert_eq!(std::fs::read(&data.path).unwrap(), b"abc");
+        assert!(std::fs::write(&data.path, "changed").is_err());
+        assert!(std::fs::remove_file(&data.path).is_err());
+        let path = data.path.clone();
+        drop(data);
         assert!(!path.exists());
     }
 

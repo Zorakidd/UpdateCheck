@@ -9,7 +9,7 @@ use crate::changes::Step;
 use crate::elevated::{self, Ran, quote};
 use crate::services::{self, Start};
 use crate::system::{self, Hive, RegData};
-use crate::{applog, power, sandbox};
+use crate::{applog, firewall, power, sandbox};
 
 pub const NO_RIGHTS: &str = "Nothing changed: Windows didn't get administrator rights.";
 pub const STILL_RUNNING: &str = "Windows is still working on it. Look again in a few minutes.";
@@ -95,6 +95,7 @@ fn call(step: &Step, back: bool) -> Result<String, String> {
             Ok(format!("(V {} {} {} {})", quote(key), quote(value), quote(kind), quote(&data)))
         }
         Step::Hibernation { before, after } => Ok(format!("(P {})", quote(if back { before } else { after }.word()))),
+        Step::Firewall { .. } => Err("Firewall rules have a script of their own.".to_owned()),
         Step::Registry { .. } | Step::PowerPlan { .. } => Err("Nothing an administrator is needed for.".to_owned()),
     }
 }
@@ -134,7 +135,7 @@ fn script(calls: &[String], message_file: &Path) -> String {
 }
 
 /// Whether every one of `count` calls went well, from the lines the script wrote.
-fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
+pub fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
     let message = match ran {
         Ok(Ran::Done(_, message)) => message,
         Ok(Ran::Cancelled) => return Err(NO_RIGHTS.to_owned()),
@@ -153,7 +154,16 @@ fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
 /// Brings the steps about as administrator, or with `back` undoes them. In a sandbox it only writes down what they
 /// would have done.
 pub fn apply(steps: &[&Step], back: bool) -> Result<(), String> {
+    let rule = |step: &&Step| matches!(step, Step::Firewall { .. });
+    let (rules, steps): (Vec<&Step>, Vec<&Step>) = steps.iter().copied().partition(rule);
     let calls: Vec<String> = steps.iter().map(|step| call(step, back)).collect::<Result<_, _>>()?;
+    if !rules.is_empty() {
+        let rules = rules.iter().filter_map(|step| match step {
+            Step::Firewall { id, rule } => Some((id.as_str(), rule.as_str())),
+            _ => None,
+        });
+        firewall::apply(&rules.collect::<Vec<_>>(), back)?;
+    }
     if calls.is_empty() {
         return Ok(());
     }
@@ -199,7 +209,7 @@ fn pretend(step: &Step, back: bool) {
             sandbox::pretend(&format!(r"value {key}\{value}"), &to_text(data.as_ref()));
         }
         Step::Hibernation { before, after } => power::pretend_hibernation(if back { *before } else { *after }),
-        Step::Registry { .. } | Step::PowerPlan { .. } => {}
+        Step::Registry { .. } | Step::PowerPlan { .. } | Step::Firewall { .. } => {}
     }
 }
 

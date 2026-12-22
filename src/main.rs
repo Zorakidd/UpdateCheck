@@ -12,6 +12,7 @@ mod changes;
 mod cleanup;
 mod devices;
 mod elevated;
+mod firewall;
 mod graphics;
 mod hardware;
 mod http;

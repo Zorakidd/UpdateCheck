@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde_json::{Map, Value, json};
 
 use crate::applog;
+use crate::firewall;
 use crate::machine;
 use crate::power::{self, Hibernation, Plan};
 use crate::services::{self, Start};
@@ -42,6 +43,8 @@ pub enum Step {
     Hibernation { before: Hibernation, after: Hibernation },
     /// The power plan in use.
     PowerPlan { before: Plan, after: Plan },
+    /// A firewall rule that was removed: its id and all it said.
+    Firewall { id: String, rule: String },
 }
 
 /// A value to set under HKEY_CURRENT_USER, or to delete with None.
@@ -107,13 +110,18 @@ fn now_of(step: &Step) -> Option<Step> {
         }
         Step::Hibernation { before, .. } => Some(Step::Hibernation { before: *before, after: power::hibernation()? }),
         Step::PowerPlan { before, .. } => Some(Step::PowerPlan { before: *before, after: power::plan()? }),
+        // None once it is removed.
+        Step::Firewall { id, .. } => Some(Step::Firewall { id: id.clone(), rule: firewall::rule(id)? }),
     }
 }
 
 impl Step {
     /// Whether what the step left is still there. Something else set since then is left as it is.
     fn stands(&self) -> bool {
-        now_of(self).as_ref() == Some(self)
+        match self {
+            Step::Firewall { .. } => now_of(self).is_none(),
+            _ => now_of(self).as_ref() == Some(self),
+        }
     }
 
     fn to_json(&self) -> Value {
@@ -138,6 +146,7 @@ impl Step {
             Step::PowerPlan { before, after } => {
                 json!({ "power": "plan", "before": before.word(), "after": after.word() })
             }
+            Step::Firewall { id, rule } => json!({ "firewall": id, "rule": rule }),
         }
     }
 
@@ -163,6 +172,9 @@ impl Step {
         if let Some(name) = text("service") {
             let start = |name: &str| Start::from_sc(step.get(name)?.as_str()?);
             return Some(Step::Service { name, before: start("before")?, after: start("after")? });
+        }
+        if let Some(id) = text("firewall") {
+            return Some(Step::Firewall { id, rule: text("rule")? });
         }
         if let Some(what) = text("power") {
             let (before, after) = (text("before")?, text("after")?);
@@ -456,6 +468,7 @@ fn is_back(step: &Step) -> bool {
         Some(Step::Task { before, after, .. }) => before == after,
         Some(Step::Hibernation { before, after }) => before == after,
         Some(Step::PowerPlan { before, after }) => before == after,
+        Some(now @ Step::Firewall { .. }) => now == *step,
         None => false,
     }
 }
@@ -465,7 +478,11 @@ fn make(step: &Step, back: bool) -> io::Result<()> {
     match step {
         Step::Registry { key, value, before, after } => put(key, value, if back { before } else { after }.as_ref()),
         Step::PowerPlan { before, after } => power::set_plan(if back { *before } else { *after }),
-        Step::Machine { .. } | Step::Service { .. } | Step::Task { .. } | Step::Hibernation { .. } => Ok(()),
+        Step::Machine { .. }
+        | Step::Service { .. }
+        | Step::Task { .. }
+        | Step::Hibernation { .. }
+        | Step::Firewall { .. } => Ok(()),
     }
 }
 

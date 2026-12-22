@@ -30,6 +30,7 @@ pub const WINGET_STEP: &str = "winget";
 pub const STORAGE_STEP: &str = "storage";
 pub const APPS_STEP: &str = "apps";
 pub const DEFENDER_STEP: &str = "defender";
+pub const FIREWALL_STEP: &str = "firewall";
 
 /// The default steps of the first version, which every checklist saved without `offered_steps` was offered.
 const ORIGINAL_DEFAULT_STEPS: [&str; 6] = ["windows-update", "drivers", "store", "winget", "defender", "backup"];
@@ -98,6 +99,7 @@ pub fn default_steps() -> Vec<Step> {
             STORAGE_STEP,
         ),
         Step::with_id("Preinstalled apps", "Remove trial software and apps you don't use.", "", APPS_STEP),
+        Step::with_id("Firewall", "Remove rules left behind by programs that are gone.", "", FIREWALL_STEP),
         Step::with_id("Backups", "Make sure the latest backup finished without errors.", "", "backup"),
     ]
 }
@@ -708,8 +710,11 @@ pub mod tests {
             state.add_new_default_steps();
         }
         let ids = |state: &State| state.steps.iter().map(|step| step.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&after_windows_update), ["windows-update", GRAPHICS_STEP, STORAGE_STEP, APPS_STEP, "mine"]);
-        assert_eq!(ids(&only_custom), ["mine", GRAPHICS_STEP, STORAGE_STEP, APPS_STEP]);
+        assert_eq!(
+            ids(&after_windows_update),
+            ["windows-update", GRAPHICS_STEP, STORAGE_STEP, APPS_STEP, FIREWALL_STEP, "mine"]
+        );
+        assert_eq!(ids(&only_custom), ["mine", GRAPHICS_STEP, STORAGE_STEP, APPS_STEP, FIREWALL_STEP]);
     }
 
     #[test]
@@ -778,7 +783,7 @@ pub mod tests {
         let state = load(&path).unwrap();
         let ids: Vec<&str> = state.steps.iter().map(|step| step.id.as_str()).collect();
         // The step added since comes after the last of the earlier default steps the checklist kept.
-        assert_eq!(ids, ["windows-update", "drivers", "graphics", "store", "winget", APPS_STEP]);
+        assert_eq!(ids, ["windows-update", "drivers", "graphics", "store", "winget", APPS_STEP, FIREWALL_STEP]);
         assert_eq!(state.steps[3].detail, "Open the Library and click “Get updates”.");
         assert_eq!(state.settings, Settings { autostart: Some(true), ..Settings::default() });
         assert_eq!(state.cycle_start, Some(date(2026, 11, 2)));

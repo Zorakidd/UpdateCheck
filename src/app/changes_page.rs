@@ -206,7 +206,7 @@ fn change_row(ui: &mut Ui, change: &Change, state: Undo, undoing: bool, enabled:
 
 /// What the question before undoing says.
 pub(super) fn undo_text(change: &Change) -> String {
-    let (mut settings, mut services, mut tasks) = (0, Vec::new(), 0);
+    let (mut settings, mut services, mut tasks, mut rules, mut programs) = (0, Vec::new(), 0, 0, Vec::new());
     for step in &change.steps {
         match step {
             Step::Registry { .. } | Step::Machine { .. } | Step::Hibernation { .. } | Step::PowerPlan { .. } => {
@@ -214,6 +214,10 @@ pub(super) fn undo_text(change: &Change) -> String {
             }
             Step::Service { name, .. } => services.push(name.as_str()),
             Step::Task { .. } => tasks += 1,
+            Step::Firewall { rule, .. } => {
+                rules += 1;
+                programs.extend(crate::firewall::program(rule));
+            }
         }
     }
     let counted = |count: usize, what: &str| match count {
@@ -230,8 +234,17 @@ pub(super) fn undo_text(change: &Change) -> String {
     if tasks > 0 {
         parts.push(counted(tasks, "scheduled task"));
     }
+    if rules > 0 {
+        parts.push(counted(rules, "firewall rule"));
+    }
     let mut text =
         format!("This puts back {} as before. What was changed since then stays.", crate::apps::and_list(&parts));
+    // Said here from the rules themselves: whatever is in these places is let through again.
+    programs.sort_by_key(|program| program.to_lowercase());
+    programs.dedup_by_key(|program| program.to_lowercase());
+    if !programs.is_empty() {
+        text.push_str(&format!("\n\nThe firewall lets these through again:\n{}", programs.join("\n")));
+    }
     if change.needs_admin() {
         text.push_str("\n\nWindows asks for administrator rights.");
     }

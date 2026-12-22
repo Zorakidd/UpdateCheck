@@ -239,6 +239,7 @@ impl App {
         let what = match step.id.as_str() {
             state::GRAPHICS_STEP => "Checks your graphics drivers".to_owned(),
             state::APPS_STEP => "Opens the Apps tab".to_owned(),
+            state::FIREWALL_STEP => "Opens Tidy up > Firewall".to_owned(),
             _ if step.action.trim().is_empty() => "No Open button".to_owned(),
             _ => opens_text(step.action.trim()),
         };
