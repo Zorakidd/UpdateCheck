@@ -100,8 +100,8 @@ so you see at a glance which steps matter this week.
 - **For the whole PC** lists services, scheduled tasks and optional features of Windows that most PCs never
   need: Telemetry (recommended), Program Compatibility Assistant, Intel's ME WMI provider, the location
   service (only on desktop PCs, as laptops need it for the time zone and Find my device), Windows'
-  AI components (set to start only when a feature asks for them), the search for a mobile data modem, Work
-  Folders and SMB Direct. They belong to every account, so Windows asks once for administrator rights,
+  AI components (set to start only when a feature asks for them), the search for a mobile data modem, offline
+  maps, Work Folders and SMB Direct. They belong to every account, so Windows asks once for administrator rights,
   however many are ticked. Services and tasks are turned off, and **Turn on** at the end of the tab brings
   them back; Work Folders and SMB Direct are removed and come back in Windows Features. Printing, search,
   Wi-Fi and the Xbox services are never offered.
@@ -214,9 +214,9 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `Start` under `HKLM\SYSTEM\CurrentControlSet\Services\<service>`, from the Task Scheduler and from the
   feature's file in `System32`. Changing them runs one PowerShell script as administrator that calls
   Windows' own programs: `sc.exe config` and `stop` (Telemetry, the compatibility assistant, the ME provider
-  and location to Disabled, the AI components to Manual), `schtasks.exe /Change /DISABLE` (the telemetry
-  tasks `Customer Experience Improvement Program\Consolidator` and `UsbCeip`, `Feedback\Siuf\DmClient` and
-  `DmClientOnScenarioDownload`, and `WwanSvc\OobeDiscovery`) and `Dism.exe /Disable-Feature` for the
+  location and offline maps to Disabled, the AI components to Manual), `schtasks.exe /Change /DISABLE` (the
+  telemetry tasks `Customer Experience Improvement Program\Consolidator` and `UsbCeip`, `Feedback\Siuf\DmClient`
+  and `DmClientOnScenarioDownload`, `WwanSvc\OobeDiscovery`, and `Maps\MapsToastTask` and `MapsUpdateTask`) and `Dism.exe /Disable-Feature` for the
   features. Turning on sets each service back to how Windows ships it and starts it, and turns the tasks on
   again. **Clean up** under Free up space
   deletes the files in `%TEMP%` created, changed and last opened more than a day ago, and the folders that
@@ -252,6 +252,10 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   what Task Manager writes, the entry's value below `...\Explorer\StartupApproved\Run`, `Run32` or
   `StartupFolder`. Entries for all users need administrator rights and ask through UAC. The entry itself is never
   deleted, and virus protection has no switch.
+- **Tidy up > Schedule.** Lists the tasks in Task Scheduler that start another maker's program by themselves and
+  have run before, with when they do. Tasks under `\Microsoft\` are never listed. A switch turns the task off or on
+  with `schtasks.exe /Change`, as administrator, and never deletes it. What brings security updates for a browser,
+  belongs to the graphics driver or to virus protection has no switch.
 - **Tidy up > Power.** Hibernation runs `powercfg /hibernate on` or `off`, its file's size `powercfg /hibernate /type
   full` or `reduced`, and fast startup is `HiberbootEnabled` in
   `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power`. All three need administrator rights and ask

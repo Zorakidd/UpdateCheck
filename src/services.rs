@@ -15,6 +15,7 @@ use crate::changes::{self, Step};
 use crate::elevated::{self, Ran, quote};
 use crate::machine::{NO_RIGHTS, STILL_RUNNING};
 use crate::sandbox;
+use crate::schedule;
 use crate::system::{self, Hive};
 
 /// How a service starts.
@@ -86,7 +87,7 @@ struct Spec {
     feature: Option<Feature>,
 }
 
-const PARTS: [Spec; 8] = [
+const PARTS: [Spec; 9] = [
     Spec {
         key: "DiagTrack",
         name: "Telemetry",
@@ -144,6 +145,16 @@ const PARTS: [Spec; 8] = [
         desktop_only: false,
         services: &[service("WSAIFabricSvc", Start::Manual, Start::Auto, true)],
         tasks: &[],
+        feature: None,
+    },
+    Spec {
+        key: "MapsBroker",
+        name: "Offline maps",
+        note: "Keeps maps downloaded for use without internet up to date. Maps in the browser don't need it.",
+        recommended: false,
+        desktop_only: false,
+        services: &[service("MapsBroker", Start::Disabled, Start::DelayedAuto, false)],
+        tasks: &[r"Maps\MapsToastTask", r"Maps\MapsUpdateTask"],
         feature: None,
     },
     Spec {
@@ -351,41 +362,18 @@ fn has_battery() -> bool {
 
 /// Whether each task, by its full path, is enabled: none where it isn't there or Task Scheduler can't say.
 fn tasks_enabled(paths: &[String]) -> Vec<Option<bool>> {
-    use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-    };
-    use windows::Win32::System::TaskScheduler::{ITaskService, TaskScheduler};
-    use windows::Win32::System::Variant::VARIANT;
-    use windows::core::BSTR;
-
     if paths.is_empty() {
         return Vec::new();
     }
-    // SAFETY: COM is started on this thread and stopped only if it started here, after the last interface and the
-    // last error, which may hold an object of COM's, were dropped. A thread that already has COM keeps it.
-    let states = unsafe {
-        let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        let states = (|| -> windows::core::Result<Vec<Option<bool>>> {
-            let scheduler: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
-            let local = VARIANT::default();
-            scheduler.Connect(&local, &local, &local, &local)?;
-            let root = scheduler.GetFolder(&BSTR::from(r"\"))?;
-            Ok(paths
-                .iter()
-                .map(|path| {
-                    let task = root.GetTask(&BSTR::from(path.as_str()));
-                    task.and_then(|task| task.Enabled()).ok().map(|enabled| enabled.as_bool())
-                })
-                .collect())
-        })()
-        .map_err(|error| error.message());
-        if started {
-            CoUninitialize();
-        }
-        states
-    };
+    let states = schedule::with_scheduler(|root| {
+        let enabled = |path: &String| {
+            // SAFETY: COM runs on this thread for as long as the folder is lent.
+            unsafe { root.GetTask(&path.as_str().into()).and_then(|task| task.Enabled()) }
+        };
+        Ok(paths.iter().map(|path| enabled(path).ok().map(|enabled| enabled.as_bool())).collect())
+    });
     let mut states = states.unwrap_or_else(|error| {
-        applog::warning("services", format!("Couldn't ask Task Scheduler: {error}"));
+        applog::warning("services", error);
         vec![None; paths.len()]
     });
     for (state, path) in states.iter_mut().zip(paths) {
@@ -626,6 +614,9 @@ pub fn changes_service(name: &str) -> bool {
 
 /// Whether the app ever changes this task, by its full path.
 pub fn changes_task(path: &str) -> bool {
+    if schedule::changes_task(path) {
+        return true;
+    }
     let ours = |task: &str| path.strip_prefix(TASKS).is_some_and(|name| name.eq_ignore_ascii_case(task));
     Part::all().any(|part| part.spec().tasks.iter().any(|task| ours(task)))
 }

@@ -345,6 +345,13 @@ impl Entry {
     }
 }
 
+/// Whether the program is part of a known virus protection.
+pub fn is_protection(file: &Path) -> bool {
+    let name = file.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let mut protection = KNOWN.iter().filter(|known| known.verdict == Verdict::Protection);
+    protection.any(|known| known.files.contains(&name.as_str()))
+}
+
 /// What this app itself starts by, which is the reminder's own switch.
 fn is_own(name: &str) -> bool {
     name.eq_ignore_ascii_case("UpdateCheck")

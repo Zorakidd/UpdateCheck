@@ -107,6 +107,7 @@ The installed packages and the services were also checked on a Windows 11 Pro 26
 | Location service | `lfsvc` Disabled | Only offered on desktop PCs: the case type in the BIOS (`HKLM\HARDWARE\DESCRIPTION\System\BIOS`, `EnclosureType`) has to be a desktop's and there must be no battery, so a laptop with its battery out isn't taken for one. A laptop needs it for the automatic time zone and Find my device. |
 | Windows AI components | `WSAIFabricSvc` Manual | As Win11Debloat does. It still starts when an AI feature needs it. |
 | Mobile broadband search | task `WwanSvc\OobeDiscovery` off | Only PCs with a SIM card need it. |
+| Offline maps | `MapsBroker` Disabled, tasks `Maps\MapsToastTask` and `MapsUpdateTask` off | Only keeps maps downloaded in Settings up to date. Microsoft lists it as [OK to disable](https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services). |
 | Work Folders | feature `WorkFolders-Client` removed | Syncs with a company's file server. |
 | SMB Direct | feature `SmbDirect` removed | File sharing over servers' RDMA network cards. Normal file sharing stays. |
 
@@ -120,7 +121,6 @@ Most candidates are already set to Manual and only start when something needs th
 
 | Service | On the PC that was checked | Suggestion |
 |---|---|---|
-| `MapsBroker` | Automatic, stopped | Set to Manual, as WinUtil does. It brings little. |
 | `TrkWks` (Distributed Link Tracking) | Automatic, running | Optional. It does nothing useful on a home PC. |
 
 Leave these services alone:
@@ -144,7 +144,6 @@ Sophia also turns off these tasks (`Consolidator` and `UsbCeip` are built in, wi
 | `Proxy`, `MareBackup` | Telemetry |
 | `StartupAppTask` | Checks start-up apps |
 | `Microsoft-Windows-DiskDiagnosticDataCollector` | Disk diagnostics |
-| `MapsToastTask`, `MapsUpdateTask` | Offline maps |
 
 Don't turn off **Microsoft Compatibility Appraiser**. Windows Update uses its data to decide whether a PC gets a feature update, so an update app shouldn't touch it.
 

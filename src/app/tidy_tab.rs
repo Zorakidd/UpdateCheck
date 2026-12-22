@@ -181,6 +181,7 @@ impl App {
         if items.is_empty() {
             let text = match area {
                 Area::Firewall => "Nothing to remove: every program allowed through is still there.",
+                Area::Schedule => "No other program runs on a schedule.",
                 _ => "There is nothing here.",
             };
             ui::text(ui, text, ui::regular(13.0), p.muted);
@@ -275,8 +276,10 @@ pub(super) fn question(area: Area, items: &[Item], on: bool) -> (String, String)
     let word = if on { "on" } else { "off" };
     let at = if area == Area::Startup { " at startup" } else { "" };
     let title = match items {
+        [one] if area == Area::Schedule => format!("Turn {word} the schedule of \u{201c}{}\u{201d}?", one.name),
         [one] => format!("Turn {word} \u{201c}{}\u{201d}{at}?", one.name),
         _ if area == Area::Startup => format!("Turn {word} {} programs{at}?", items.len()),
+        _ if area == Area::Schedule => format!("Turn {word} {} scheduled tasks?", items.len()),
         _ => format!("Turn {word} {} things?", items.len()),
     };
     (title, format!("Turn {word}"))

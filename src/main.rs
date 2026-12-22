@@ -23,6 +23,7 @@ mod pending;
 mod power;
 mod programs;
 mod sandbox;
+mod schedule;
 mod services;
 mod setup;
 mod startup;

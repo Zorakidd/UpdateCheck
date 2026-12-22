@@ -14,7 +14,7 @@ use crate::changes::{self, Step};
 use crate::elevated::{self, quote};
 use crate::system::{self, Hive};
 use crate::tidy::{Control, Group, Item, Preview};
-use crate::{applog, machine, sandbox};
+use crate::{applog, machine, programs, sandbox};
 
 /// Where Windows keeps the rules made on this PC: each is a value named after the rule's id. Anyone may read them.
 const RULES: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
@@ -122,17 +122,6 @@ fn deletable(program: &str) -> Option<String> {
     (on_a_drive && !lower.starts_with(&windows) && !others.iter().any(|folder| lower.contains(folder))).then_some(file)
 }
 
-/// Whether the program is gone, rather than out of sight: its drive is built in and there, and Windows says there is
-/// no such file. A folder this account can't look into doesn't count.
-fn is_gone(file: &str) -> bool {
-    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-    const DRIVE_FIXED: u32 = 3;
-    let Some(root) = file.get(..3) else { return false };
-    // SAFETY: The path ends in a null and outlives the call.
-    let fixed = unsafe { GetDriveTypeW(system::wide(root).as_ptr()) } == DRIVE_FIXED;
-    fixed && Path::new(root).is_dir() && matches!(Path::new(file).try_exists(), Ok(false))
-}
-
 /// All rules made on this PC, by their id.
 fn rules() -> BTreeMap<String, String> {
     if let Some(rules) = sandbox::pretended(PRETENDED) {
@@ -168,7 +157,7 @@ fn left_behind(
 }
 
 pub fn items() -> Vec<Item> {
-    items_for(&left_behind(rules(), is_gone))
+    items_for(&left_behind(rules(), |file| programs::is_gone(Path::new(file))))
 }
 
 fn items_for(programs: &BTreeMap<String, Vec<(String, String)>>) -> Vec<Item> {
@@ -201,7 +190,7 @@ fn items_for(programs: &BTreeMap<String, Vec<(String, String)>>) -> Vec<Item> {
 
 /// Removes the rules of the programs, as far as those are still gone. Returns what to say about it.
 pub fn run(items: &[Item]) -> Result<String, String> {
-    let mut programs = left_behind(rules(), is_gone);
+    let mut programs = left_behind(rules(), |file| programs::is_gone(Path::new(file)));
     let steps: Vec<Step> = items
         .iter()
         .filter_map(|item| programs.remove(&item.id))
@@ -346,11 +335,11 @@ mod tests {
         let folder = crate::state::tests::temp_dir("firewall-gone");
         let file = folder.join("app.exe");
         std::fs::write(&file, "").unwrap();
-        assert!(!is_gone(&file.to_string_lossy()));
-        assert!(is_gone(&folder.join("missing").join("app.exe").to_string_lossy()));
+        assert!(!programs::is_gone(&file));
+        assert!(programs::is_gone(&folder.join("missing").join("app.exe")));
         let unused = ('D'..='Z').find(|letter| !Path::new(&format!(r"{letter}:\")).exists());
         if let Some(letter) = unused {
-            assert!(!is_gone(&format!(r"{letter}:\Games\game.exe")), "the drive may come back");
+            assert!(!programs::is_gone(Path::new(&format!(r"{letter}:\Games\game.exe"))), "the drive may come back");
         }
     }
 

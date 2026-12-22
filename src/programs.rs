@@ -46,6 +46,17 @@ pub fn about(file: &Path) -> About {
     About { name: text("FileDescription"), maker: text("CompanyName") }
 }
 
+/// Whether the program is gone, rather than out of sight: its drive is built in and there, and Windows says there is
+/// no such file. A folder this account can't look into doesn't count.
+pub fn is_gone(file: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_FIXED: u32 = 3;
+    let Some(root) = file.to_str().and_then(|file| file.get(..3)) else { return false };
+    // SAFETY: The path ends in a null and outlives the call.
+    let fixed = unsafe { GetDriveTypeW(system::wide(root).as_ptr()) } == DRIVE_FIXED;
+    fixed && Path::new(root).is_dir() && matches!(file.try_exists(), Ok(false))
+}
+
 /// The program a command starts, with its environment variables expanded already. Without quotes, Windows tries
 /// each part up to a space, and so does this.
 pub fn of_command(command: &str) -> Option<PathBuf> {

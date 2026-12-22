@@ -1,24 +1,26 @@
 //! What the Tidy up tab offers, by area: things to turn off, remove or clean up, each with what happens, what it
 //! brings, what it costs and the way back, so the window can say all of it before anything is done.
 
-use crate::{autostart, cleanup, firewall, options, power, system};
+use crate::{autostart, cleanup, firewall, options, power, schedule, system};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Area {
     Space,
     Startup,
+    Schedule,
     Power,
     Privacy,
     Firewall,
 }
 
 impl Area {
-    pub const ALL: [Area; 5] = [Area::Space, Area::Startup, Area::Power, Area::Privacy, Area::Firewall];
+    pub const ALL: [Area; 6] = [Area::Space, Area::Startup, Area::Schedule, Area::Power, Area::Privacy, Area::Firewall];
 
     pub fn title(self) -> &'static str {
         match self {
             Area::Space => "Space",
             Area::Startup => "Startup",
+            Area::Schedule => "Schedule",
             Area::Power => "Power",
             Area::Privacy => "Privacy",
             Area::Firewall => "Firewall",
@@ -34,6 +36,10 @@ impl Area {
             Area::Startup => {
                 "Programs that open by themselves when you sign in. The fewer, the sooner the PC is ready and the more \
                  memory stays free. These are the same switches as in Task Manager."
+            }
+            Area::Schedule => {
+                "Programs that Windows starts by itself at certain times, even if you never open them. Windows' own \
+                 tasks aren't listed: they keep it working."
             }
             Area::Power => "How the PC shuts down, starts and saves electricity. Nothing here has to change.",
             Area::Privacy => {
@@ -136,6 +142,7 @@ pub fn look(area: Area) -> Result<Vec<Item>, String> {
     match area {
         Area::Space => Ok(cleanup::items()),
         Area::Startup => Ok(autostart::items()),
+        Area::Schedule => schedule::items(),
         Area::Power => Ok(power::items()),
         Area::Privacy => Ok(options::items(area)),
         Area::Firewall => Ok(firewall::items()),
@@ -166,6 +173,15 @@ pub fn headline(area: Area, items: &[Item]) -> String {
                 _ => format!("{programs} with Windows, {recommended} are best turned off."),
             }
         }
+        (Area::Schedule, 0) => "Nothing you could turn off runs on a schedule.".to_owned(),
+        (Area::Schedule, _) => {
+            let programs = if on == 1 { "1 program runs".to_owned() } else { format!("{on} programs run") };
+            match recommended {
+                0 => format!("{programs} on a schedule."),
+                1 => format!("{programs} on a schedule, 1 is best turned off."),
+                _ => format!("{programs} on a schedule, {recommended} are best turned off."),
+            }
+        }
         (Area::Power, _) => match items.iter().map(|item| item.fact.as_str()).find(|fact| !fact.is_empty()) {
             Some(fact) => format!("Hibernation is on. {fact}"),
             None => "Fast startup, hibernation and the power plan.".to_owned(),
@@ -184,6 +200,7 @@ pub fn run(area: Area, items: &[Item], on: bool) -> Result<String, String> {
     match area {
         Area::Space => cleanup::run(items),
         Area::Startup => autostart::run(items, on),
+        Area::Schedule => schedule::run(items, on),
         Area::Power => power::run(items, on),
         Area::Privacy => options::run(items, on),
         Area::Firewall => firewall::run(items),
