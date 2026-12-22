@@ -219,6 +219,13 @@ fn items_for(seen: &Seen) -> Vec<Item> {
     let size = system::size(seen.file);
     if let Some(state) = seen.hibernation {
         let on = state != Hibernation::Off;
+        let back = if state == Hibernation::Reduced {
+            "Undo it under Changes. Turning it on again here makes the file larger, so there is room to hibernate."
+        } else if seen.own_size {
+            "Turn it on again here. Windows makes the file anew, but the size you set yourself may be gone."
+        } else {
+            "Turn it on again here. Windows makes the file anew."
+        };
         let mut cost = "\u{201c}Hibernate\u{201d} is gone from the Start menu, and without fast startup the PC takes \
                         a little longer to start."
             .to_owned();
@@ -238,7 +245,7 @@ fn items_for(seen: &Seen) -> Vec<Item> {
                     .to_owned(),
                 gain: format!("Frees {size}. Sleep still works."),
                 cost,
-                back: "Turn it on again here. Windows makes the file anew.".to_owned(),
+                back: back.to_owned(),
                 on: "Windows makes room for hibernating on the drive again, and fast startup works again if it is on."
                     .to_owned(),
                 admin: true,
@@ -292,6 +299,12 @@ fn items_for(seen: &Seen) -> Vec<Item> {
     let fast = matches!(seen.plan, Some(Plan::High | Plan::Ultimate));
     if fast || (seen.plan == Some(Plan::Balanced) && seen.has_high) {
         let name = if seen.plan == Some(Plan::Ultimate) { "Ultimate" } else { "High" };
+        // The switch here only knows the plan Windows has for everyone.
+        let back = if seen.plan == Some(Plan::Ultimate) || !seen.has_high {
+            "Undo it under Changes, or pick the plan in Control Panel > Power Options."
+        } else {
+            "Turn it on again here, or in Control Panel > Power Options."
+        };
         items.push(item(
             PLAN,
             &format!("{name} performance power plan"),
@@ -305,7 +318,7 @@ fn items_for(seen: &Seen) -> Vec<Item> {
                 cost: "The processor needs a moment to get to full speed. If you play games, it can cost frames, so \
                        better leave it on."
                     .to_owned(),
-                back: "Turn it on again here, or in Control Panel > Power Options.".to_owned(),
+                back: back.to_owned(),
                 on: "Switches to the High performance plan. The PC uses more electricity.".to_owned(),
                 ..Preview::default()
             },
@@ -404,6 +417,21 @@ mod tests {
         assert!(items.iter().filter(|item| item.id != PLAN).all(|item| item.group == Group::Keep));
         assert!(items[0].preview.cost.contains("battery"));
         assert!(items_for(&seen()).iter().all(|item| item.group == Group::Choice && !item.recommended()));
+    }
+
+    #[test]
+    fn the_way_back_leads_to_what_was_there() {
+        let back = |seen: Seen, id: &str| {
+            let item = items_for(&seen).into_iter().find(|item| item.id == id).unwrap();
+            item.preview.back
+        };
+        assert!(back(seen(), HIBERNATION).starts_with("Turn it on again here."));
+        assert!(back(Seen { own_size: true, ..seen() }, HIBERNATION).contains("the size you set"));
+        // Here it would come back as another one.
+        assert!(back(Seen { hibernation: Some(Hibernation::Reduced), ..seen() }, HIBERNATION).starts_with("Undo it"));
+        assert!(back(seen(), PLAN).starts_with("Turn it on again here"));
+        assert!(back(Seen { plan: Some(Plan::Ultimate), ..seen() }, PLAN).starts_with("Undo it"));
+        assert!(back(Seen { has_high: false, ..seen() }, PLAN).starts_with("Undo it"));
     }
 
     #[test]

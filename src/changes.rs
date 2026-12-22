@@ -406,14 +406,23 @@ impl Journal {
                 }
             }
         }
-        if let Err(error) = &result {
-            applog::warning("changes", format!("{title}: {error}"));
-            // One Windows is still working on may yet be made.
-            if error != machine::STILL_RUNNING && !self.stands(id) {
-                self.forget(id);
-            }
+        let Err(error) = result else { return Ok(()) };
+        applog::warning("changes", format!("{title}: {error}"));
+        // One Windows is still working on may yet be made.
+        if error == machine::STILL_RUNNING {
+            return Err(error);
         }
-        result
+        let changed = what_changed(&steps);
+        if changed.is_empty() {
+            self.forget(id);
+            return Err(error);
+        }
+        self.update(|changes| {
+            if let Some(change) = changes.iter_mut().find(|change| change.id == id) {
+                change.steps = changed;
+            }
+        });
+        Err(format!("{error} What did change is under Changes, where you can undo it."))
     }
 
     /// Puts back what was there before a change, and says how that went. What was changed again since then stays
@@ -457,6 +466,18 @@ impl Journal {
             _ => format!("Undone, except for {changed} settings that were changed again since."),
         })
     }
+}
+
+/// What is there now instead of what the steps were to bring about, without the places that hold what they held
+/// before. A step can end halfway, as when Windows makes the hibernation file but not in the size asked for.
+fn what_changed(steps: &[Step]) -> Vec<Step> {
+    let changed = |step: &Step| match step {
+        // Removed or not, there is nothing between.
+        Step::Firewall { .. } => step.stands().then(|| step.clone()),
+        _ if is_back(step) => None,
+        _ => now_of(step),
+    };
+    steps.iter().filter_map(changed).collect()
 }
 
 /// Whether the step's place holds again what it held before the change.
@@ -581,6 +602,35 @@ mod tests {
         assert_eq!(list[0].undo_state(), Undo::Over);
         assert!(journal.undo(list[0].id).unwrap_err().contains("changed again"));
         assert_eq!([key.dword("A"), key.dword("B")], [Some(1); 2]);
+    }
+
+    #[test]
+    fn a_change_that_ends_halfway_can_be_undone() {
+        let (key, dir) = (TestKey::new("changes-halfway"), temp_dir("changes-halfway"));
+        let journal = journal_in(&dir);
+        let step = |key: &str, before, after| Step::Registry {
+            key: key.to_owned(),
+            value: "A".to_owned(),
+            before,
+            after: Some(RegData::dword(after)),
+        };
+        // Longer than Windows lets a key's name be, so it can't be set.
+        let never = step(&format!(r"{}\{}", key.0, "x".repeat(300)), None, 1);
+        let error = journal.apply("Test", "", vec![step(&key.0, None, 1), never.clone()]).unwrap_err();
+        assert!(error.ends_with("where you can undo it."), "{error}");
+        let list = journal.list().unwrap();
+        assert_eq!(list[0].steps, [step(&key.0, None, 1)]);
+        assert_eq!(journal.undo(list[0].id).unwrap(), "Undone. Everything is as it was before.");
+        assert_eq!(key.dword("A"), None);
+
+        let error = journal.apply("Test", "", vec![never]).unwrap_err();
+        assert!(!error.contains("undo"), "{error}");
+        assert_eq!(journal.list().unwrap().len(), 1, "nothing changed, nothing to undo");
+
+        // Neither what it was nor what it was to be, as with a hibernation file that came out small.
+        system::create_reg_dword(Hive::CurrentUser, &key.0, "A", 3).unwrap();
+        let was = Some(RegData::dword(1));
+        assert_eq!(what_changed(&[step(&key.0, was.clone(), 2)]), [step(&key.0, was, 3)]);
     }
 
     #[test]
