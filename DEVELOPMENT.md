@@ -54,6 +54,19 @@ and all others through `load_dlls_from_system32_only` in [system.rs](src/system.
   isn't installed), swaps it in for the running .exe and restarts with the same arguments. Failures are
   logged and never stop the app; a repository without any release yet is no failure.
 
+## How Tidy up works
+
+- [tidy.rs](src/tidy.rs) holds the areas. Each one reads its items from a module of its own, such as
+  [schedule.rs](src/schedule.rs) or [memory.rs](src/memory.rs), and one page in
+  [tidy_tab.rs](src/app/tidy_tab.rs) draws them all. A new area needs no page of its own.
+- A click only asks. `tidy::points` writes the question: what happens, what it brings, what you lose, the way
+  back or that there is none, and whether Windows will ask for permission. `tidy::run` does it in the background.
+- Everything goes through the journal in [changes.rs](src/changes.rs), which keeps the exact earlier value before
+  anything is written. Undo puts back that value, and only where nobody has changed it since.
+- Settings are written the way Windows' own Settings writes them, never as policies, which would lock the
+  switch in Settings.
+- Virus protection, the firewall itself, security updates and drivers get no switch.
+
 ## Versions and releases
 
 - **The version counts up by itself.** [build.rs](build.rs) takes the major and minor version from
