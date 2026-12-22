@@ -31,6 +31,9 @@ so you see at a glance which steps matter this week.
   NVIDIA has a newer one, and opens NVIDIA App, AMD Software or Intel Graphics Software for you.
 - **Removes apps you never use.** Preinstalled apps such as Solitaire, the MSN apps or Clipchamp, removed
   for your account in one go. Apps you want to keep, you set aside with **Ignore**.
+- **Tidies up.** Shows what takes up space and memory, what starts with Windows or on a schedule, what Windows
+  notes down about you, and what the firewall still lets through for programs long gone. Before anything is done
+  it says what happens, what it brings and what you lose, and nearly all of it can be undone.
 - **Sets up a new PC** (beta). The drivers for your hardware, dark mode and a tidier taskbar in one click
   each, the usual apps installed with winget, and what to set in Settings and in your apps, ticked off once.
 - **Knows your PC.** Maker and model, processor, memory, graphics, drives, Windows version, BIOS, Secure
@@ -133,6 +136,18 @@ rest you tick off yourself.
   library uses Low bandwidth mode and Low performance mode without community content. Steam keeps these
   settings on the PC rather than with your account, so a new PC starts with its defaults. If Steam is open,
   it closes first and opens again afterwards.
+
+### Tidy up
+
+- Each area opens its own page: **Space**, **Memory**, **Startup**, **Schedule**, **Power**, **Privacy** and
+  **Firewall**. What suits almost everyone comes first and can be done in one go. The rest is your choice, with
+  what speaks for and against it.
+- Nothing happens on the first click. A question says in plain words what happens, what it brings, what you lose
+  and the way back, and marks in red what can't be undone, such as deleted files.
+- **Changes** lists everything Update Check changed on this PC, with **Undo** for all that can be put back. If
+  something else has changed the same setting since, Undo leaves it alone.
+- **Memory** only shows what is running. Close a program yourself if you don't need it.
+- Virus protection, the firewall itself, security updates and drivers are never offered to be turned off.
 
 ### PC info
 
