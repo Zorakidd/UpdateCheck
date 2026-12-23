@@ -114,15 +114,15 @@ so you see at a glance which steps matter this week.
   service (only on desktop PCs, as laptops need it for the time zone and Find my device), Windows'
   AI components (set to start only when a feature asks for them), the search for a mobile data modem, offline
   maps, Work Folders and SMB Direct. They belong to every account, so Windows asks once for administrator rights,
-  however many are ticked. Services and tasks are turned off; Work Folders and SMB Direct are removed, which
-  Windows finishes at the next restart, and come back in Windows Features. Printing, search, Wi-Fi and the Xbox
-  services are never offered.
+  however many are ticked. Services and tasks are turned off and gone from the tab, and **Undo** under Settings >
+  Changes turns them on again; Work Folders and SMB Direct are removed, which Windows finishes at the next restart,
+  and come back in Windows Features. Printing, search, Wi-Fi and the Xbox services are never offered.
 - Microsoft Edge (where Windows allows it, in the European Economic Area), OneDrive, trial software and
   what Windows leaves behind, such as PC Health Check, can only be removed in Windows' Settings, so the tab
   tells you step by step how.
 - **Ignore** keeps an app: it is no longer offered or counted.
-- **Turned off** and **Ignored** at the end of the tab open with a click. **Turn on** brings back what you turned off
-  here, and **Show again** offers an app you ignored once more.
+- **Turned off** and **Ignored** at the end of the tab open with a click. **Turn on** brings back Resume and
+  the startup apps, and **Show again** offers an app you ignored once more.
 - **Privacy** opens a page with what Windows notes down about you or shows you unasked. What suits almost everyone
   can be turned off in one go; the rest is your choice, with what speaks for and against it.
 - Nothing happens on the first click. A question says in plain words what happens, what it brings, what you lose
@@ -237,9 +237,9 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   location and offline maps to Disabled, the AI components to Manual), `schtasks.exe /Change /DISABLE` (the
   telemetry tasks `Customer Experience Improvement Program\Consolidator` and `UsbCeip`, `Feedback\Siuf\DmClient`
   and `DmClientOnScenarioDownload`, `WwanSvc\OobeDiscovery`, and `Maps\MapsToastTask` and `MapsUpdateTask`) and
-  `Dism.exe /Disable-Feature` for the features. Turning on sets each service back to how Windows ships it and
-  starts it, and turns the tasks on again. **Clean up** under Free up space leaves `%TEMP%` alone unless it is a
-  folder named `Temp` or `Tmp`, or one inside it, and also deletes the folders that become empty.
+  `Dism.exe /Disable-Feature` for the features. Undo sets each service back to how it was, starts it if it
+  starts with Windows, and turns the tasks on again. **Clean up** under Free up space leaves `%TEMP%` alone
+  unless it is a folder named `Temp` or `Tmp`, or one inside it, and also deletes the folders that become empty.
   On **Set up**, dark mode sets `AppsUseLightTheme` and `SystemUsesLightTheme` in
   `HKCU\...\CurrentVersion\Themes\Personalize` to `0`, the search label `SearchboxTaskbarMode` in
   `HKCU\...\CurrentVersion\Search` to `3`, and Task view `ShowTaskViewButton` in

@@ -1547,7 +1547,7 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 let services: Vec<&str> = services.into_iter().map(|(name, _)| *name).collect();
                 let features: Vec<&str> = features.into_iter().map(|(name, _)| *name).collect();
                 if !services.is_empty() {
-                    notes.push(format!("The end of the Apps tab turns {} on again.", apps::and_list(&services)));
+                    notes.push(format!("Undo under Settings > Changes turns {} on again.", apps::and_list(&services)));
                 }
                 if !features.is_empty() {
                     notes.push(format!("Windows Features installs {} again.", apps::and_list(&features)));
@@ -1777,14 +1777,14 @@ mod tests {
         let text = dialog_text(&Dialog::RemoveApps(vec![part("DiagTrack")]), &settings);
         assert_eq!(text.title, "Turn off Telemetry?");
         assert_eq!(text.buttons[0].0, "Turn off");
-        let notes = "Telemetry is for every account on this PC, so Windows asks once for administrator rights. The \
-                     end of the Apps tab turns Telemetry on again.";
+        let notes = "Telemetry is for every account on this PC, so Windows asks once for administrator rights. Undo \
+                     under Settings > Changes turns Telemetry on again.";
         assert_eq!(text.body, format!("\u{2022} Telemetry\n\n{notes}"));
         let text = dialog_text(&Dialog::RemoveApps(vec![part("DiagTrack"), part("WorkFolders-Client")]), &settings);
         assert_eq!(text.title, "Remove 2 apps?");
         let notes = "Telemetry and Work Folders are for every account on this PC, so Windows asks once for \
-                     administrator rights. The end of the Apps tab turns Telemetry on again. Windows Features \
-                     installs Work Folders again.";
+                     administrator rights. Undo under Settings > Changes turns Telemetry on again. Windows \
+                     Features installs Work Folders again.";
         assert_eq!(text.body, format!("\u{2022} Telemetry (turned off)\n\u{2022} Work Folders\n\n{notes}"));
     }
 }

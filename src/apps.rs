@@ -297,9 +297,7 @@ pub struct Scan {
     pub resume_off: bool,
     /// The startup apps turned off here that are still off, likewise.
     pub startup_off: Vec<&'static str>,
-    /// The services and tasks of the whole PC on the list that are off, likewise.
-    pub pc_off: Vec<Part>,
-    /// Those removed that Windows only deletes when it restarts.
+    /// The features of the whole PC removed that Windows only deletes when it restarts.
     pub pc_leaving: Vec<Part>,
 }
 
@@ -347,7 +345,6 @@ impl Scan {
             guides: self.guides.iter().filter(|guide| !ignored.contains(&guide.name)).cloned().collect(),
             resume_off: self.resume_off,
             startup_off: self.startup_off.clone(),
-            pc_off: self.pc_off.clone(),
             pc_leaving: self.pc_leaving.clone(),
         }
     }
@@ -429,24 +426,22 @@ pub fn scan() -> Result<Scan, String> {
                     startup: if switch == Switch::Startup { startup.on.clone() } else { Vec::new() },
                 },
             }),
-            // Windows ads, once off, are gone like a removed app.
+            // Windows ads, once off, are gone like a removed app, and so are the parts of the whole PC below.
             Some((false, _)) => resume_off |= switch == Switch::Resume,
             None => {}
         }
     }
-    let (mut pc_off, mut pc_leaving) = (Vec::new(), Vec::new());
+    let mut pc_leaving = Vec::new();
     for (part, state) in services::scan() {
         match state {
             services::State::On => apps.push(App::of_part(part)),
-            services::State::Off if part.turns_off() => pc_off.push(part),
-            services::State::Off => {}
             services::State::Leaving => pc_leaving.push(part),
         }
     }
     // Also for Game Bar removed some other way, or installed again from the Store.
     sync_game_bar_links(game_bar);
     sort_and_merge(&mut apps);
-    Ok(Scan { apps, guides: guides(), resume_off, startup_off: startup.turned_off, pc_off, pc_leaving })
+    Ok(Scan { apps, guides: guides(), resume_off, startup_off: startup.turned_off, pc_leaving })
 }
 
 /// Put the apps in the order the tab lists them, and make one app of the packages that are the same app under
@@ -1354,7 +1349,6 @@ mod tests {
             guides: vec![Guide { name: "Microsoft OneDrive".to_owned(), steps: String::new(), note: "" }],
             resume_off: true,
             startup_off: vec!["Steam"],
-            pc_off: Part::all().collect(),
             pc_leaving: Vec::new(),
         };
         let ignored: BTreeSet<String> =
@@ -1428,7 +1422,6 @@ mod tests {
             println!("{}: {} {}", guide.name, guide.steps, guide.note);
         }
         println!("Resume turned off: {}", scan.resume_off);
-        println!("Turned off for the whole PC: {:?}", scan.pc_off);
         println!("{} · {}", scan.summary(), scan.breakdown());
     }
 

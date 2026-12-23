@@ -13,10 +13,9 @@ use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use super::checklist::Tone;
 use super::{Action, App, Page, Tab, Task, finished};
 use crate::apps::{self, Scan};
-use crate::services::Part;
 use crate::tidy::Area;
 use crate::ui::{self, Look};
-use crate::{applog, services, state};
+use crate::{applog, state};
 
 /// A scan this recent is still right when the tab is opened again.
 const FRESH_FOR: Duration = Duration::from_secs(5);
@@ -36,33 +35,6 @@ enum Selection {
     Nothing,
 }
 
-/// What the end of the tab turns on again: Resume or the startup apps for this account, or a service of the
-/// whole PC.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TurnOn {
-    Switch(apps::Switch),
-    Pc(Part),
-}
-
-impl TurnOn {
-    fn name(self) -> &'static str {
-        match self {
-            TurnOn::Switch(switch) => switch.name(),
-            TurnOn::Pc(part) => part.name(),
-        }
-    }
-
-    fn run(self) -> Result<(), String> {
-        match self {
-            TurnOn::Switch(switch) => {
-                let them = if switch == apps::Switch::Startup { "them" } else { "it" };
-                switch.turn_on().map_err(|error| format!("Windows couldn't turn {them} on: {error}"))
-            }
-            TurnOn::Pc(part) => services::turn_on(part),
-        }
-    }
-}
-
 #[derive(Default)]
 pub(super) struct AppsPage {
     scan: Option<Result<Scan, String>>,
@@ -77,8 +49,8 @@ pub(super) struct AppsPage {
     removal_at: Arc<AtomicUsize>,
     removal_names: Vec<String>,
     result: Option<String>,
-    /// Turning Resume, the startup apps or a service on again.
-    turning_on: Option<Task<(TurnOn, Result<(), String>)>>,
+    /// Turning Resume or the startup apps on again.
+    turning_on: Option<Task<(apps::Switch, std::io::Result<()>)>>,
     /// Whether the end of the tab shows what is turned off, and what is ignored.
     off_shown: bool,
     ignored_shown: bool,
@@ -153,10 +125,12 @@ impl App {
         if let Some(result) = finished(&mut self.apps.turning_on) {
             match result {
                 Some((_, Ok(()))) => {}
-                Some((what, Err(error))) => {
-                    let name = what.name();
+                Some((switch, Err(error))) => {
+                    let name = switch.name();
+                    let them = if switch == apps::Switch::Startup { "them" } else { "it" };
                     applog::warning("apps", format!("Couldn't turn on {name}: {error}"));
-                    self.message(format!("Couldn't turn on {name}"), error);
+                    let text = format!("Windows couldn't turn {them} on: {error}");
+                    self.message(format!("Couldn't turn on {name}"), text);
                 }
                 None => self.message("Couldn't turn it on", "Turning it on stopped unexpectedly."),
             }
@@ -408,7 +382,7 @@ impl App {
             let text = "Part of Windows, so turned off for your account. Windows starts it again at the next sign-in \
                         after you turn it on."
                 .to_owned();
-            turned_off.push((TurnOn::Switch(apps::Switch::Resume), text));
+            turned_off.push((apps::Switch::Resume, text));
         }
         if !scan.startup_off.is_empty() {
             let (verb, them) = if scan.startup_off.len() == 1 { ("starts", "it") } else { ("start", "them") };
@@ -416,24 +390,21 @@ impl App {
             let text = format!(
                 "{names} no longer {verb} with Windows, and {verb} again at the next sign-in after you turn {them} on."
             );
-            turned_off.push((TurnOn::Switch(apps::Switch::Startup), text));
-        }
-        for part in &scan.pc_off {
-            turned_off.push((TurnOn::Pc(*part), part.off_note().to_owned()));
+            turned_off.push((apps::Switch::Startup, text));
         }
         if !turned_off.is_empty() {
             ui.add_space(18.0);
             let title = format!("Turned off ({})", turned_off.len());
-            let text = "Parts of Windows that were turned off instead of removed, to turn on again.";
+            let text = "Turned off instead of removed, to turn on again.";
             ui::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let enabled = !removing && self.apps.turning_on.is_none();
                 fold(ui, "turned-off", &title, text, &mut self.apps.off_shown);
-                for (what, text) in turned_off.iter().filter(|_| self.apps.off_shown) {
+                for (switch, text) in turned_off.iter().filter(|_| self.apps.off_shown) {
                     ui.add_space(12.0);
-                    let id = Id::unique(("turn-on", what.name()));
-                    if super::button_row(ui, id, what.name(), text, "Turn on", Look::Secondary, enabled).clicked() {
-                        turn_on = Some(*what);
+                    let id = Id::unique(("turn-on", switch.name()));
+                    if super::button_row(ui, id, switch.name(), text, "Turn on", Look::Secondary, enabled).clicked() {
+                        turn_on = Some(*switch);
                     }
                 }
             });
@@ -460,16 +431,16 @@ impl App {
         if let Some(keys) = show_again {
             self.offer_again(&keys);
         }
-        if let Some(what) = turn_on {
-            self.turn_on(what);
+        if let Some(switch) = turn_on {
+            self.turn_on(switch);
         }
     }
 
-    /// Turns Resume, the startup apps or a service on in the background.
-    fn turn_on(&mut self, what: TurnOn) {
+    /// Turns Resume or the startup apps on in the background.
+    fn turn_on(&mut self, switch: apps::Switch) {
         if self.apps.turning_on.is_none() {
-            let work = move || (what, what.run());
-            self.apps.turning_on = Some(Task::spawn(&self.ctx, &format!("turning on {}", what.name()), work));
+            let work = move || (switch, switch.turn_on());
+            self.apps.turning_on = Some(Task::spawn(&self.ctx, &format!("turning on {}", switch.name()), work));
         }
     }
 
