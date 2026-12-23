@@ -333,7 +333,9 @@ impl Journal {
 
     fn write(&self, Saved { mut changes, unread }: Saved) -> io::Result<()> {
         while changes.len() > KEPT {
-            let spent = changes.iter().position(|change| change.steps.is_empty() || change.undone.is_some());
+            // Not the newest, which may just have been added.
+            let older = &changes[..changes.len() - 1];
+            let spent = older.iter().position(|change| change.steps.is_empty() || change.undone.is_some());
             changes.remove(spent.unwrap_or(0));
         }
         let mut entries: Vec<Value> = changes.iter().map(Change::to_json).chain(unread).collect();
