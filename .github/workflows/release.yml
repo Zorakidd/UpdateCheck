@@ -48,6 +48,16 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      - name: Test the developer build
+        run: cargo test --locked --features developer
+
+      - name: Build the developer build
+        shell: pwsh
+        run: |
+          cargo build --release --locked --features developer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item target/release/UpdateCheck.exe target/release/UpdateCheckDeveloper.exe
+
       - name: Build
         run: cargo build --release --locked
 
@@ -72,6 +82,7 @@ jobs:
           name: release
           path: |
             target/release/UpdateCheck.exe
+            target/release/UpdateCheckDeveloper.exe
             target/release/notes.md
           if-no-files-found: error
           retention-days: 7
@@ -97,10 +108,15 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           $tag = "v$env:VERSION"
-          gh release view $tag *> $null
+          $draft = gh release view $tag --json isDraft --jq .isDraft 2> $null
           if ($LASTEXITCODE -eq 0) {
-            "$tag is out already."
-            exit 0
+            if ($draft -ne "true") {
+              "$tag is out already."
+              exit 0
+            }
+            # Left behind by a run that failed halfway.
+            gh release delete $tag --yes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           # The copies only look at the latest release. One numbered lower, as after history was rewritten,
           # would become the latest and quietly hold every copy back until the count caught up again.
@@ -109,4 +125,10 @@ jobs:
             "::error::$tag isn't newer than $latest, the latest release."
             exit 1
           }
-          gh release create $tag UpdateCheck.exe --title "Update Check $env:VERSION" --notes-file notes.md --target $env:GITHUB_SHA --latest
+          # Copies up to 0.2.129 take the first .exe of a release, so the usual one is uploaded first. Nobody sees
+          # the release until both are there.
+          gh release create $tag UpdateCheck.exe --draft --title "Update Check $env:VERSION" --notes-file notes.md --target $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release upload $tag "UpdateCheckDeveloper.exe#UpdateCheckDeveloper.exe (also shows which folders take the most room)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release edit $tag --draft=false --latest

@@ -7,7 +7,7 @@ use egui::{ComboBox, Id, Key, Rect, RichText, Sense, Ui, pos2, vec2};
 use super::{Action, App, Page, Task, finished};
 use crate::state::{self, Step};
 use crate::ui::{self, Look};
-use crate::{system, updater};
+use crate::{cleanup, system, updater};
 
 pub(super) struct SettingsPage {
     title: String,
@@ -338,7 +338,8 @@ impl App {
         let mut restart = false;
         ui::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let title = format!("Version {}", system::VERSION);
+            let build = if cleanup::DEVELOPER { " for developers" } else { "" };
+            let title = format!("Version {}{build}", system::VERSION);
             let (text, allowed) = if !system::is_release() {
                 ("Only the installed app updates itself, not a development build.", false)
             } else if !self.registry.self_update_allowed {

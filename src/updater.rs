@@ -123,6 +123,9 @@ fn find_update(installed: &str) -> Result<Option<(String, Asset)>, String> {
     parse_release(&release, installed)
 }
 
+/// This build's own .exe among a release's: the developer build stays one.
+const ASSET: &str = if crate::cleanup::DEVELOPER { "UpdateCheckDeveloper.exe" } else { "UpdateCheck.exe" };
+
 fn parse_release(release: &Value, installed: &str) -> Result<Option<(String, Asset)>, String> {
     let tag = release.get("tag_name").and_then(Value::as_str).unwrap_or_default().to_owned();
     if !is_newer(&tag, installed) {
@@ -131,7 +134,7 @@ fn parse_release(release: &Value, installed: &str) -> Result<Option<(String, Ass
     let assets = release.get("assets").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     for asset in assets {
         let name = asset.get("name").and_then(Value::as_str).unwrap_or_default();
-        if !name.to_lowercase().ends_with(".exe") {
+        if !name.eq_ignore_ascii_case(ASSET) {
             continue;
         }
         let url = asset
@@ -148,7 +151,7 @@ fn parse_release(release: &Value, installed: &str) -> Result<Option<(String, Ass
             },
         )));
     }
-    applog::warning("updater", format!("Release {tag} has no .exe attached"));
+    applog::warning("updater", format!("Release {tag} has no {ASSET} attached"));
     Ok(None)
 }
 
@@ -310,12 +313,17 @@ mod tests {
     }
 
     #[test]
-    fn the_first_exe_of_a_newer_release_is_picked() {
+    fn this_builds_own_exe_of_a_newer_release_is_picked() {
+        let (own, other) = match crate::cleanup::DEVELOPER {
+            true => ("UpdateCheckDeveloper.EXE", "UpdateCheck.exe"),
+            false => ("UpdateCheck.EXE", "UpdateCheckDeveloper.exe"),
+        };
         let release = json!({
             "tag_name": "v9.0.0",
             "assets": [
                 {"name": "notes.txt", "browser_download_url": "https://example.com/notes.txt"},
-                {"name": "UpdateCheck.EXE", "browser_download_url": "https://example.com/u.exe", "size": 5, "digest": "sha256:ab"},
+                {"name": other, "browser_download_url": "https://example.com/other.exe"},
+                {"name": own, "browser_download_url": "https://example.com/u.exe", "size": 5, "digest": "sha256:ab"},
             ],
         });
         let (tag, asset) = parse_release(&release, "0.2.0").unwrap().unwrap();
