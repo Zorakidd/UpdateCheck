@@ -15,7 +15,7 @@ so you see at a glance which steps matter this week.
 </p>
 <p align="center">
   For developers: <a href="https://github.com/Zorakidd/UpdateCheck/releases/latest/download/UpdateCheckDeveloper.exe">UpdateCheckDeveloper.exe</a>,
-  the same app that also shows which folders take the most room
+  the same app that also shows which folders take the most room and turns on file extensions
 </p>
 
 <p align="center">
@@ -158,6 +158,7 @@ rest you tick off yourself.
   resolution you use, never one Settings marks with an asterisk, as Windows lowers the resolution for those and
   the monitor stretches the picture. It then asks whether the picture looks right, and goes back by itself
   after 15 seconds without an answer.
+  The developer build also has **File extensions**, which shows files with their full names in File Explorer.
   Windows keeps one device for sound and another for calls, as in Discord or Teams, which is why a call can
   end up on the wrong one. **Choose** lists your devices, and **Use this one** makes the one you picked both.
   Nothing changes before that. With a mixer that has a channel for each, leave them as they are.
@@ -274,7 +275,8 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   On **Set up**, dark mode sets `AppsUseLightTheme` and `SystemUsesLightTheme` in
   `HKCU\...\CurrentVersion\Themes\Personalize` to `0`, the search label `SearchboxTaskbarMode` in
   `HKCU\...\CurrentVersion\Search` to `3`, and Task view `ShowTaskViewButton` in
-  `HKCU\...\CurrentVersion\Explorer\Advanced` to `0`, each followed by the `WM_SETTINGCHANGE` Settings sends.
+  `HKCU\...\CurrentVersion\Explorer\Advanced` to `0`, as is `HideFileExt` for file extensions, each followed
+  by the `WM_SETTINGCHANGE` Settings sends.
   Night light's schedule is a switch inside `Data` in
   `HKCU\...\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.settings`; the hours and the
   color in it stay, and a value of an unknown form is left alone. Delivery Optimization is read through WMI and

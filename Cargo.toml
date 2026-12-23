@@ -78,7 +78,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [features]
-# The download for developers: also shows the folders that take the most room.
+# The download for developers: also shows the folders that take the most room, and offers file extensions.
 developer = []
 
 [lints.clippy]

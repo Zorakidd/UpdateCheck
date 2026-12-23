@@ -15,13 +15,15 @@ use crate::display::{self, Display};
 use crate::graphics::{self, Vendor};
 use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
-use crate::{applog, apps, delivery, devices, firefox, night_light, nvidia, steam, store};
+use crate::{applog, apps, cleanup, delivery, devices, firefox, night_light, nvidia, steam, store};
 
 // --- Windows settings ---------------------------------------------------------------------------------------
 
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\Search";
 const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+/// The value in it that has Explorer leave the ending off the names of files.
+const HIDE_EXTENSIONS: &str = "HideFileExt";
 /// Where Explorer takes the icons it draws from in place of its own, for every account.
 const SHELL_ICONS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons";
 /// What the Microsoft Store's settings are filed under, whether they are made here or by hand.
@@ -39,6 +41,8 @@ pub enum Tweak {
     ShortcutArrows,
     SearchLabel,
     TaskView,
+    /// Only in the developer build, as most people get by without them.
+    FileExtensions,
     DeliveryOptimization,
     Firefox,
     UblockOrigin,
@@ -48,12 +52,13 @@ pub enum Tweak {
 }
 
 impl Tweak {
-    pub const ALL: [Tweak; 11] = [
+    pub const ALL: [Tweak; 12] = [
         Tweak::NightLight,
         Tweak::DarkMode,
         Tweak::ShortcutArrows,
         Tweak::SearchLabel,
         Tweak::TaskView,
+        Tweak::FileExtensions,
         Tweak::DeliveryOptimization,
         Tweak::Firefox,
         Tweak::UblockOrigin,
@@ -69,6 +74,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "shortcut-arrows",
             Tweak::SearchLabel => "search-label",
             Tweak::TaskView => "task-view",
+            Tweak::FileExtensions => "file-extensions",
             Tweak::DeliveryOptimization => "delivery-optimization",
             Tweak::Firefox => "firefox-settings",
             Tweak::UblockOrigin => "ublock-origin",
@@ -85,6 +91,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "Shortcut arrows",
             Tweak::SearchLabel => "Search on the taskbar",
             Tweak::TaskView => "Task view button",
+            Tweak::FileExtensions => "File extensions",
             Tweak::DeliveryOptimization => "Delivery Optimization",
             Tweak::Firefox => "Firefox",
             Tweak::UblockOrigin => "uBlock Origin",
@@ -102,6 +109,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "Off shortcut icons for every account, after signing in again.",
             Tweak::SearchLabel => "An icon with its label instead of the wide box.",
             Tweak::TaskView => "Off the taskbar. Windows key+Tab does the same.",
+            Tweak::FileExtensions => "Full names in File Explorer, such as main.rs. An open folder may need F5.",
             Tweak::DeliveryOptimization => "Updates only from Microsoft, and none sent on to other PCs.",
             Tweak::Firefox => {
                 "Strict tracking protection, HTTPS only, and websites are told not to sell your data. Usage data, \
@@ -130,6 +138,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "Hid the arrows on shortcuts",
             Tweak::SearchLabel => "Changed the search on the taskbar",
             Tweak::TaskView => "Hid the Task view button",
+            Tweak::FileExtensions => "Turned on file extensions",
             Tweak::DeliveryOptimization => "Turned off downloads from other PCs",
             Tweak::Firefox => "Changed Firefox's settings",
             Tweak::UblockOrigin => "",
@@ -141,7 +150,7 @@ impl Tweak {
 
     pub fn button(self) -> &'static str {
         match self {
-            Tweak::NightLight | Tweak::DarkMode => "Turn on",
+            Tweak::NightLight | Tweak::DarkMode | Tweak::FileExtensions => "Turn on",
             Tweak::DeliveryOptimization | Tweak::Store | Tweak::NvidiaRewards => "Turn off",
             Tweak::SearchLabel | Tweak::Firefox | Tweak::Steam => "Change",
             Tweak::UblockOrigin => "Open",
@@ -171,6 +180,7 @@ impl Tweak {
             // 0 hides search, 1 shows its icon, 2 the box, and 3 the icon with its label.
             Tweak::SearchLabel => &[(SEARCH, "SearchboxTaskbarMode", 3)],
             Tweak::TaskView => &[(ADVANCED, "ShowTaskViewButton", 0)],
+            Tweak::FileExtensions => &[(ADVANCED, HIDE_EXTENSIONS, 0)],
         }
     }
 
@@ -190,7 +200,9 @@ impl Tweak {
             Tweak::Store => store::all_off(),
             Tweak::NvidiaRewards => nvidia::rewards_off(),
             Tweak::Steam => Some(steam::is_set()),
-            Tweak::DarkMode | Tweak::SearchLabel | Tweak::TaskView => Some(is_set_under(self.values(), "")),
+            Tweak::DarkMode | Tweak::SearchLabel | Tweak::TaskView | Tweak::FileExtensions => {
+                Some(is_set_under(self.values(), ""))
+            }
         }
     }
 
@@ -231,10 +243,10 @@ impl Tweak {
                 let back = "Steam's own settings turn each of them back on.";
                 self.set_for_good(&changes::journal(), back, steam::set)
             }
-            Tweak::DarkMode | Tweak::SearchLabel | Tweak::TaskView => {
+            Tweak::DarkMode | Tweak::SearchLabel | Tweak::TaskView | Tweak::FileExtensions => {
                 let set = changes::journal().set(self.done(), self.note(), &sets_under(self.values(), ""));
                 changes::all(set).map_err(|error| error.to_string())?;
-                announce_values_in(self.values().iter().map(|&(key, ..)| key));
+                announce_values(self.values().iter().map(|&(key, name, _)| (key, name)));
                 Ok(())
             }
         }
@@ -267,12 +279,16 @@ impl Tweak {
     }
 }
 
-/// Has Explorer and the apps look again at what was changed in these keys of HKEY_CURRENT_USER, if they show it.
-pub fn announce_values_in<'a>(keys: impl Iterator<Item = &'a str>) {
-    let (mut colors, mut taskbar) = (false, false);
-    for key in keys {
+/// Has Explorer and the apps look again at these values of HKEY_CURRENT_USER, by key and name, if they show them.
+pub fn announce_values<'a>(values: impl Iterator<Item = (&'a str, &'a str)>) {
+    let (mut colors, mut taskbar, mut names) = (false, false, false);
+    for (key, name) in values {
         colors |= key == PERSONALIZE;
+        names |= key == ADVANCED && name == HIDE_EXTENSIONS;
         taskbar |= key == SEARCH || key == ADVANCED;
+    }
+    if names {
+        announce_file_types();
     }
     // SAFETY: `w!` makes constants that end with a zero, so they are there for as long as the app runs.
     unsafe {
@@ -291,8 +307,7 @@ pub fn announce_values_in<'a>(keys: impl Iterator<Item = &'a str>) {
 fn hide_shortcut_arrows() -> Result<Option<String>, String> {
     match system::run_elevated(&system::system32("reg.exe"), &shortcut_arrows_command(), Duration::from_secs(30)) {
         Ok(Some(0)) => {
-            // SAFETY: SHCNE_ASSOCCHANGED takes no items, and both are null.
-            unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
+            announce_file_types();
             Ok(None)
         }
         Ok(Some(code)) => Err(format!("reg.exe stopped with code {code}.")),
@@ -301,6 +316,12 @@ fn hide_shortcut_arrows() -> Result<Option<String>, String> {
         Err(system::ERROR_CANCELLED) => Err("Nothing changed: Windows didn't get administrator rights.".to_owned()),
         Err(code) => Err(system::error_text(code)),
     }
+}
+
+/// Has Explorer draw its files again, as it does once a file type changed.
+fn announce_file_types() {
+    // SAFETY: SHCNE_ASSOCCHANGED takes no items, and both are null.
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
 }
 
 /// What reg.exe gets. Icon 50 of shell32.dll is empty at every size, and stays that number from one Windows to the
@@ -586,6 +607,8 @@ impl Found {
             (!self.displays.is_empty()).then(|| Setting::RefreshRate(self.displays.clone())),
             sound(Kind::Speakers, &self.speakers),
             sound(Kind::Microphones, &self.microphones),
+            // System > Advanced
+            tweak(Tweak::FileExtensions),
             // Network & internet
             guide(
                 "network",
@@ -710,6 +733,7 @@ pub fn look() -> Found {
     let tweaks = Tweak::ALL
         .into_iter()
         .filter(|tweak| windows_11 || *tweak != Tweak::SearchLabel)
+        .filter(|tweak| cleanup::DEVELOPER || *tweak != Tweak::FileExtensions)
         .filter_map(|tweak| Some((tweak, tweak.is_set()?)))
         .collect();
     let mut graphics: Vec<Vendor> =
@@ -998,6 +1022,9 @@ mod tests {
         found.microphones = found.speakers.clone();
         let keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
         assert_eq!(keys[..5], ["night-light", "refresh-rate", "main-speakers", "main-microphone", "network"]);
+        // The normal build never finds this one.
+        found.tweaks.push((Tweak::FileExtensions, false));
+        assert_eq!(found.windows()[4], Setting::Made(Tweak::FileExtensions, false));
     }
 
     fn monitor(name: &str, now: u32) -> Display {

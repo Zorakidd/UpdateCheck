@@ -8,8 +8,8 @@ cargo fmt
 cargo deny check
 ```
 
-`--features developer` builds the download for developers, which also shows the biggest folders. Run the tests with
-it too.
+`--features developer` builds the download for developers, which also shows the biggest folders and offers file
+extensions. Run the tests with it too.
 
 It builds with stable Rust (edition 2024) and either Windows toolchain; [.cargo/config.toml](.cargo/config.toml)
 explains the linker the GNU one needs and why the MSVC one links the C runtime in. Either way the .exe needs

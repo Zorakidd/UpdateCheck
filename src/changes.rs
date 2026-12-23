@@ -604,8 +604,8 @@ impl Journal {
             return Err(format!("Windows couldn't put everything back: {error}"));
         }
         applog::info("changes", format!("Undid {:?} of {}", change.title, change.at.format("%Y-%m-%d %H:%M")));
-        setup::announce_values_in(standing.iter().filter_map(|step| match step {
-            Step::Registry { key, .. } => Some(key.as_str()),
+        setup::announce_values(standing.iter().filter_map(|step| match step {
+            Step::Registry { key, value, .. } => Some((key.as_str(), value.as_str())),
             _ => None,
         }));
         self.update(|changes| {
