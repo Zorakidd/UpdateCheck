@@ -891,32 +891,35 @@ pub fn remove_all(apps: &[App], progress: impl Fn(usize)) -> Vec<Outcome> {
     outcomes
 }
 
-/// What the removal said, for the window, such as "Removed 2 of 3 apps.". `names` are the apps' names, in the
-/// order of `outcomes`.
+/// What the removal said, for the window, such as "Removed 2 apps.". `names` are the apps' names, in the order of
+/// `outcomes`.
 pub fn result_text(names: &[String], outcomes: &[Outcome]) -> String {
-    let total = outcomes.len();
-    let failed = outcomes.iter().filter(|outcome| matches!(outcome, Outcome::NotRemoved(_))).count();
-    let removed = total - failed;
-    let apps = |count: usize| if count == 1 { "1 app".to_owned() } else { format!("{count} apps") };
-    // Parts of Windows are turned off instead.
-    let turned_off: Vec<&str> = names
-        .iter()
-        .zip(outcomes)
-        .filter(|(_, outcome)| **outcome == Outcome::TurnedOff)
-        .map(|(name, _)| name.as_str())
-        .collect();
-    let text = match failed {
-        0 if turned_off.len() == total => format!("Turned off {}.", and_list(&turned_off)),
-        0 if !turned_off.is_empty() => {
-            format!("Removed {} and turned off {}.", apps(total - turned_off.len()), and_list(&turned_off))
-        }
-        0 => format!("Removed {}.", apps(total)),
-        _ if removed == 0 => {
-            format!("Couldn't remove {}. The log says why.", if total == 1 { "it".to_owned() } else { apps(total) })
-        }
-        _ => format!("Removed {removed} of {total} apps. The log says why the others weren't."),
+    let named = |which: fn(&Outcome) -> bool| -> Vec<&str> {
+        names.iter().zip(outcomes).filter(|(_, outcome)| which(outcome)).map(|(name, _)| name.as_str()).collect()
     };
-    if outcomes.contains(&Outcome::RemovedAtRestart) { format!("{text} Restart the PC to finish.") } else { text }
+    // Parts of Windows are turned off instead.
+    let turned_off = named(|outcome| *outcome == Outcome::TurnedOff);
+    let failed = named(|outcome| matches!(outcome, Outcome::NotRemoved(_)));
+    let removed = match outcomes.len() - turned_off.len() - failed.len() {
+        0 => None,
+        1 => Some("Removed 1 app".to_owned()),
+        count => Some(format!("Removed {count} apps")),
+    };
+    let mut sentences = Vec::new();
+    match removed {
+        Some(removed) if turned_off.is_empty() => sentences.push(format!("{removed}.")),
+        Some(removed) => sentences.push(format!("{removed} and turned off {}.", and_list(&turned_off))),
+        None if turned_off.is_empty() => {}
+        None => sentences.push(format!("Turned off {}.", and_list(&turned_off))),
+    }
+    if !failed.is_empty() {
+        let which = if failed.len() <= 3 { and_list(&failed) } else { format!("{} of them", failed.len()) };
+        sentences.push(format!("That didn't work for {which}. The log says why."));
+    }
+    if outcomes.contains(&Outcome::RemovedAtRestart) {
+        sentences.push("Restart the PC to finish.".to_owned());
+    }
+    sentences.join(" ")
 }
 
 // The log.
@@ -1270,12 +1273,18 @@ mod tests {
         };
         assert_eq!(result(&[("Tips", Outcome::Removed), ("Maps", Outcome::AlreadyGone)]), "Removed 2 apps.");
         assert_eq!(result(&[("Tips", Outcome::Removed)]), "Removed 1 app.");
-        assert_eq!(result(&[("Tips", failed())]), "Couldn't remove it. The log says why.");
-        assert_eq!(result(&[("Tips", failed()), ("Maps", failed())]), "Couldn't remove 2 apps. The log says why.");
+        assert_eq!(result(&[("Tips", failed())]), "That didn't work for Tips. The log says why.");
         assert_eq!(
             result(&[("Tips", Outcome::Removed), ("Maps", failed()), ("News", Outcome::Removed)]),
-            "Removed 2 of 3 apps. The log says why the others weren't."
+            "Removed 2 apps. That didn't work for Maps. The log says why."
         );
+        // What is turned off isn't an app that was removed, whether the rest worked or not.
+        assert_eq!(
+            result(&[("Telemetry", Outcome::TurnedOff), ("Maps", failed()), ("Tips", failed())]),
+            "Turned off Telemetry. That didn't work for Maps and Tips. The log says why."
+        );
+        let many: Vec<(&str, Outcome)> = ["Tips", "Maps", "News", "Paint"].map(|name| (name, failed())).to_vec();
+        assert_eq!(result(&many), "That didn't work for 4 of them. The log says why.");
         assert_eq!(result(&[("Resume", Outcome::TurnedOff)]), "Turned off Resume.");
         assert_eq!(
             result(&[("Tips", Outcome::Removed), ("Resume", Outcome::TurnedOff)]),
@@ -1292,7 +1301,7 @@ mod tests {
         );
         assert_eq!(
             result(&[("Work Folders", Outcome::RemovedAtRestart), ("Tips", failed())]),
-            "Removed 1 of 2 apps. The log says why the others weren't. Restart the PC to finish."
+            "Removed 1 app. That didn't work for Tips. The log says why. Restart the PC to finish."
         );
         assert_eq!(and_list(&["Tips", "Maps", "News"]), "Tips, Maps and News");
     }
