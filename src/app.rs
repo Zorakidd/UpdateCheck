@@ -1024,7 +1024,7 @@ impl App {
             }
             Dialog::UndoChange(change) => {
                 if answer == Some(0) {
-                    self.undo_change(change.id);
+                    self.undo_change(*change);
                 }
             }
             Dialog::Tidy { area, items, on } => {

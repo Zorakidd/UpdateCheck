@@ -634,7 +634,7 @@ mod tests {
                 assert!(is_set_under(tweak.values(), &root), "{tweak:?} not set after setting it");
             };
             set();
-            journal.undo(journal.list().unwrap()[0].id).unwrap();
+            journal.undo(&journal.list().unwrap()[0]).unwrap();
             set();
         }
         // One value of two is not enough for dark mode.

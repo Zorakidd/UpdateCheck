@@ -499,12 +499,17 @@ impl Journal {
     }
 
     /// Puts back what was there before a change, and says how that went. What was changed again since then stays
-    /// as it is.
-    pub fn undo(&self, id: u64) -> Result<String, String> {
+    /// as it is. `confirmed` is the change as the user saw it: a list that was replaced meanwhile, as when the
+    /// file was damaged and began anew, can hold another one under the same number.
+    pub fn undo(&self, confirmed: &Change) -> Result<String, String> {
+        let id = confirmed.id;
         let changes = self.list().map_err(|error| format!("The list of changes can't be read: {error}"))?;
         let Some(change) = changes.into_iter().find(|change| change.id == id) else {
             return Err("It isn't on the list anymore.".to_owned());
         };
+        if (change.at, &change.steps) != (confirmed.at, &confirmed.steps) {
+            return Err("The list changed in the meantime. Look at it again.".to_owned());
+        }
         if change.undone.is_some() {
             return Err("It is undone already.".to_owned());
         }
@@ -625,13 +630,13 @@ mod tests {
         assert_eq!(list[0].undo_state(), Undo::Possible);
         assert!(!list[0].needs_admin());
 
-        assert_eq!(journal.undo(list[0].id).unwrap(), "Undone. Everything is as it was before.");
+        assert_eq!(journal.undo(&list[0]).unwrap(), "Undone. Everything is as it was before.");
         assert_eq!(dword(&key, "Was"), Some(7));
         assert_eq!(system::reg_data(Hive::CurrentUser, &key, "Text"), Some(text));
         assert_eq!(system::reg_data(Hive::CurrentUser, &key, "New"), None);
         let list = journal.list().unwrap();
         assert_eq!(list[0].undo_state(), Undo::Done);
-        assert!(journal.undo(list[0].id).is_err());
+        assert!(journal.undo(&list[0]).is_err());
     }
 
     #[test]
@@ -641,8 +646,8 @@ mod tests {
         let sets = [Set::dword(&key, "A", 0), Set::dword(&key, "B", 0)];
         assert!(all(journal.set("Test", "", &sets)).is_ok());
         system::create_reg_dword(Hive::CurrentUser, &key, "A", 5).unwrap();
-        let id = journal.list().unwrap()[0].id;
-        assert_eq!(journal.undo(id).unwrap(), "Undone, except for 1 setting that was changed again since.");
+        let list = journal.list().unwrap();
+        assert_eq!(journal.undo(&list[0]).unwrap(), "Undone, except for 1 setting that was changed again since.");
         assert_eq!([dword(&key, "A"), dword(&key, "B")], [Some(5), None]);
 
         assert!(all(journal.set("Test", "", &sets)).is_ok());
@@ -651,8 +656,26 @@ mod tests {
         }
         let list = journal.list().unwrap();
         assert_eq!(list[0].undo_state(), Undo::Over);
-        assert!(journal.undo(list[0].id).unwrap_err().contains("changed again"));
+        assert!(journal.undo(&list[0]).unwrap_err().contains("changed again"));
         assert_eq!([dword(&key, "A"), dword(&key, "B")], [Some(1); 2]);
+    }
+
+    #[test]
+    fn only_the_change_the_user_saw_is_undone() {
+        let (key, dir) = (TestKey::new("changes-other"), temp_dir("changes-other"));
+        let journal = journal_in(&dir);
+        assert!(all(journal.set("Seen", "", &[Set::dword(&key, "A", 1)])).is_ok());
+        let seen = journal.list().unwrap().remove(0);
+        // The list begins anew, and its first change gets the number the other one had.
+        std::fs::remove_file(dir.join("changes.json")).unwrap();
+        assert!(all(journal.set("Other", "", &[Set::dword(&key, "B", 1)])).is_ok());
+        let other = journal.list().unwrap().remove(0);
+        assert_eq!(other.id, seen.id);
+
+        assert!(journal.undo(&seen).unwrap_err().contains("in the meantime"));
+        assert_eq!([dword(&key, "A"), dword(&key, "B")], [Some(1); 2]);
+        assert!(journal.undo(&other).is_ok());
+        assert_eq!([dword(&key, "A"), dword(&key, "B")], [Some(1), None]);
     }
 
     #[test]
@@ -669,8 +692,8 @@ mod tests {
         assert_eq!(states(&journal), [Undo::Possible, Undo::Never, Undo::Possible]);
         system::delete_reg_value(Hive::CurrentUser, &key, "B").unwrap();
         assert_eq!(states(&journal), [Undo::Possible, Undo::Never, Undo::Done]);
-        let id = journal.list().unwrap()[2].id;
-        assert!(journal.undo(id).unwrap_err().contains("as it was before"));
+        let list = journal.list().unwrap();
+        assert!(journal.undo(&list[2]).unwrap_err().contains("as it was before"));
     }
 
     #[test]
@@ -691,7 +714,7 @@ mod tests {
         let list = journal.list().unwrap();
         assert_eq!(list[0].steps, [step(&key, None, 1)]);
         assert_eq!(list[0].title, "Changed 1", "not what was meant to change");
-        assert_eq!(journal.undo(list[0].id).unwrap(), "Undone. Everything is as it was before.");
+        assert_eq!(journal.undo(&list[0]).unwrap(), "Undone. Everything is as it was before.");
         assert_eq!(dword(&key, "A"), None);
 
         let error = journal.apply(vec![never], says).unwrap_err();

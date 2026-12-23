@@ -55,11 +55,11 @@ impl App {
         self.changes.undoing.is_some()
     }
 
-    pub(super) fn undo_change(&mut self, id: u64) {
+    pub(super) fn undo_change(&mut self, change: changes::Change) {
         if self.changes.undoing.is_none() {
             self.changes.result = None;
-            self.changes.undoing_id = id;
-            self.changes.undoing = Some(Task::spawn(&self.ctx, "undo", move || changes::journal().undo(id)));
+            self.changes.undoing_id = change.id;
+            self.changes.undoing = Some(Task::spawn(&self.ctx, "undo", move || changes::journal().undo(&change)));
         }
     }
 
