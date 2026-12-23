@@ -1,6 +1,6 @@
-//! Changes to the whole PC that only an administrator can make: how services start and whether scheduled tasks are
-//! enabled. All of one change goes in one script, so Windows asks once, and the same steps read backwards put
-//! everything back.
+//! Changes to the whole PC that only an administrator can make: how services start, whether scheduled tasks are
+//! enabled and where updates come from. All of one change goes in one script, so Windows asks once, and the same
+//! steps read backwards put everything back.
 
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::changes::Step;
 use crate::elevated::{self, Ran};
 use crate::services::{self, Start};
-use crate::{applog, firewall, sandbox};
+use crate::{applog, delivery, firewall, sandbox};
 
 pub const NO_RIGHTS: &str = "Nothing changed: Windows didn't get administrator rights.";
 /// What a script writes for a firewall rule that isn't to be removed after all.
@@ -18,7 +18,7 @@ pub const STILL_RUNNING: &str = "Windows is still working on it. Look again in a
 
 /// Whether the step is one of those made here.
 pub fn needs_admin(step: &Step) -> bool {
-    !matches!(step, Step::Registry { .. })
+    !matches!(step, Step::Registry { .. } | Step::NightLight { .. })
 }
 
 /// The call that brings the step about, or with `back` undoes it: one of the functions in `WORK`, and its arguments.
@@ -42,8 +42,12 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
             Ok(json!({ "do": "S", "with": [name, start.sc(), verb] }))
         }
         Step::Task { path, before, after } => Ok(json!({ "do": "T", "with": [path, on(*before, *after)] })),
+        Step::Downloads { before, after } => match if back { *before } else { *after } {
+            mode if delivery::can_set(mode) => Ok(json!({ "do": "D", "with": [mode] })),
+            mode => Err(format!("The list of changes names a mode this app never sets: {mode}")),
+        },
         Step::Firewall { .. } => Err("Firewall rules have a script of their own.".to_owned()),
-        Step::Registry { .. } => Err("Nothing an administrator is needed for.".to_owned()),
+        Step::Registry { .. } | Step::NightLight { .. } => Err("Nothing an administrator is needed for.".to_owned()),
     }
 }
 
@@ -53,6 +57,9 @@ const WORK: &str = "$w=[Environment]::SystemDirectory;\
     function S($n,$t,$g){& ($w+'\\sc.exe') config $n start= $t|Out-Null;$c=$LASTEXITCODE;\
     if($g){& ($w+'\\sc.exe') $g $n|Out-Null};$c}\
     function T($p,$s){& ($w+'\\schtasks.exe') /Change /TN $p $s|Out-Null;$LASTEXITCODE}\
+    function D($m){$r=Invoke-CimMethod -Namespace root/Microsoft/Windows/DeliveryOptimization \
+    -ClassName MSFT_DeliveryOptimizationConfig -MethodName SetDownloadMode -Arguments @{downloadMode=[byte]$m};\
+    if($r){$r.ReturnValue}else{1}}\
     foreach($r in $d){$a=@($r.with);W (& $r.do @a)}";
 
 /// Whether every one of `count` calls went well, from the lines the script wrote.
@@ -98,7 +105,18 @@ pub fn apply(steps: &[&Step], back: bool) -> Result<(), String> {
     let count = calls.len();
     let calls = Value::Array(calls);
     applog::info("machine", format!("As administrator: {calls}"));
-    finished(elevated::run_with("change", Duration::from_secs(120), WORK, &calls), count)
+    finished(elevated::run_with("change", Duration::from_secs(120), WORK, &calls), count)?;
+    // An organization's policy goes before what was set here.
+    let kept = |step: &&Step| match step {
+        Step::Downloads { before, after } => !delivery::is_now(if back { *before } else { *after }),
+        _ => false,
+    };
+    if steps.iter().any(kept) {
+        return Err(
+            "Windows took the setting but goes on as before. An organization may be in charge of it.".to_owned()
+        );
+    }
+    Ok(())
 }
 
 fn pretend(step: &Step, back: bool) {
@@ -109,7 +127,8 @@ fn pretend(step: &Step, back: bool) {
         Step::Task { path, before, after } => {
             sandbox::pretend(&format!("task {path}"), if if back { *before } else { *after } { "on" } else { "off" });
         }
-        Step::Registry { .. } | Step::Firewall { .. } => {}
+        Step::Downloads { before, after } => delivery::pretend(if back { *before } else { *after }),
+        Step::Registry { .. } | Step::Firewall { .. } | Step::NightLight { .. } => {}
     }
 }
 
@@ -146,6 +165,7 @@ mod tests {
         assert!(call(&service, true).is_err());
         let task = Step::Task { path: r"\Maker\Updater".to_owned(), before: true, after: false };
         assert!(call(&task, true).is_err());
+        assert!(call(&Step::Downloads { before: 100, after: 0 }, true).is_err());
     }
 
     #[test]
@@ -199,6 +219,25 @@ mod tests {
             let (codes, said) = run(&Value::Array(calls), &[]);
             assert_eq!(codes, vec!["1"; count], "{said}");
         }
+    }
+
+    /// The real cmdlet of Windows' own modules, but without a change: there is no such class.
+    #[test]
+    fn powershell_knows_how_to_set_where_updates_come_from() {
+        let calls = json!([{ "do": "D", "with": [0] }]);
+        let (codes, said) = run(&calls, &[("MSFT_DeliveryOptimizationConfig", "MSFT_UpdateCheckTestMissing")]);
+        assert_eq!(codes, ["1"], "{said}");
+        assert!(!said.contains("CommandNotFoundException"), "{said}");
+
+        let fake = "function Fake($Namespace,$ClassName,$MethodName,$Arguments){\
+                    [Console]::Out.WriteLine('<'+$ClassName+'|'+$MethodName+'|'+$Arguments.downloadMode+'>');\
+                    @{ReturnValue=[uint32]0}};function D(";
+        let step = Step::Downloads { before: 3, after: 0 };
+        let calls = Value::Array([false, true].map(|back| call(&step, back).unwrap()).to_vec());
+        let (codes, said) = run(&calls, &[("Invoke-CimMethod", "Fake"), ("function D(", fake)]);
+        assert_eq!(codes, ["0"; 2], "{said}");
+        let set = |mode| format!("<MSFT_DeliveryOptimizationConfig|SetDownloadMode|{mode}>");
+        assert_eq!(said.lines().map(str::trim).collect::<Vec<_>>(), [set(0), set(3)]);
     }
 
     /// The calls with a program that only says what it was given, in place of Windows' own.

@@ -10,16 +10,17 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value, json};
 
-use crate::applog;
-use crate::firewall;
-use crate::machine;
 use crate::services::{self, Start};
-use crate::setup;
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
+use crate::{applog, delivery, firewall, machine, night_light, setup};
 
 /// How many changes the list keeps. The oldest that can't be undone go first.
 const KEPT: usize = 300;
+
+/// What the list calls the settings that are neither a value nor a service.
+const NIGHT_LIGHT: &str = "night light schedule";
+const DOWNLOADS: &str = "delivery optimization";
 
 /// Held while the list is read and written, as changes are made on threads of their own.
 static HOLD: Mutex<()> = Mutex::new(());
@@ -39,6 +40,10 @@ pub enum Step {
     Task { path: String, before: bool, after: bool },
     /// A firewall rule that was removed: its id and all it said.
     Firewall { id: String, rule: String },
+    /// Whether Night light has a schedule.
+    NightLight { before: bool, after: bool },
+    /// Where Windows gets its updates from, as one of Delivery Optimization's modes.
+    Downloads { before: u8, after: u8 },
 }
 
 /// A value to set under HKEY_CURRENT_USER, or to delete with None.
@@ -137,6 +142,8 @@ fn there_now(step: &Step, mut task: impl FnMut() -> Option<bool>) -> Option<Step
         }
         // None once it is removed.
         Step::Firewall { id, .. } => Some(Step::Firewall { id: id.clone(), rule: firewall::rule(id)? }),
+        Step::NightLight { before, .. } => Some(Step::NightLight { before: *before, after: night_light::scheduled()? }),
+        Step::Downloads { before, .. } => Some(Step::Downloads { before: *before, after: delivery::mode()? }),
     }
 }
 
@@ -155,7 +162,8 @@ impl Step {
         match now {
             Some(Step::Registry { before, after, .. }) => before == after,
             Some(Step::Service { before, after, .. }) => before == after,
-            Some(Step::Task { before, after, .. }) => before == after,
+            Some(Step::Task { before, after, .. } | Step::NightLight { before, after }) => before == after,
+            Some(Step::Downloads { before, after }) => before == after,
             Some(now @ Step::Firewall { .. }) => now == self,
             None => false,
         }
@@ -175,6 +183,8 @@ impl Step {
             }
             Step::Task { path, before, after } => json!({ "task": path, "before": before, "after": after }),
             Step::Firewall { id, rule } => json!({ "firewall": id, "rule": rule }),
+            Step::NightLight { before, after } => json!({ "setting": NIGHT_LIGHT, "before": before, "after": after }),
+            Step::Downloads { before, after } => json!({ "setting": DOWNLOADS, "before": before, "after": after }),
         }
     }
 
@@ -199,7 +209,13 @@ impl Step {
             return Some(Step::Firewall { id, rule: text("rule")? });
         }
         let enabled = |name: &str| step.get(name)?.as_bool();
-        Some(Step::Task { path: text("task")?, before: enabled("before")?, after: enabled("after")? })
+        let mode = |name: &str| step.get(name)?.as_u64()?.try_into().ok();
+        match text("setting").as_deref() {
+            Some(NIGHT_LIGHT) => Some(Step::NightLight { before: enabled("before")?, after: enabled("after")? }),
+            Some(DOWNLOADS) => Some(Step::Downloads { before: mode("before")?, after: mode("after")? }),
+            Some(_) => None,
+            None => Some(Step::Task { path: text("task")?, before: enabled("before")?, after: enabled("after")? }),
+        }
     }
 }
 
@@ -576,7 +592,8 @@ fn what_changed(steps: &[Step]) -> Vec<Step> {
 fn make(step: &Step, back: bool) -> io::Result<()> {
     match step {
         Step::Registry { key, value, before, after } => put(key, value, if back { before } else { after }.as_ref()),
-        Step::Service { .. } | Step::Task { .. } | Step::Firewall { .. } => Ok(()),
+        Step::NightLight { before, after } => night_light::schedule(if back { *before } else { *after }),
+        Step::Service { .. } | Step::Task { .. } | Step::Firewall { .. } | Step::Downloads { .. } => Ok(()),
     }
 }
 
@@ -760,6 +777,8 @@ mod tests {
             },
             Step::Service { name: "DiagTrack".to_owned(), before: Start::DelayedAuto, after: Start::Disabled },
             Step::Task { path: r"\Microsoft\Windows\A\B".to_owned(), before: true, after: false },
+            Step::NightLight { before: false, after: true },
+            Step::Downloads { before: 3, after: 0 },
         ];
         let first = journal.begin("One", "Detail.", steps.clone(), None).unwrap();
         journal.note("Two", "", "Gone for good.");
@@ -810,6 +829,8 @@ mod tests {
         assert_eq!(Step::from_json(&step), None);
         assert_eq!(Step::from_json(&json!({ "registry": "K", "value": "V", "after": null })), None);
         assert_eq!(Step::from_json(&json!({ "service": "S", "before": "boot", "after": "disabled" })), None);
+        assert_eq!(Step::from_json(&json!({ "setting": DOWNLOADS, "before": 300, "after": 0 })), None);
+        assert_eq!(Step::from_json(&json!({ "setting": "?", "task": "T", "before": true, "after": false })), None);
         assert_eq!(from_hex("0fF0"), Some(vec![0x0F, 0xF0]));
         assert_eq!(from_hex("0f0"), None);
         assert_eq!(from_hex("zz"), None);

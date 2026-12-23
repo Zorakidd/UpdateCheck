@@ -9,10 +9,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
 };
 
-use crate::changes::{self, Set};
+use crate::changes::{self, Set, Step};
 use crate::graphics::{self, Vendor};
 use crate::system::{self, Hive};
-use crate::{apps, devices, steam};
+use crate::{apps, delivery, devices, night_light, steam};
 
 // --- Windows settings ---------------------------------------------------------------------------------------
 
@@ -28,33 +28,46 @@ const SHORTCUT_ARROW: &str = "29";
 /// notice it sends so Windows shows the change at once. Steam's are the values Steam writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tweak {
+    NightLight,
     DarkMode,
     ShortcutArrows,
     SearchLabel,
     TaskView,
+    DeliveryOptimization,
     Steam,
 }
 
 impl Tweak {
-    pub const ALL: [Tweak; 5] =
-        [Tweak::DarkMode, Tweak::ShortcutArrows, Tweak::SearchLabel, Tweak::TaskView, Tweak::Steam];
+    pub const ALL: [Tweak; 7] = [
+        Tweak::NightLight,
+        Tweak::DarkMode,
+        Tweak::ShortcutArrows,
+        Tweak::SearchLabel,
+        Tweak::TaskView,
+        Tweak::DeliveryOptimization,
+        Tweak::Steam,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
+            Tweak::NightLight => "night-light",
             Tweak::DarkMode => "dark-mode",
             Tweak::ShortcutArrows => "shortcut-arrows",
             Tweak::SearchLabel => "search-label",
             Tweak::TaskView => "task-view",
+            Tweak::DeliveryOptimization => "delivery-optimization",
             Tweak::Steam => "steam-settings",
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
+            Tweak::NightLight => "Night light",
             Tweak::DarkMode => "Dark mode",
             Tweak::ShortcutArrows => "Shortcut arrows",
             Tweak::SearchLabel => "Search on the taskbar",
             Tweak::TaskView => "Task view button",
+            Tweak::DeliveryOptimization => "Delivery Optimization",
             Tweak::Steam => "Steam",
         }
     }
@@ -62,10 +75,12 @@ impl Tweak {
     /// How it is once set.
     pub fn note(self) -> &'static str {
         match self {
+            Tweak::NightLight => "Warmer colors in the evening. May only start after you sign in again.",
             Tweak::DarkMode => "Windows and apps in dark colors.",
             Tweak::ShortcutArrows => "Off shortcut icons for every account, after signing in again.",
             Tweak::SearchLabel => "An icon with its label instead of the wide box.",
             Tweak::TaskView => "Off the taskbar. Windows key+Tab does the same.",
+            Tweak::DeliveryOptimization => "Updates only from Microsoft, and none sent on to other PCs.",
             Tweak::Steam => {
                 "Doesn't start with Windows. Remote Play, Broadcasting, smooth scrolling and news about games off, and \
                  the library in Low bandwidth and Low performance mode without community content, for every account \
@@ -77,44 +92,61 @@ impl Tweak {
     /// What the list of changes calls it.
     fn done(self) -> &'static str {
         match self {
+            Tweak::NightLight => "Turned on Night light's schedule",
             Tweak::DarkMode => "Turned on dark mode",
             Tweak::ShortcutArrows => "Hid the arrows on shortcuts",
             Tweak::SearchLabel => "Changed the search on the taskbar",
             Tweak::TaskView => "Hid the Task view button",
+            Tweak::DeliveryOptimization => "Turned off downloads from other PCs",
             Tweak::Steam => "Changed Steam's settings",
         }
     }
 
     pub fn button(self) -> &'static str {
         match self {
-            Tweak::DarkMode => "Turn on",
+            Tweak::NightLight | Tweak::DarkMode => "Turn on",
+            Tweak::DeliveryOptimization => "Turn off",
             Tweak::SearchLabel | Tweak::Steam => "Change",
             Tweak::ShortcutArrows | Tweak::TaskView => "Hide",
         }
     }
 
-    /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name. None for the shortcut arrows,
-    /// which are the PC's, and for Steam, which keeps its settings in files of its own.
+    /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name. None for the shortcut arrows and
+    /// Delivery Optimization, which are the PC's, for Night light, whose value is more than a number, and for Steam,
+    /// which keeps its settings in files of its own.
     fn values(self) -> &'static [(&'static str, &'static str, u32)] {
         match self {
             Tweak::DarkMode => &[(PERSONALIZE, "AppsUseLightTheme", 0), (PERSONALIZE, "SystemUsesLightTheme", 0)],
-            Tweak::ShortcutArrows | Tweak::Steam => &[],
+            Tweak::NightLight | Tweak::ShortcutArrows | Tweak::DeliveryOptimization | Tweak::Steam => &[],
             // 0 hides search, 1 shows its icon, 2 the box, and 3 the icon with its label.
             Tweak::SearchLabel => &[(SEARCH, "SearchboxTaskbarMode", 3)],
             Tweak::TaskView => &[(ADVANCED, "ShowTaskViewButton", 0)],
         }
     }
 
-    pub fn is_set(self) -> bool {
+    /// Whether it is set. None where only Settings can make it, as Windows doesn't say how it is, or an organization
+    /// decides.
+    pub fn is_set(self) -> Option<bool> {
         match self {
-            Tweak::ShortcutArrows => system::reg_string(Hive::LocalMachine, SHELL_ICONS, SHORTCUT_ARROW).is_some(),
-            Tweak::Steam => steam::is_set(),
-            _ => is_set_under(self.values(), ""),
+            Tweak::NightLight => night_light::scheduled(),
+            Tweak::ShortcutArrows => {
+                Some(system::reg_string(Hive::LocalMachine, SHELL_ICONS, SHORTCUT_ARROW).is_some())
+            }
+            Tweak::DeliveryOptimization => {
+                delivery::mode().filter(|mode| delivery::can_set(*mode)).map(|mode| mode == delivery::OFF)
+            }
+            Tweak::Steam => Some(steam::is_set()),
+            Tweak::DarkMode | Tweak::SearchLabel | Tweak::TaskView => Some(is_set_under(self.values(), "")),
         }
     }
 
     pub fn set(self) -> Result<(), String> {
         match self {
+            Tweak::NightLight => self.apply(Step::NightLight { before: false, after: true }),
+            Tweak::DeliveryOptimization => {
+                let before = delivery::mode().ok_or("Windows doesn't say how it is set now.")?;
+                self.apply(Step::Downloads { before, after: delivery::OFF })
+            }
             Tweak::ShortcutArrows => {
                 let back = format!(
                     "An administrator can bring them back by deleting the value {SHORTCUT_ARROW} in \
@@ -133,6 +165,10 @@ impl Tweak {
                 Ok(())
             }
         }
+    }
+
+    fn apply(self, step: Step) -> Result<(), String> {
+        changes::journal().apply(vec![step], |_| (self.done().to_owned(), self.note().to_owned()))
     }
 
     /// Makes a change Undo can't take back; `back` says what does. It is written down first, so that it is on the
@@ -418,7 +454,9 @@ impl Found {
         };
         [
             // System
-            guide("night-light", "Night light", "Turn on Schedule night light.", "ms-settings:nightlight"),
+            tweak(Tweak::NightLight).or_else(|| {
+                guide("night-light", "Night light", "Turn on Schedule night light.", "ms-settings:nightlight")
+            }),
             guide("sound", "Sound", "Choose the speakers and the microphone apps use.", "ms-settings:sound"),
             // Network & internet
             guide(
@@ -435,12 +473,14 @@ impl Found {
             tweak(Tweak::SearchLabel),
             tweak(Tweak::TaskView),
             // Windows Update, Advanced options
-            guide(
-                "delivery-optimization",
-                "Delivery Optimization",
-                "Turn off Allow downloads from other PCs.",
-                "ms-settings:delivery-optimization",
-            ),
+            tweak(Tweak::DeliveryOptimization).or_else(|| {
+                guide(
+                    "delivery-optimization",
+                    "Delivery Optimization",
+                    "Turn off Allow downloads from other PCs.",
+                    "ms-settings:delivery-optimization",
+                )
+            }),
         ]
         .into_iter()
         .flatten()
@@ -543,7 +583,7 @@ pub fn look() -> Found {
     let tweaks = Tweak::ALL
         .into_iter()
         .filter(|tweak| windows_11 || *tweak != Tweak::SearchLabel)
-        .map(|tweak| (tweak, tweak.is_set()))
+        .filter_map(|tweak| Some((tweak, tweak.is_set()?)))
         .collect();
     let mut graphics: Vec<Vendor> =
         graphics::detect().unwrap_or_default().into_iter().map(|card| card.vendor).collect();
@@ -760,6 +800,12 @@ mod tests {
             ["night-light", "sound", "network", "dark-mode", "shortcut-arrows", "task-view", "delivery-optimization"]
         );
         assert_eq!(found.windows()[3], Setting::Made(Tweak::DarkMode, true));
+        // Made here in the same places where this app can, rather than by hand.
+        found.tweaks.extend([(Tweak::NightLight, true), (Tweak::DeliveryOptimization, false)]);
+        let windows = found.windows();
+        assert_eq!(windows.iter().map(Setting::key).collect::<Vec<_>>(), keys);
+        assert_eq!(windows[0], Setting::Made(Tweak::NightLight, true));
+        assert_eq!(windows[6], Setting::Made(Tweak::DeliveryOptimization, false));
     }
 
     #[test]

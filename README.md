@@ -147,9 +147,12 @@ rest you tick off yourself.
   your graphics. winget doesn't have them, so **Download** opens the maker's page.
 - **Windows**, in the order Settings lists them: night light, sound, network, dark mode, the arrows on
   shortcuts, search on the taskbar as an icon with its label (Windows 11), the Task view button and Delivery
-  Optimization. **Turn on**, **Change** and **Hide** make dark mode and the taskbar changes as Settings does,
-  for your account; **Open** opens the page for the others. Hiding the shortcut arrows takes administrator
-  rights, is for every account, and shows fully after you sign in again.
+  Optimization. **Turn on**, **Change** and **Hide** make Night light's schedule, dark mode and the taskbar
+  changes as Settings does, for your account; **Open** opens the page for the others. Windows may only take
+  Night light's schedule up when you sign in again, and where you never used Night light, it is **Open** as
+  well. Hiding the shortcut arrows and **Turn off** for Delivery Optimization take administrator rights and are
+  for every account; the arrows are fully gone after you sign in again. With Delivery Optimization off, updates
+  come only from Microsoft, and your PC sends none on to others.
 - **Apps**: Discord, Firefox in your Windows language, Spotify, Steam and Ubisoft Connect, plus Razer Synapse
   or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install
   selected** has winget install them one after another in a window of its own.
@@ -256,6 +259,11 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `HKCU\...\CurrentVersion\Themes\Personalize` to `0`, the search label `SearchboxTaskbarMode` in
   `HKCU\...\CurrentVersion\Search` to `3`, and Task view `ShowTaskViewButton` in
   `HKCU\...\CurrentVersion\Explorer\Advanced` to `0`, each followed by the `WM_SETTINGCHANGE` Settings sends.
+  Night light's schedule is a switch inside `Data` in
+  `HKCU\...\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.settings`; the hours and the
+  color in it stay, and a value of an unknown form is left alone. Delivery Optimization is read through WMI and
+  turned off as administrator with `SetDownloadMode` of `MSFT_DeliveryOptimizationConfig`, which is what
+  PowerShell's own `Set-DODownloadMode` calls.
   The shortcut arrows get `29` in `HKLM\...\CurrentVersion\Explorer\Shell Icons` set to
   `%SystemRoot%\System32\shell32.dll,-50`, an empty icon, by `reg.exe` as administrator, followed by
   `SHChangeNotify(SHCNE_ASSOCCHANGED)`. Deleting the value brings them back at the next sign-in.
