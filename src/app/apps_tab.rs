@@ -74,6 +74,19 @@ impl App {
         self.apps.scanning = Some(Task::spawn(&self.ctx, "app scan", apps::scan));
     }
 
+    /// Forgets what the last scan found, and looks again where the window shows it.
+    pub(super) fn forget_the_apps_found(&mut self) {
+        if self.apps.removal.is_some() {
+            // Removing ends with a scan of its own.
+            return;
+        }
+        self.apps.scan = None;
+        self.apps.scanned_at = None;
+        if self.apps_shown() {
+            self.start_scan();
+        }
+    }
+
     /// A scan running, as one an Open just started on coming back to the window, is as fresh as needed.
     pub(super) fn apps_visited(&mut self) {
         if self.apps.scanning.is_none() && self.apps.scanned_at.is_none_or(|at| at.elapsed() > FRESH_FOR) {

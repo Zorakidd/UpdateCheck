@@ -47,6 +47,13 @@ impl App {
         }
     }
 
+    /// What was found for the checklist's own steps is out of date, and what programs had open may be free by now.
+    pub(super) fn forget_what_the_steps_found(&mut self) {
+        self.tidy.found.remove(&Area::Space);
+        self.tidy.found.remove(&Area::Firewall);
+        self.tidy.left = 0;
+    }
+
     /// Whether the area has been looked at or is being looked at.
     pub(super) fn looked_at(&self, area: Area) -> bool {
         self.tidy.found.contains_key(&area) || self.tidy.looking.contains_key(&area)

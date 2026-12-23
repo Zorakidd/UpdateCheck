@@ -727,7 +727,10 @@ impl App {
             return false;
         }
         if self.checked_at.is_some() {
-            // A week on, there may be new drivers, packages and Windows updates.
+            // A week on, there may be new drivers, packages and Windows updates, apps to remove, and things to
+            // clean up. What was found last week ticks nothing off anymore.
+            self.forget_what_the_steps_found();
+            self.forget_the_apps_found();
             self.refresh_checks(true);
         }
         true
