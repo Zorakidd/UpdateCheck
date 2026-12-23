@@ -107,7 +107,7 @@ impl App {
         if self.apps.scanning.is_none() && self.apps.scanned_at.is_none_or(|at| at.elapsed() > FRESH_FOR) {
             self.start_scan();
         }
-        [Area::Startup, Area::Privacy].into_iter().for_each(|area| self.look_at(area));
+        self.look_at(Area::Privacy);
     }
 
     pub(super) fn apps_focus_gained(&mut self) {
@@ -327,7 +327,7 @@ impl App {
         }
 
         ui.add_space(12.0);
-        self.tidy_rows(ui);
+        self.privacy_row(ui);
 
         let Some(scan) = offered else { return };
         let ignored = match &self.apps.scan {

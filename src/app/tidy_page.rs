@@ -1,6 +1,6 @@
-//! The pages of what can be tidied up: Startup and Privacy, opened from the Apps tab, and the developer build's big
-//! folders. The checklist's Free up space and Firewall do their part here too. Before anything is done, a question
-//! says what happens, what it brings, what it costs and the way back.
+//! The pages of what can be tidied up: Privacy, opened from the Apps tab, and the developer build's big folders. The
+//! checklist's Free up space and Firewall do their part here too. Before anything is done, a question says what
+//! happens, what it brings, what it costs and the way back.
 
 use std::collections::HashMap;
 
@@ -10,7 +10,7 @@ use egui::{CornerRadius, Id, Rect, Sense, StrokeKind, Ui, UiBuilder, pos2, vec2}
 use super::{Action, App, Dialog, Page, Task, button_row, finished};
 use crate::tidy::{self, Area, Control, Group, Item};
 use crate::ui::{self, Look};
-use crate::{applog, schedule, system};
+use crate::{applog, system};
 
 /// Less than this isn't worth cleaning up from the checklist.
 const WORTH_CLEANING: u64 = 100 << 20;
@@ -134,23 +134,19 @@ impl App {
         }
     }
 
-    /// The Apps tab's way to the programs that start by themselves and to what Windows notes down.
-    pub(super) fn tidy_rows(&mut self, ui: &mut Ui) {
+    /// The Apps tab's way to what Windows notes down.
+    pub(super) fn privacy_row(&mut self, ui: &mut Ui) {
+        let area = Area::Privacy;
+        let text = match self.found_in(area) {
+            None => "Looking\u{2026}".to_owned(),
+            Some(Ok(items)) => tidy::privacy_line(items),
+            Some(Err(_)) => "Couldn't look at it.".to_owned(),
+        };
         ui::card(ui::palette(ui.ctx())).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            for (index, area) in [Area::Startup, Area::Privacy].into_iter().enumerate() {
-                if index > 0 {
-                    separator(ui);
-                }
-                let text = match self.found_in(area) {
-                    None => "Looking\u{2026}".to_owned(),
-                    Some(Ok(items)) => tidy::headline(area, items),
-                    Some(Err(_)) => "Couldn't look at it.".to_owned(),
-                };
-                let id = Id::unique(("tidy", area));
-                if button_row(ui, id, area.title(), &text, "Open", Look::Secondary, true).clicked() {
-                    self.actions.push(Action::Page(Page::Tidy(area)));
-                }
+            let id = Id::unique(("tidy", area));
+            if button_row(ui, id, area.title(), &text, "Open", Look::Secondary, true).clicked() {
+                self.actions.push(Action::Page(Page::Tidy(area)));
             }
         });
     }
@@ -305,14 +301,7 @@ pub(super) fn question(area: Area, items: &[Item], on: bool) -> (String, String)
             (format!("Remove the firewall rules of \u{201c}{}\u{201d}?", one.name), "Remove".to_owned())
         }
         (Area::Firewall, _) => (format!("Remove the firewall rules of {} programs?", items.len()), "Remove".to_owned()),
-        (Area::Startup, [one]) if schedule::is_task(&one.id) => {
-            (format!("Turn {word} the schedule of \u{201c}{}\u{201d}?", one.name), format!("Turn {word}"))
-        }
-        (Area::Startup, [one]) => {
-            (format!("Turn {word} \u{201c}{}\u{201d} at startup?", one.name), format!("Turn {word}"))
-        }
         (_, [one]) => (format!("Turn {word} \u{201c}{}\u{201d}?", one.name), format!("Turn {word}")),
-        (Area::Startup, _) => (format!("Turn {word} {} programs?", items.len()), format!("Turn {word}")),
         _ => (format!("Turn {word} {} things?", items.len()), format!("Turn {word}")),
     }
 }

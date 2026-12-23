@@ -32,8 +32,6 @@ fn hold() -> MutexGuard<'static, ()> {
 pub enum Step {
     /// A value under HKEY_CURRENT_USER. None where there is no value.
     Registry { key: String, value: String, before: Option<RegData>, after: Option<RegData> },
-    /// A value under HKEY_LOCAL_MACHINE, one of the few `machine` may set.
-    Machine { key: String, value: String, before: Option<RegData>, after: Option<RegData> },
     /// How a service starts.
     Service { name: String, before: Start, after: Start },
     /// Whether a scheduled task, by its full path, is enabled.
@@ -89,12 +87,6 @@ fn now_of(step: &Step) -> Option<Step> {
             before: before.clone(),
             after: system::reg_data(Hive::CurrentUser, key, value),
         }),
-        Step::Machine { key, value, before, .. } => Some(Step::Machine {
-            key: key.clone(),
-            value: value.clone(),
-            before: before.clone(),
-            after: machine::value(key, value),
-        }),
         Step::Service { name, before, .. } => {
             let after = services::start_of(name)?;
             Some(Step::Service { name: name.clone(), before: *before, after })
@@ -126,9 +118,6 @@ impl Step {
             Step::Registry { key, value, before, after } => {
                 json!({ "registry": key, "value": value, "before": data(before), "after": data(after) })
             }
-            Step::Machine { key, value, before, after } => {
-                json!({ "machine": key, "value": value, "before": data(before), "after": data(after) })
-            }
             Step::Service { name, before, after } => {
                 json!({ "service": name, "before": before.sc(), "after": after.sc() })
             }
@@ -139,9 +128,7 @@ impl Step {
 
     fn from_json(step: &Value) -> Option<Step> {
         let text = |name: &str| step.get(name)?.as_str().map(str::to_owned);
-        if let Some((key, machine)) =
-            text("registry").map(|key| (key, false)).or_else(|| text("machine").map(|key| (key, true)))
-        {
+        if let Some(key) = text("registry") {
             // A value that can't be read must not pass for none, which undoing would delete.
             let data = |name: &str| match step.get(name)? {
                 Value::Null => Some(None),
@@ -150,11 +137,7 @@ impl Step {
                     bytes: from_hex(data.get("bytes")?.as_str()?)?,
                 })),
             };
-            let (value, before, after) = (text("value")?, data("before")?, data("after")?);
-            return Some(match machine {
-                true => Step::Machine { key, value, before, after },
-                false => Step::Registry { key, value, before, after },
-            });
+            return Some(Step::Registry { key, value: text("value")?, before: data("before")?, after: data("after")? });
         }
         if let Some(name) = text("service") {
             let start = |name: &str| Start::from_sc(step.get(name)?.as_str()?);
@@ -460,7 +443,6 @@ fn what_changed(steps: &[Step]) -> Vec<Step> {
 fn is_back(step: &Step) -> bool {
     match now_of(step) {
         Some(Step::Registry { before, after, .. }) => before == after,
-        Some(Step::Machine { before, after, .. }) => before == after,
         Some(Step::Service { before, after, .. }) => before == after,
         Some(Step::Task { before, after, .. }) => before == after,
         Some(now @ Step::Firewall { .. }) => now == *step,
@@ -472,7 +454,7 @@ fn is_back(step: &Step) -> bool {
 fn make(step: &Step, back: bool) -> io::Result<()> {
     match step {
         Step::Registry { key, value, before, after } => put(key, value, if back { before } else { after }.as_ref()),
-        Step::Machine { .. } | Step::Service { .. } | Step::Task { .. } | Step::Firewall { .. } => Ok(()),
+        Step::Service { .. } | Step::Task { .. } | Step::Firewall { .. } => Ok(()),
     }
 }
 

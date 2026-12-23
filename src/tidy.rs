@@ -1,7 +1,7 @@
 //! What the app can tidy up on the PC, by area: things to turn off, remove or clean up, each with what happens, what
 //! it brings, what it costs and the way back, so the window can say all of it before anything is done.
 
-use crate::{applog, autostart, cleanup, firewall, options, schedule};
+use crate::{cleanup, firewall, options};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Area {
@@ -9,20 +9,17 @@ pub enum Area {
     Space,
     /// Big folders to look through, only in the developer build.
     Folders,
-    /// Programs that start by themselves, when the user signs in or at certain times.
-    Startup,
     Privacy,
     /// What removed programs left in the firewall, for the checklist's Firewall.
     Firewall,
 }
 
 impl Area {
-    pub const ALL: [Area; 5] = [Area::Space, Area::Folders, Area::Startup, Area::Privacy, Area::Firewall];
+    pub const ALL: [Area; 4] = [Area::Space, Area::Folders, Area::Privacy, Area::Firewall];
 
     pub fn title(self) -> &'static str {
         match self {
             Area::Folders => "Big folders",
-            Area::Startup => "Startup",
             Area::Privacy => "Privacy",
             Area::Space | Area::Firewall => "",
         }
@@ -34,10 +31,6 @@ impl Area {
             Area::Folders => {
                 "Folders that take a lot of room. Update Check deletes nothing here: open one and decide yourself what \
                  can go."
-            }
-            Area::Startup => {
-                "Programs that start by themselves, when you sign in or at certain times. The fewer, the sooner the PC \
-                 is ready and the more memory stays free. Windows' own aren't listed."
             }
             Area::Privacy => {
                 "What Windows notes down about you or shows you unasked. These are the same switches as in Windows' \
@@ -141,46 +134,17 @@ pub fn look(area: Area) -> Result<Vec<Item>, String> {
     match area {
         Area::Space => Ok(cleanup::items()),
         Area::Folders => Ok(cleanup::big_folders()),
-        Area::Startup => Ok(startup()),
         Area::Privacy => Ok(options::items(area)),
         Area::Firewall => Ok(firewall::items()),
     }
 }
 
-/// What opens at sign-in, and then what Windows starts at certain times.
-fn startup() -> Vec<Item> {
-    let mut items = autostart::items();
-    match schedule::items() {
-        Ok(tasks) => items.extend(tasks),
-        Err(error) => applog::warning("tidy", format!("Couldn't look at the scheduled tasks: {error}")),
-    }
-    items
-}
-
-/// The area in a line where its page is opened from.
-pub fn headline(area: Area, items: &[Item]) -> String {
-    let on = items.iter().filter(|item| item.on()).count();
-    let recommended = items.iter().filter(|item| item.recommended()).count();
-    match (area, on) {
-        (Area::Startup, 0) => "Nothing you could turn off starts by itself.".to_owned(),
-        (Area::Startup, _) => {
-            let programs = match on {
-                1 => "1 program starts by itself".to_owned(),
-                _ => format!("{on} programs start by themselves"),
-            };
-            match recommended {
-                0 => format!("{programs}."),
-                1 => format!("{programs}, 1 is best turned off."),
-                _ => format!("{programs}, {recommended} are best turned off."),
-            }
-        }
-        (Area::Privacy, _) => match recommended {
-            0 => "What Windows notes down about you or shows you unasked.".to_owned(),
-            1 => "1 thing is best turned off.".to_owned(),
-            _ => format!("{recommended} things are best turned off."),
-        },
-        // The checklist has words of its own for these.
-        (Area::Space | Area::Folders | Area::Firewall, _) => String::new(),
+/// What the Apps tab says about the privacy page.
+pub fn privacy_line(items: &[Item]) -> String {
+    match items.iter().filter(|item| item.recommended()).count() {
+        0 => "What Windows notes down about you or shows you unasked.".to_owned(),
+        1 => "1 thing is best turned off.".to_owned(),
+        recommended => format!("{recommended} things are best turned off."),
     }
 }
 
@@ -190,18 +154,6 @@ pub fn run(area: Area, items: &[Item], on: bool) -> Result<String, String> {
         Area::Space => cleanup::run(items),
         // They are only opened.
         Area::Folders => Ok(String::new()),
-        Area::Startup => {
-            let (tasks, programs): (Vec<Item>, Vec<Item>) =
-                items.iter().cloned().partition(|item| schedule::is_task(&item.id));
-            let mut said = Vec::new();
-            if !programs.is_empty() {
-                said.push(autostart::run(&programs, on)?);
-            }
-            if !tasks.is_empty() {
-                said.push(schedule::run(&tasks, on)?);
-            }
-            Ok(said.join(" "))
-        }
         Area::Privacy => options::run(items, on),
         Area::Firewall => firewall::run(items),
     }

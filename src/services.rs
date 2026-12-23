@@ -9,13 +9,14 @@
 use std::path::Path;
 use std::time::Duration;
 
+use windows::Win32::System::TaskScheduler::ITaskFolder;
+
 use crate::applog;
 use crate::apps::Outcome;
 use crate::changes::{self, Change, Step};
 use crate::elevated::{self, Ran, quote};
 use crate::machine::{NO_RIGHTS, STILL_RUNNING};
 use crate::sandbox;
-use crate::schedule;
 use crate::state::{self, Now};
 use crate::system::{self, Hive};
 
@@ -404,7 +405,7 @@ fn tasks_enabled(paths: &[String]) -> Vec<Option<bool>> {
     if paths.is_empty() {
         return Vec::new();
     }
-    let states = schedule::with_scheduler(|root| {
+    let states = with_scheduler(|root| {
         let enabled = |path: &String| {
             // SAFETY: COM runs on this thread for as long as the folder is lent.
             unsafe { root.GetTask(&path.as_str().into()).and_then(|task| task.Enabled()) }
@@ -421,6 +422,33 @@ fn tasks_enabled(paths: &[String]) -> Vec<Option<bool>> {
         }
     }
     states
+}
+
+/// Lends Task Scheduler's root folder to `work`.
+fn with_scheduler<T>(work: impl FnOnce(&ITaskFolder) -> windows::core::Result<T>) -> Result<T, String> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
+    use windows::Win32::System::TaskScheduler::{ITaskService, TaskScheduler};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::core::BSTR;
+
+    // SAFETY: COM is started on this thread and stopped only if it started here, after the last interface and the
+    // last error, which may hold an object of COM's, were dropped. A thread that already has COM keeps it.
+    unsafe {
+        let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let result = (|| {
+            let scheduler: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+            let local = VARIANT::default();
+            scheduler.Connect(&local, &local, &local, &local)?;
+            work(&scheduler.GetFolder(&BSTR::from(r"\"))?)
+        })()
+        .map_err(|error: windows::core::Error| format!("Couldn't ask Task Scheduler: {}", error.message()));
+        if started {
+            CoUninitialize();
+        }
+        result
+    }
 }
 
 // Changing them.
@@ -655,10 +683,7 @@ pub fn changes_service(name: &str) -> bool {
 }
 
 /// Whether the app ever turns this task, by its full path, on or off.
-pub fn changes_task(path: &str, on: bool) -> bool {
-    if schedule::changes_task(path, on) {
-        return true;
-    }
+pub fn changes_task(path: &str) -> bool {
     let ours = |task: &str| path.strip_prefix(TASKS).is_some_and(|name| name.eq_ignore_ascii_case(task));
     Part::all().any(|part| part.spec().tasks.iter().any(|task| ours(task)))
 }
@@ -832,10 +857,8 @@ mod tests {
     #[test]
     fn only_what_is_on_the_list_counts_as_changed_here() {
         assert!(changes_service("DiagTrack") && !changes_service("WinDefend"));
-        for on in [false, true] {
-            assert!(!changes_task(r"\SomeApp\Task", on) && !changes_task(r"\Microsoft\Windows\A", on));
-            assert!(changes_task(&format!("{TASKS}WwanSvc\\OobeDiscovery"), on));
-        }
+        assert!(!changes_task(r"\SomeApp\Task") && !changes_task(r"\Microsoft\Windows\A"));
+        assert!(changes_task(&format!("{TASKS}WwanSvc\\OobeDiscovery")));
         assert_eq!(Start::ALL.map(|start| Start::from_sc(start.sc())), Start::ALL.map(Some));
         assert_eq!(Start::from_sc("boot"), None);
     }

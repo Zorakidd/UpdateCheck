@@ -1,6 +1,6 @@
-//! Changes to the whole PC that only an administrator can make: how services start, whether scheduled tasks are
-//! enabled, and a few values under HKEY_LOCAL_MACHINE. All of one change goes in one script, so Windows asks once,
-//! and the same steps read backwards put everything back.
+//! Changes to the whole PC that only an administrator can make: how services start and whether scheduled tasks are
+//! enabled. All of one change goes in one script, so Windows asks once, and the same steps read backwards put
+//! everything back.
 
 use std::time::Duration;
 
@@ -9,46 +9,10 @@ use serde_json::{Value, json};
 use crate::changes::Step;
 use crate::elevated::{self, Ran};
 use crate::services::{self, Start};
-use crate::system::{self, Hive, RegData};
 use crate::{applog, firewall, sandbox};
 
 pub const NO_RIGHTS: &str = "Nothing changed: Windows didn't get administrator rights.";
 pub const STILL_RUNNING: &str = "Windows is still working on it. Look again in a few minutes.";
-
-/// The only keys under HKEY_LOCAL_MACHINE the app ever writes. The list of changes is a file any program of this
-/// account can write, so what it names is checked against these before an administrator's script sees it.
-const KEYS: [&str; 3] = [
-    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
-    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32",
-    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder",
-];
-
-/// A value under HKEY_LOCAL_MACHINE, or in a sandbox what it would have been set to.
-pub fn value(key: &str, name: &str) -> Option<RegData> {
-    match sandbox::pretended(&format!(r"value {key}\{name}")) {
-        Some(text) => from_text(&text),
-        None => system::reg_data(Hive::LocalMachine, key, name),
-    }
-}
-
-/// For the sandbox's own notes: the type and the bytes, or nothing for a deleted value.
-fn to_text(data: Option<&RegData>) -> String {
-    match data {
-        Some(data) => format!("{} {}", data.kind, hex(&data.bytes)),
-        None => "none".to_owned(),
-    }
-}
-
-fn from_text(text: &str) -> Option<RegData> {
-    let (kind, bytes) = text.split_once(' ')?;
-    let bytes = bytes.as_bytes().as_chunks::<2>().0.iter();
-    let bytes = bytes.map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok());
-    Some(RegData { kind: kind.parse().ok()?, bytes: bytes.collect::<Option<_>>()? })
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
 
 /// Whether the step is one of those made here.
 pub fn needs_admin(step: &Step) -> bool {
@@ -62,7 +26,7 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
         Step::Service { name, .. } if !services::changes_service(name) => {
             Err(format!("The list of changes names a service this app never changes: {name}"))
         }
-        Step::Task { path, before, after } if !services::changes_task(path, if back { *before } else { *after }) => {
+        Step::Task { path, .. } if !services::changes_task(path) => {
             Err(format!("The list of changes names a task this app never changes: {path}"))
         }
         Step::Service { name, before, after } => {
@@ -76,20 +40,6 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
             Ok(json!({ "do": "S", "with": [name, start.sc(), verb] }))
         }
         Step::Task { path, before, after } => Ok(json!({ "do": "T", "with": [path, on(*before, *after)] })),
-        Step::Machine { key, value, before, after } => {
-            let known = |known: &&&str| known.eq_ignore_ascii_case(key);
-            let key = KEYS.iter().find(known).ok_or("The list of changes names a place this app never writes to.")?;
-            let data = if back { before } else { after };
-            let (kind, data) = match data {
-                None => ("", String::new()),
-                Some(data) => match (data.kind, data.bytes.as_slice()) {
-                    (3, bytes) => ("REG_BINARY", hex(bytes)),
-                    (4, &[a, b, c, d]) => ("REG_DWORD", u32::from_le_bytes([a, b, c, d]).to_string()),
-                    _ => return Err("The list of changes names a kind of value this app never writes.".to_owned()),
-                },
-            };
-            Ok(json!({ "do": "V", "with": [key, value, kind, data] }))
-        }
         Step::Firewall { .. } => Err("Firewall rules have a script of their own.".to_owned()),
         Step::Registry { .. } => Err("Nothing an administrator is needed for.".to_owned()),
     }
@@ -101,8 +51,6 @@ const WORK: &str = "$w=[Environment]::SystemDirectory;\
     function S($n,$t,$g){& ($w+'\\sc.exe') config $n start= $t|Out-Null;$c=$LASTEXITCODE;\
     if($g){& ($w+'\\sc.exe') $g $n|Out-Null};$c}\
     function T($p,$s){& ($w+'\\schtasks.exe') /Change /TN $p $s|Out-Null;$LASTEXITCODE}\
-    function V($k,$v,$t,$d){$k='HKLM\\'+$k;if($t){& ($w+'\\reg.exe') add $k /v $v /t $t /d $d /f /reg:64|Out-Null}\
-    else{& ($w+'\\reg.exe') delete $k /v $v /f /reg:64|Out-Null};$LASTEXITCODE}\
     foreach($r in $d){$a=@($r.with);W (& $r.do @a)}";
 
 /// Whether every one of `count` calls went well, from the lines the script wrote.
@@ -156,10 +104,6 @@ fn pretend(step: &Step, back: bool) {
         Step::Task { path, before, after } => {
             sandbox::pretend(&format!("task {path}"), if if back { *before } else { *after } { "on" } else { "off" });
         }
-        Step::Machine { key, value, before, after } => {
-            let data = if back { before } else { after };
-            sandbox::pretend(&format!(r"value {key}\{value}"), &to_text(data.as_ref()));
-        }
         Step::Registry { .. } | Step::Firewall { .. } => {}
     }
 }
@@ -169,17 +113,12 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::system;
 
-    fn steps() -> [Step; 3] {
+    fn steps() -> [Step; 2] {
         [
             Step::Service { name: "PcaSvc".to_owned(), before: Start::DelayedAuto, after: Start::Disabled },
             Step::Task { path: r"\Microsoft\Windows\WwanSvc\OobeDiscovery".to_owned(), before: true, after: false },
-            Step::Machine {
-                key: KEYS[0].to_owned(),
-                value: "Maker's App".to_owned(),
-                before: None,
-                after: Some(RegData::binary(&[3, 0, 0xAB])),
-            },
         ]
     }
 
@@ -191,29 +130,17 @@ mod tests {
         let task = r"\Microsoft\Windows\WwanSvc\OobeDiscovery";
         assert_eq!(forward[0], call("S", &["PcaSvc", "disabled", "stop"]));
         assert_eq!(forward[1], call("T", &[task, "/DISABLE"]));
-        assert_eq!(forward[2], call("V", &[KEYS[0], "Maker's App", "REG_BINARY", "0300ab"]));
         let back = calls(true);
         assert_eq!(back[0], call("S", &["PcaSvc", "delayed-auto", "start"]));
         assert_eq!(back[1], call("T", &[task, "/ENABLE"]));
-        assert_eq!(back[2], call("V", &[KEYS[0], "Maker's App", "", ""]), "a value that wasn't there is deleted");
     }
 
     #[test]
-    fn only_known_places_are_written_as_administrator() {
-        let step = |key: &str, data: RegData| Step::Machine {
-            key: key.to_owned(),
-            value: "x".to_owned(),
-            before: Some(data.clone()),
-            after: Some(data),
-        };
-        assert!(call(&step(r"SYSTEM\CurrentControlSet\Services\x", RegData::dword(1)), true).is_err());
+    fn only_what_the_app_changes_is_done_as_administrator() {
         let service = Step::Service { name: "WinDefend".to_owned(), before: Start::Disabled, after: Start::Auto };
         assert!(call(&service, true).is_err());
         let task = Step::Task { path: r"\Maker\Updater".to_owned(), before: true, after: false };
         assert!(call(&task, true).is_err());
-        assert!(call(&step(KEYS[0], RegData { kind: 1, bytes: vec![0, 0] }), true).is_err());
-        let allowed = call(&step(KEYS[1], RegData::dword(7)), true).unwrap();
-        assert_eq!(allowed["with"], json!([KEYS[1], "x", "REG_DWORD", "7"]));
     }
 
     #[test]
@@ -223,13 +150,6 @@ mod tests {
         assert!(done("0\n").unwrap_err().contains("stopped"));
         assert!(done("0\n5\n").unwrap_err().contains("error 5"));
         assert_eq!(finished(Ok(Ran::Cancelled), 1), Err(NO_RIGHTS.to_owned()));
-    }
-
-    #[test]
-    fn values_survive_the_sandboxs_notes() {
-        for data in [None, Some(RegData::dword(5)), Some(RegData::binary(&[])), Some(RegData::binary(&[2, 255]))] {
-            assert_eq!(from_text(&to_text(data.as_ref())), data);
-        }
     }
 
     #[test]
@@ -262,11 +182,12 @@ mod tests {
         (codes.lines().map(str::to_owned).collect(), said)
     }
 
-    /// The real reg.exe, but without a change: deleting a value that isn't there does nothing, whether or not the
-    /// test runs as administrator.
+    /// The real schtasks.exe, but without a change: there is no such task, whether or not the test runs as
+    /// administrator.
     #[test]
     fn powershell_runs_every_call() {
-        let gone = |name: &str| json!({ "do": "V", "with": [r"SOFTWARE\UpdateCheck-test-missing", name, "", ""] });
+        let gone =
+            |name: &str| json!({ "do": "T", "with": [format!(r"\UpdateCheck-test-missing\{name}"), "/DISABLE"] });
         for count in [1, 40] {
             let calls: Vec<Value> = (0..count).map(|index| gone(&format!("Maker's \u{201c}{index}\u{201d}"))).collect();
             let (codes, said) = run(&Value::Array(calls), &[]);
@@ -283,20 +204,17 @@ mod tests {
             ("|Out-Null", ""),
             ("& ($w+'\\sc.exe')", "&$e 'sc'"),
             ("& ($w+'\\schtasks.exe')", "&$e 'schtasks'"),
-            ("& ($w+'\\reg.exe')", "&$e 'reg'"),
             ("$w=[Environment]::SystemDirectory;", echo),
         ];
         let (codes, said) = run(&Value::Array(calls), &swaps);
-        assert_eq!(codes, ["0"; 3], "{said}");
+        assert_eq!(codes, ["0"; 2], "{said}");
         let said: Vec<&str> = said.lines().map(str::trim).collect();
-        let run = format!(r"HKLM\{}", KEYS[0]);
         assert_eq!(
             said,
             [
-                "<sc|config|PcaSvc|start=|disabled>".to_owned(),
-                "<sc|stop|PcaSvc>".to_owned(),
-                r"<schtasks|/Change|/TN|\Microsoft\Windows\WwanSvc\OobeDiscovery|/DISABLE>".to_owned(),
-                format!("<reg|add|{run}|/v|Maker's App|/t|REG_BINARY|/d|0300ab|/f|/reg:64>"),
+                "<sc|config|PcaSvc|start=|disabled>",
+                "<sc|stop|PcaSvc>",
+                r"<schtasks|/Change|/TN|\Microsoft\Windows\WwanSvc\OobeDiscovery|/DISABLE>",
             ]
         );
     }

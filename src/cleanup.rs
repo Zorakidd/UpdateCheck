@@ -54,7 +54,7 @@ impl Roots {
                 ..Roots::below(&folder.join("AppData"))
             },
             None => Roots {
-                running: programs::running().into_iter().map(|program| program.name.to_lowercase()).collect(),
+                running: programs::running().into_iter().map(|name| name.to_lowercase()).collect(),
                 local: system::known_folder(&FOLDERID_LocalAppData),
                 roaming: system::known_folder(&FOLDERID_RoamingAppData),
                 profile: system::known_folder(&FOLDERID_Profile),

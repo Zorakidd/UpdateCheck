@@ -123,8 +123,6 @@ so you see at a glance which steps matter this week.
 - **Ignore** keeps an app: it is no longer offered or counted.
 - **Turned off** and **Ignored** at the end of the tab open with a click. **Turn on** brings back what you turned off
   here, and **Show again** offers an app you ignored once more.
-- **Startup** opens a page with every program that starts by itself, when you sign in or at certain times, with the
-  memory it uses. A switch keeps one from starting. The program stays installed.
 - **Privacy** opens a page with what Windows notes down about you or shows you unasked. What suits almost everyone
   can be turned off in one go; the rest is your choice, with what speaks for and against it.
 - Nothing happens on the first click. A question says in plain words what happens, what it brings, what you lose
@@ -212,10 +210,9 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   versions yourself. The app then never contacts GitHub, and Settings says that your organization keeps it
   up to date.
 - **Rights.** The app runs without administrator rights. Check system files, Repair Windows, Clear DNS cache, Reset
-  a USB drive, the parts for the whole PC, removing firewall rules, hiding the shortcut arrows, scheduled tasks and
-  the startup entries of all users ask through UAC. The reminder is a per-user sign-in entry (`HKCU\...\Run`) and
-  a per-user Task Scheduler task, `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users
-  on one PC each have their own. They are re-registered if the .exe moves. Apps are only ever removed for
+  a USB drive, the parts for the whole PC, removing firewall rules and hiding the shortcut arrows ask through UAC.
+  The reminder is a per-user sign-in entry (`HKCU\...\Run`) and a per-user Task Scheduler task,
+  `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users on one PC each have their own. They are re-registered if the .exe moves. Apps are only ever removed for
   the signed-in user. **Windows ads** sets `SilentInstalledAppsEnabled`, `OemPreInstalledAppsEnabled` and
   `PreInstalledAppsEnabled` in `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager` to `0`,
   and the values Win11Debloat's `Disable_Windows_Suggestions.reg` sets under `HKCU` (listed in `src/apps.rs`)
@@ -270,15 +267,6 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   never deleted, as games then take longer to start. The developer build also lists folders of 500 MB and more that
   only you can judge, such as Downloads, CurseForge or AI models, with their size and an **Open** button. It never
   deletes anything in those.
-- **Startup, when you sign in.** Lists the `Run` keys of `HKCU` and `HKLM` (64 and 32 bit), both startup folders and the
-  startup tasks of Store apps, with the memory each program uses at the moment (private bytes). A switch writes
-  what Task Manager writes, the entry's value below `...\Explorer\StartupApproved\Run`, `Run32` or
-  `StartupFolder`. Entries for all users need administrator rights and ask through UAC. The entry itself is never
-  deleted, and virus protection has no switch.
-- **Startup, at certain times.** Lists the tasks in Task Scheduler that start another maker's program by themselves and
-  have run before, with when they do. Tasks under `\Microsoft\` are never listed. A switch turns the task off or on
-  with `schtasks.exe /Change`, as administrator, and never deletes it. What brings security updates for a browser,
-  belongs to the graphics driver or to virus protection has no switch.
 - **Privacy page.** For the signed-in user, with the values Windows' Settings writes, never a policy, and
   only after a preview of what happens, what it brings and what is lost: `RestrictImplicitTextCollection`,
   `RestrictImplicitInkCollection` and `TrainedDataStore\HarvestContacts` in

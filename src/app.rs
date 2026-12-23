@@ -265,7 +265,7 @@ enum Page {
 impl Page {
     /// The page of a name such as "Settings" or "Privacy".
     fn named(name: &str) -> Option<Page> {
-        let areas = [Area::Folders, Area::Startup, Area::Privacy].map(|area| (format!("{area:?}"), Page::Tidy(area)));
+        let areas = [Area::Folders, Area::Privacy].map(|area| (format!("{area:?}"), Page::Tidy(area)));
         let pages = [Page::Settings, Page::Usb, Page::Devices, Page::Changes].map(|page| (format!("{page:?}"), page));
         pages.into_iter().chain(areas).find(|(known, _)| known == name).map(|(_, page)| page)
     }

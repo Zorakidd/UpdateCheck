@@ -20,8 +20,8 @@ A debug build never updates itself or registers with Windows startup on its own,
 reminder on its first start; the footer switch still works. For testing the window without disturbing the
 desktop, `UPDATE_CHECK_WINDOW_POS=x,y` opens it at that position without taking the focus (for example
 `-20000,-20000`, off screen), `UPDATE_CHECK_DATA` uses a different state file and `UPDATE_CHECK_TAB`
-opens a tab by its name (`Apps`, `PC info`), or a page: `Settings`, `Changes`, `Startup`, `Privacy`, `Devices`,
-`Usb`, or `Folders` in the developer build.
+opens a tab by its name (`Apps`, `PC info`), or a page: `Settings`, `Changes`, `Privacy`, `Devices`, `Usb`,
+or `Folders` in the developer build.
 
 `UPDATE_CHECK_SANDBOX=<folder>` lets a debug build try out turning things off without touching the PC
 (`src/sandbox.rs`). HKEY_CURRENT_USER is then a registry file in that folder, filled once with the keys the app
@@ -60,9 +60,9 @@ and all others through `load_dlls_from_system32_only` in [system.rs](src/system.
 ## How turning off and cleaning up works
 
 - [tidy.rs](src/tidy.rs) holds the areas: Free up space and Firewall, which the checklist shows on their steps, and
-  Startup, Privacy and the developer build's Big folders, which have a page each. An area reads its items from a
-  module of its own, such as [schedule.rs](src/schedule.rs) or [firewall.rs](src/firewall.rs), and
-  [tidy_page.rs](src/app/tidy_page.rs) draws all the pages.
+  Privacy and the developer build's Big folders, which have a page each. An area reads its items from a module of
+  its own, such as [options.rs](src/options.rs) or [firewall.rs](src/firewall.rs), and
+  [tidy_page.rs](src/app/tidy_page.rs) draws the pages.
 - A click only asks. `tidy::points` writes the question: what happens, what it brings, what you lose, the way
   back or that there is none, and whether Windows will ask for permission. `tidy::run` does it in the background.
 - Everything goes through the journal in [changes.rs](src/changes.rs), which keeps the exact earlier value before

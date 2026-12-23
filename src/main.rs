@@ -7,7 +7,6 @@
 mod app;
 mod applog;
 mod apps;
-mod autostart;
 mod changes;
 mod cleanup;
 mod devices;
@@ -22,7 +21,6 @@ mod pcinfo;
 mod pending;
 mod programs;
 mod sandbox;
-mod schedule;
 mod services;
 mod setup;
 mod startup;
