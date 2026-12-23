@@ -87,22 +87,35 @@ fn is_set_in(places: &Places) -> bool {
 }
 
 /// Gives every account its settings and takes away the sign-in entries, as Steam does when its box is unticked,
-/// together with what Task Manager noted for them, which would keep the entry off once Steam wrote it again.
-fn set_in(places: &Places) -> Result<(), String> {
+/// together with what Task Manager noted for them, which would keep the entry off once Steam wrote it again. It goes
+/// on past what fails, and returns that if something else was changed. An error means that nothing was.
+fn set_in(places: &Places) -> Result<Option<String>, String> {
     let steam = places.steam.as_ref().ok_or("Steam isn't installed for this account.")?;
     let files = account_files(steam);
     if files.is_empty() {
         return Err("Sign in to Steam once first, so that there are settings to change.".to_owned());
     }
+    let (mut changed, mut failed) = (false, Vec::new());
     for file in &files {
-        write_settings(file).map_err(|error| format!("Couldn't change {}: {error}", file.display()))?;
+        match write_settings(file) {
+            Ok(written) => changed |= written,
+            Err(error) => failed.push(format!("Couldn't change {}: {error}", file.display())),
+        }
     }
     for (value, _) in startup_entries(places) {
-        system::delete_reg_value(Hive::CurrentUser, &places.run, &value)
-            .and_then(|()| system::delete_reg_value(Hive::CurrentUser, &places.approved, &value))
-            .map_err(|error| format!("Couldn't stop Steam from starting with Windows: {error}"))?;
+        let removed = system::delete_reg_value(Hive::CurrentUser, &places.run, &value).and_then(|()| {
+            changed = true;
+            system::delete_reg_value(Hive::CurrentUser, &places.approved, &value)
+        });
+        if let Err(error) = removed {
+            failed.push(format!("Couldn't stop Steam from starting with Windows: {error}"));
+        }
     }
-    Ok(())
+    match failed.is_empty() {
+        true => Ok(None),
+        false if changed => Ok(Some(format!("{}\n\nThe rest is changed.", failed.join("\n")))),
+        false => Err(failed.join("\n")),
+    }
 }
 
 pub fn is_set() -> bool {
@@ -111,7 +124,7 @@ pub fn is_set() -> bool {
 
 /// Closes Steam if it is open, the way its Exit does, changes the settings, and opens it again in the
 /// notification area, where it starts.
-pub fn set() -> Result<(), String> {
+pub fn set() -> Result<Option<String>, String> {
     let places = windows();
     let steam = places.steam.clone().ok_or("Steam isn't installed for this account.")?;
     let exe = steam.join("steam.exe").display().to_string();
@@ -133,8 +146,9 @@ pub fn set() -> Result<(), String> {
     result
 }
 
-/// Gives the file every setting's value. The new text replaces the file whole, so it is never half written.
-fn write_settings(file: &Path) -> io::Result<()> {
+/// Gives the file every setting's value, and returns whether it had others. The new text replaces the file whole, so
+/// it is never half written.
+fn write_settings(file: &Path) -> io::Result<bool> {
     let text = std::fs::read(file)?;
     let changed = with_settings(&text).map_err(|Unexpected| {
         io::Error::new(
@@ -143,13 +157,14 @@ fn write_settings(file: &Path) -> io::Result<()> {
         )
     })?;
     if changed == text {
-        return Ok(());
+        return Ok(false);
     }
     let new = file.with_extension("vdf.new");
     std::fs::write(&new, &changed)?;
     std::fs::rename(&new, file).inspect_err(|_| {
         let _ = std::fs::remove_file(&new);
-    })
+    })?;
+    Ok(true)
 }
 
 // --- The file -------------------------------------------------------------------------------------------------
@@ -444,7 +459,7 @@ mod tests {
         system::create_reg_binary(USER, &places.approved, "Steam", &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
         assert!(!is_set_in(&places));
 
-        set_in(&places).unwrap();
+        assert_eq!(set_in(&places), Ok(None));
         assert!(is_set_in(&places));
         for account in &accounts {
             assert_eq!(std::fs::read_to_string(account.join(LOCAL_CONFIG)).unwrap(), SET);
@@ -464,6 +479,14 @@ mod tests {
         std::fs::create_dir_all(&new).unwrap();
         std::fs::write(new.join("localconfig.vdf"), STEAM_DEFAULTS).unwrap();
         assert!(!is_set_in(&places));
+
+        // One account's file that can't be changed doesn't keep the others from it, and is told apart from nothing
+        // having been changed.
+        std::fs::write(accounts[0].join(LOCAL_CONFIG), "not Steam's").unwrap();
+        let failed = set_in(&places).unwrap().unwrap();
+        assert!(failed.contains("874967131") && failed.ends_with("The rest is changed."), "{failed}");
+        assert_eq!(std::fs::read_to_string(new.join("localconfig.vdf")).unwrap(), SET);
+        assert!(set_in(&places).unwrap_err().contains("874967131"));
 
         std::fs::remove_dir_all(&steam).unwrap();
         system::delete_reg_tree(USER, root).unwrap();

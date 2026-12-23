@@ -114,6 +114,7 @@ impl Tweak {
     }
 
     pub fn set(self) -> Result<(), String> {
+        let mut failed = None;
         let lasting = match self {
             Tweak::ShortcutArrows => {
                 hide_shortcut_arrows()?;
@@ -123,7 +124,7 @@ impl Tweak {
                 )
             }
             Tweak::Steam => {
-                steam::set()?;
+                failed = steam::set()?;
                 "Steam's own settings turn each of them back on.".to_owned()
             }
             Tweak::DarkMode | Tweak::SearchLabel | Tweak::TaskView => {
@@ -133,8 +134,9 @@ impl Tweak {
                 return Ok(());
             }
         };
+        // Written down even if a part of it failed.
         changes::journal().note(self.done(), self.note(), &lasting);
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 }
 
