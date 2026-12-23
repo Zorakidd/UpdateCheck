@@ -679,6 +679,12 @@ impl App {
         self.tidy_focus_gained();
     }
 
+    /// Whether the window is minimized, so nobody sees what a page shows.
+    fn minimized(&self) -> bool {
+        self.ctx.input(|input| input.viewport().minimized == Some(true))
+    }
+
+    /// Consoles are watched while the window is minimized too: whether a command failed can't be seen afterwards.
     fn poll_consoles(&mut self) {
         let mut done = Vec::new();
         self.consoles.retain_mut(|console| {

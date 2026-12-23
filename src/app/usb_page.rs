@@ -180,6 +180,10 @@ impl App {
         }
         // Coming back is a new start: the drive may hold new files since, so it is confirmed again.
         self.usb.unconfirm();
+        self.watch_drives();
+    }
+
+    fn watch_drives(&mut self) {
         // Started before the drives are listed, so nothing plugged in meanwhile is missed.
         self.usb.watch = Some(Watch::start(&self.ctx, "usb-watch", POLL, drive_reader()));
         self.load_drives();
@@ -203,14 +207,18 @@ impl App {
     }
 
     /// Lists the drives again once one was plugged in or out. A change during a listing or a reset is left for
-    /// when it is done.
+    /// when it is done. Nothing is watched while the window is minimized; once it is back, they are listed again.
     pub(super) fn usb_poll(&mut self) {
-        if self.page != Page::Usb {
+        if self.page != Page::Usb || self.minimized() {
             self.usb.watch = None;
             return;
         }
         let page = &self.usb;
         if page.reset.is_some() || page.loading.is_some() {
+            return;
+        }
+        if page.watch.is_none() {
+            self.watch_drives();
             return;
         }
         if page.watch.as_ref().is_some_and(|watch| watch.changed().is_some()) {

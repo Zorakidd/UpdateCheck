@@ -76,14 +76,19 @@ impl App {
     }
 
     /// Lists the devices again once one was plugged in or out, and every few seconds while the window has the
-    /// focus. A change during a listing is left for when it is done.
+    /// focus. A change during a listing is left for when it is done. Nothing is watched while the window is
+    /// minimized; once it is back, they are listed again.
     pub(super) fn devices_poll(&mut self) {
-        if self.page != Page::Devices {
+        if self.page != Page::Devices || self.minimized() {
             self.devices.watch = None;
             return;
         }
         let page = &self.devices;
         if page.loading.is_some() {
+            return;
+        }
+        if page.watch.is_none() {
+            self.devices_visited();
             return;
         }
         let plugged = page.watch.as_ref().is_some_and(|watch| watch.changed().is_some());
