@@ -256,9 +256,9 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   version only after checking it against the SHA-256 digest GitHub publishes for the download.
 - **Files.** `UpdateCheck` in the user's Downloads folder (the known folder, wherever it was moved) holds
   `state.json` (the checklist), `changes.json` (what the app changed, with the exact values from before, for
-  the Changes page), `update-check.log` (warnings and errors), `removed-apps.log` (what the Apps tab removed)
-  and `startup-apps.txt` (the startup apps it turned off). The logs are kept to about 1 MB and 256 KB, with
-  the previous log beside each as `.log.1`.
+  the Changes page), `window.json` (where the window was last), `update-check.log` (warnings and errors),
+  `removed-apps.log` (what the Apps tab removed) and `startup-apps.txt` (the startup apps it turned off). The
+  logs are kept to about 1 MB and 256 KB, with the previous log beside each as `.log.1`.
 - **Free up space.** Deletes for good, after a question, and only in these folders: what nothing has created, changed
   or opened in the account's temp folder for a day, what hasn't changed for a week in `%LOCALAPPDATA%\CrashDumps`,
   `%APPDATA%\Code\Crashpad\reports` and `%APPDATA%\Code\CachedExtensionVSIXs`, and, while Spotify is closed, its

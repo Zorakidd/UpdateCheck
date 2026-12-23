@@ -7,6 +7,7 @@ mod changes_page;
 mod checklist;
 mod devices_page;
 mod info_tab;
+mod place;
 mod settings;
 mod setup_tab;
 mod tidy_page;
@@ -39,6 +40,7 @@ use apps_tab::AppsPage;
 use changes_page::ChangesPage;
 use devices_page::DevicesPage;
 use info_tab::InfoPage;
+use place::Place;
 use settings::SettingsPage;
 use setup_tab::SetupPage;
 use tidy_page::TidyPage;
@@ -77,18 +79,25 @@ pub fn restart_requested() -> bool {
 
 /// Show the window until it is closed.
 pub fn open_window(state: State, path: PathBuf, reminder: bool) -> Result<(), String> {
+    let test = std::env::var("UPDATE_CHECK_WINDOW_POS").ok();
+    let position = test.as_deref().and_then(test_position);
+    // Where a test puts the window is neither where it was last nor to be remembered.
+    let place_file = position.is_none().then(|| path.with_file_name("window.json"));
+    let place = place_file.as_deref().and_then(Place::load).filter(Place::within_reach);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(system::TITLE)
         .with_app_id(system::APP_NAME)
-        .with_inner_size([560.0, system::window_height(700.0)])
+        .with_inner_size(place.map_or_else(|| [560.0, system::window_height(700.0)], Place::size))
         .with_min_inner_size([460.0, 520.0]);
     match eframe::icon_data::from_png_bytes(ICON) {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(error) => applog::warning("window", format!("Couldn't read the window's icon: {error}")),
     }
-    let position = test_position();
     if let Some(position) = position {
-        viewport = viewport.with_position(position).with_active(false);
+        viewport = viewport.with_position(position);
+    }
+    if test.is_some() {
+        viewport = viewport.with_active(false);
     }
     // The integrated GPU where there are two: the window is a list of cards, and waking a gaming GPU for it
     // would cost a laptop's battery for nothing.
@@ -116,7 +125,7 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool) -> Result<(), St
     };
     let options = eframe::NativeOptions {
         viewport,
-        centered: position.is_none(),
+        centered: position.is_none() && place.is_none(),
         wgpu_options,
         // Segoe UI and egui's own fonts cover the window's text; looking through every installed font for
         // more would only slow the start.
@@ -127,17 +136,26 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool) -> Result<(), St
         system::APP_NAME,
         options,
         Box::new(move |creation| {
+            // Moved in pixels while it is still hidden. The options above would count in points of whichever screen
+            // Windows creates the window on.
+            if let (Some(place), Some(window)) = (place, creation.winit_window())
+                && let Ok(mut corner) = window.outer_position()
+            {
+                (corner.x, corner.y) = (place.x, place.y);
+                window.set_outer_position(corner);
+            }
             ui::install(&creation.egui_ctx);
-            Ok(Box::new(App::new(creation.egui_ctx.clone(), state, path, reminder)))
+            let mut app = App::new(creation.egui_ctx.clone(), state, path, reminder);
+            app.place_file = place_file;
+            Ok(Box::new(app))
         }),
     )
     .map_err(|error| error.to_string())
 }
 
-/// Where a test puts the window, such as off the screen, from UPDATE_CHECK_WINDOW_POS="x,y". It then
-/// doesn't take the focus either.
-fn test_position() -> Option<egui::Pos2> {
-    let text = std::env::var("UPDATE_CHECK_WINDOW_POS").ok()?;
+/// Where a test puts the window, such as off the screen, from UPDATE_CHECK_WINDOW_POS="x,y". With anything else in
+/// it, the window opens where it was last. It doesn't take the focus either way.
+fn test_position(text: &str) -> Option<egui::Pos2> {
     let (x, y) = text.split_once(',')?;
     Some(pos2(x.trim().parse().ok()?, y.trim().parse().ok()?))
 }
@@ -427,6 +445,9 @@ pub struct App {
     ctx: egui::Context,
     state: State,
     path: PathBuf,
+    /// Where the window was when the last frame was drawn, and the file to keep that in, but for a test.
+    place: Option<Place>,
+    place_file: Option<PathBuf>,
     page: Page,
     tab: Tab,
     search: Arc<SharedSearch>,
@@ -508,6 +529,8 @@ impl App {
             ctx,
             state,
             path,
+            place: None,
+            place_file: None,
             page: Page::Main,
             tab: Tab::Checklist,
             search,
@@ -1289,6 +1312,11 @@ impl eframe::App for App {
         self.usb_poll();
         self.devices_poll();
 
+        // Read first: egui's own lock is held while it hands out the input.
+        let (pixels_per_point, zoom) = (ctx.pixels_per_point(), ctx.zoom_factor());
+        let place = ctx.input(|input| Place::of(input.viewport(), pixels_per_point, zoom));
+        self.place = place.or(self.place);
+
         let focused = ctx.input(|input| input.focused);
         if focused != self.focused {
             self.focused = focused;
@@ -1369,6 +1397,11 @@ impl eframe::App for App {
         while let Some(task) = self.autostart_change.take() {
             let result = task.receiver.recv().ok();
             self.autostart_changed(result);
+        }
+        if let (Some(place), Some(file)) = (self.place, &self.place_file)
+            && let Err(error) = place.save(file)
+        {
+            applog::warning("window", format!("Couldn't keep where the window was: {error}"));
         }
     }
 }

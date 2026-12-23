@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0};
 use windows_sys::Win32::Globalization::{CP_OEMCP, MultiByteToWideChar};
+use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Diagnostics::Debug::{
     FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS, FormatMessageW,
@@ -1328,6 +1329,13 @@ pub fn user_is_busy() -> bool {
 pub fn message_box(text: &str, flags: u32) -> i32 {
     // SAFETY: Both temporary texts end with a zero and live until the call returns, and the owner window may be null.
     unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(TITLE).as_ptr(), flags) }
+}
+
+/// Whether any part of the area, in pixels of the desktop, is on a screen.
+pub fn on_a_screen(left: i32, top: i32, right: i32, bottom: i32) -> bool {
+    let area = RECT { left, top, right, bottom };
+    // SAFETY: The call only reads the local area it is given.
+    !unsafe { MonitorFromRect(&area, MONITOR_DEFAULTTONULL) }.is_null()
 }
 
 /// The window's height in points: as designed, or less on a small screen.
