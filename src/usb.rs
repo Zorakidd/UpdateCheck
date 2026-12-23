@@ -122,27 +122,32 @@ fn from_an_installer(label: &str) -> bool {
         || ["CCCOMA_", "ESD-", "ESD_", "UEFI_NTFS", "VENTOY", "VTOYEFI"].iter().any(|start| label.starts_with(start))
 }
 
-/// The name suggested for the drive: the one it has, unless that says nothing about it once it is empty, or else
-/// its maker's, as many whole words of it as fit.
-pub fn default_label(disk: &Disk, file_system: FileSystem) -> String {
-    let own = disk
-        .volumes
-        .iter()
-        .filter(|volume| !from_an_installer(&volume.label) && !telling_words(&volume.label).is_empty())
-        .map(|volume| clean_label(&volume.label, file_system))
-        .find(|label| !label.is_empty());
-    if let Some(own) = own {
-        return own;
-    }
+/// As many whole words as the file system has room for. A first word that is too long by itself is cut.
+fn whole_words<'a>(words: impl IntoIterator<Item = &'a str>, file_system: FileSystem) -> String {
     let mut name = String::new();
-    for word in telling_words(&disk.model) {
+    for word in words {
         let longer = if name.is_empty() { word.to_owned() } else { format!("{name} {word}") };
         if !name.is_empty() && longer.len() > file_system.label_limit() {
             break;
         }
         name = longer;
     }
-    let name = clean_label(&name, file_system);
+    clean_label(&name, file_system)
+}
+
+/// The name suggested for the drive: the one it has, unless that says nothing about it once it is empty, or else
+/// its maker's.
+pub fn default_label(disk: &Disk, file_system: FileSystem) -> String {
+    let own = disk
+        .volumes
+        .iter()
+        .filter(|volume| !from_an_installer(&volume.label) && !telling_words(&volume.label).is_empty())
+        .map(|volume| whole_words(volume.label.split_whitespace(), file_system))
+        .find(|label| !label.is_empty());
+    if let Some(own) = own {
+        return own;
+    }
+    let name = whole_words(telling_words(&disk.model), file_system);
     if !name.is_empty() {
         return name;
     }
@@ -473,6 +478,8 @@ mod tests {
         };
         let (exfat, ntfs, fat32) = (FileSystem::ExFat, FileSystem::Ntfs, FileSystem::Fat32);
         assert_eq!(named("My stick!", "SanDisk Ultra", fat32), "MY STICK");
+        assert_eq!(named("Corsair Voyager", "Corsair Voyager 3.0", exfat), "Corsair");
+        assert_eq!(named("Corsair Voyager", "Corsair Voyager 3.0", ntfs), "Corsair Voyager");
         // A name it was given says more than its maker, but not one like these.
         for label in ["", "USB", "NO NAME", "New Volume", "ESD-USB", "CCCOMA_X64FRE_EN-US_DV9", "Ventoy"] {
             assert_eq!(named(label, "SanDisk Ultra USB 3.0", ntfs), "SanDisk Ultra", "{label}");
