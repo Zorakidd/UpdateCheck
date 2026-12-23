@@ -325,11 +325,6 @@ pub fn start_of(name: &str) -> Option<Start> {
     }
 }
 
-/// Whether the task, by its full path, is enabled: none where it isn't there.
-pub fn task_enabled(path: &str) -> Option<bool> {
-    tasks_enabled(&[path.to_owned()]).pop().flatten()
-}
-
 /// Runs the script for the plans as administrator, or, in a sandbox, only writes down what it would have done.
 fn run(plans: &[Plan], timeout: Duration) -> Result<Ran, String> {
     if !sandbox::on() {

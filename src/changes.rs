@@ -72,14 +72,53 @@ pub struct Change {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Undo {
     Possible,
-    /// Undone here already.
+    /// Undone here, or everything is back as it was some other way, as when Settings changed it back.
     Done,
-    /// Nothing it did is still there, as when Settings changed it back.
+    /// Nothing it did is still there, and something else is in its place.
     Over,
     Never,
 }
 
-fn now_of(step: &Step) -> Option<Step> {
+/// Whether each change can be undone, which asks Windows for what is there now.
+pub fn undo_states(changes: &[Change]) -> Vec<Undo> {
+    let open = |change: &&Change| change.undone.is_none();
+    let steps: Vec<&Step> = changes.iter().filter(open).flat_map(|change| &change.steps).collect();
+    let mut now = now_of(&steps).into_iter();
+    let state = |change: &Change| {
+        if change.undone.is_some() {
+            return Undo::Done;
+        }
+        let now: Vec<Option<Step>> = now.by_ref().take(change.steps.len()).collect();
+        let mut steps = change.steps.iter().zip(now.iter().map(Option::as_ref));
+        if change.steps.is_empty() {
+            Undo::Never
+        } else if steps.clone().any(|(step, now)| step.stands(now)) {
+            Undo::Possible
+        } else if steps.all(|(step, now)| step.is_back(now)) {
+            Undo::Done
+        } else {
+            Undo::Over
+        }
+    };
+    changes.iter().map(state).collect()
+}
+
+/// What is there now in the place of each step, None where there is nothing like it anymore. Task Scheduler is
+/// asked once for all the tasks.
+fn now_of(steps: &[&Step]) -> Vec<Option<Step>> {
+    let paths: Vec<String> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Task { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut tasks = services::tasks_enabled(&paths).into_iter();
+    steps.iter().map(|step| there_now(step, || tasks.next().flatten())).collect()
+}
+
+/// `task` says whether the step's task is enabled now.
+fn there_now(step: &Step, mut task: impl FnMut() -> Option<bool>) -> Option<Step> {
     match step {
         Step::Registry { key, value, before, .. } => Some(Step::Registry {
             key: key.clone(),
@@ -92,7 +131,7 @@ fn now_of(step: &Step) -> Option<Step> {
             Some(Step::Service { name: name.clone(), before: *before, after })
         }
         Step::Task { path, before, .. } => {
-            let after = services::task_enabled(path)?;
+            let after = task()?;
             Some(Step::Task { path: path.clone(), before: *before, after })
         }
         // None once it is removed.
@@ -101,11 +140,23 @@ fn now_of(step: &Step) -> Option<Step> {
 }
 
 impl Step {
-    /// Whether what the step left is still there. Something else set since then is left as it is.
-    fn stands(&self) -> bool {
+    /// Whether what the step left is still there, by what is there `now`. Something else set since then is left as
+    /// it is.
+    fn stands(&self, now: Option<&Step>) -> bool {
         match self {
-            Step::Firewall { .. } => now_of(self).is_none(),
-            _ => now_of(self).as_ref() == Some(self),
+            Step::Firewall { .. } => now.is_none(),
+            _ => now == Some(self),
+        }
+    }
+
+    /// Whether the step's place holds again what it held before the change.
+    fn is_back(&self, now: Option<&Step>) -> bool {
+        match now {
+            Some(Step::Registry { before, after, .. }) => before == after,
+            Some(Step::Service { before, after, .. }) => before == after,
+            Some(Step::Task { before, after, .. }) => before == after,
+            Some(now @ Step::Firewall { .. }) => now == self,
+            None => false,
         }
     }
 
@@ -152,17 +203,9 @@ impl Step {
 }
 
 impl Change {
-    /// Whether it can be undone, which asks Windows for what is there now.
+    /// Whether it can be undone, as `undo_states` says of several.
     pub fn undo_state(&self) -> Undo {
-        if self.undone.is_some() {
-            Undo::Done
-        } else if self.steps.is_empty() {
-            Undo::Never
-        } else if self.steps.iter().any(Step::stands) {
-            Undo::Possible
-        } else {
-            Undo::Over
-        }
+        undo_states(std::slice::from_ref(self)).pop().unwrap_or(Undo::Never)
     }
 
     /// Whether undoing it takes administrator rights.
@@ -427,9 +470,21 @@ impl Journal {
         if change.undone.is_some() {
             return Err("It is undone already.".to_owned());
         }
-        let (standing, other): (Vec<&Step>, Vec<&Step>) = change.steps.iter().partition(|step| step.stands());
+        let now = now_of(&change.steps.iter().collect::<Vec<_>>());
+        // Steps back at what they were before count as undone; others were changed to something new.
+        let (mut standing, mut changed) = (Vec::new(), 0);
+        for (step, now) in change.steps.iter().zip(&now) {
+            if step.stands(now.as_ref()) {
+                standing.push(step);
+            } else if !step.is_back(now.as_ref()) {
+                changed += 1;
+            }
+        }
         if standing.is_empty() {
-            return Err("There is nothing to undo: it was changed again since.".to_owned());
+            return Err(match changed {
+                0 => "There is nothing to undo: everything is as it was before.".to_owned(),
+                _ => "There is nothing to undo: it was changed again since.".to_owned(),
+            });
         }
         // First what Windows may refuse, so a "no" there leaves the whole change as it was.
         let admin: Vec<&Step> = standing.iter().copied().filter(|step| machine::needs_admin(step)).collect();
@@ -450,8 +505,6 @@ impl Journal {
                 change.undone = Some(state::local_now());
             }
         });
-        // Steps back at what they were before count as undone; others were changed to something new.
-        let changed = other.iter().filter(|step| !is_back(step)).count();
         Ok(match changed {
             0 => "Undone. Everything is as it was before.".to_owned(),
             1 => "Undone, except for 1 setting that was changed again since.".to_owned(),
@@ -463,24 +516,13 @@ impl Journal {
 /// What is there now instead of what the steps were to bring about, without the places that hold what they held
 /// before. A place can also hold something else by now, set by Windows or another program in the meantime.
 fn what_changed(steps: &[Step]) -> Vec<Step> {
-    let changed = |step: &Step| match step {
+    let changed = |(step, now): (&Step, Option<Step>)| match step {
         // Removed or not, there is nothing between.
-        Step::Firewall { .. } => step.stands().then(|| step.clone()),
-        _ if is_back(step) => None,
-        _ => now_of(step),
+        Step::Firewall { .. } => step.stands(now.as_ref()).then(|| step.clone()),
+        _ if step.is_back(now.as_ref()) => None,
+        _ => now,
     };
-    steps.iter().filter_map(changed).collect()
-}
-
-/// Whether the step's place holds again what it held before the change.
-fn is_back(step: &Step) -> bool {
-    match now_of(step) {
-        Some(Step::Registry { before, after, .. }) => before == after,
-        Some(Step::Service { before, after, .. }) => before == after,
-        Some(Step::Task { before, after, .. }) => before == after,
-        Some(now @ Step::Firewall { .. }) => now == *step,
-        None => false,
-    }
+    steps.iter().zip(now_of(&steps.iter().collect::<Vec<_>>())).filter_map(changed).collect()
 }
 
 /// Does a step that needs no administrator, or with `back` undoes it. The others are up to `machine`.
@@ -586,6 +628,24 @@ mod tests {
         assert_eq!(list[0].undo_state(), Undo::Over);
         assert!(journal.undo(list[0].id).unwrap_err().contains("changed again"));
         assert_eq!([key.dword("A"), key.dword("B")], [Some(1); 2]);
+    }
+
+    #[test]
+    fn a_change_something_else_put_back_counts_as_undone() {
+        let (key, dir) = (TestKey::new("changes-back"), temp_dir("changes-back"));
+        let journal = journal_in(&dir);
+        system::create_reg_dword(Hive::CurrentUser, &key.0, "A", 1).unwrap();
+        assert!(all(journal.set("One", "", &[Set::dword(&key.0, "A", 0), Set::dword(&key.0, "B", 0)])).is_ok());
+        journal.note("Two", "", "Gone.");
+        assert!(all(journal.set("Three", "", &[Set::dword(&key.0, "C", 0)])).is_ok());
+        system::create_reg_dword(Hive::CurrentUser, &key.0, "A", 1).unwrap();
+        // One of two is back, and the other still stands.
+        let states = |journal: &Journal| undo_states(&journal.list().unwrap());
+        assert_eq!(states(&journal), [Undo::Possible, Undo::Never, Undo::Possible]);
+        system::delete_reg_value(Hive::CurrentUser, &key.0, "B").unwrap();
+        assert_eq!(states(&journal), [Undo::Possible, Undo::Never, Undo::Done]);
+        let id = journal.list().unwrap()[2].id;
+        assert!(journal.undo(id).unwrap_err().contains("as it was before"));
     }
 
     #[test]

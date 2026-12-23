@@ -23,15 +23,12 @@ pub(super) struct ChangesPage {
 }
 
 fn read() -> Result<Listed, String> {
-    let changes = changes::journal().list().map_err(|error| error.to_string())?;
-    Ok(changes
-        .into_iter()
-        .map(|mut change| {
-            let undo = change.undo_state();
-            change.detail = firewall::readable(&change.detail);
-            (change, undo)
-        })
-        .collect())
+    let mut changes = changes::journal().list().map_err(|error| error.to_string())?;
+    let states = changes::undo_states(&changes);
+    for change in &mut changes {
+        change.detail = firewall::readable(&change.detail);
+    }
+    Ok(changes.into_iter().zip(states).collect())
 }
 
 impl App {
