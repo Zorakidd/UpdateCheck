@@ -156,6 +156,45 @@ fn left_behind(
     programs
 }
 
+/// The text as it was meant. Some programs hand Windows their name as UTF-8 where it expects the older Windows-1252,
+/// and a dash or an umlaut then turns into two or three odd characters in the rule.
+pub fn readable(text: &str) -> String {
+    const CODES: [char; 32] = [
+        '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{2c6}',
+        '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}', '\u{8f}', '\u{90}', '\u{2018}', '\u{2019}',
+        '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}',
+        '\u{153}', '\u{9d}', '\u{17e}', '\u{178}',
+    ];
+    let byte = |char: char| match char as u32 {
+        code @ (0xA0..=0xFF) => Some(code as u8),
+        _ => CODES.iter().position(|code| *code == char).map(|at| 0x80 + at as u8),
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let mut result = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < chars.len() {
+        let length = match byte(chars[at]) {
+            Some(0xC2..=0xDF) => 2,
+            Some(0xE0..=0xEF) => 3,
+            Some(0xF0..=0xF4) => 4,
+            _ => 1,
+        };
+        let bytes: Option<Vec<u8>> =
+            chars.get(at..at + length).and_then(|part| part.iter().map(|c| byte(*c)).collect());
+        match bytes.and_then(|bytes| String::from_utf8(bytes).ok()) {
+            Some(meant) => {
+                result.push_str(&meant);
+                at += length;
+            }
+            None => {
+                result.push(chars[at]);
+                at += 1;
+            }
+        }
+    }
+    result
+}
+
 pub fn items() -> Vec<Item> {
     items_for(&left_behind(rules(), |file| programs::is_gone(Path::new(file))))
 }
@@ -166,7 +205,7 @@ fn items_for(programs: &BTreeMap<String, Vec<(String, String)>>) -> Vec<Item> {
         let count = rules.len();
         Some(Item {
             id: key.clone(),
-            name: rule.name,
+            name: readable(&rule.name),
             about: format!("Was in {}", deletable(&rule.program)?),
             fact: if count == 1 { "1 rule".to_owned() } else { format!("{count} rules") },
             control: Control::Remove,
@@ -352,6 +391,17 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!((items[0].name.as_str(), items[0].fact.as_str()), ("Old game", "2 rules"));
         assert!(items[0].recommended() && items[0].preview.admin && !items[0].preview.lasting);
+    }
+
+    #[test]
+    fn a_name_written_in_the_wrong_encoding_is_readable() {
+        assert_eq!(readable("Remote \u{e2}\u{20ac}\u{201c} help"), "Remote \u{2013} help");
+        assert_eq!(readable("M\u{c3}\u{bc}ller \u{2013} M\u{fc}ller"), "M\u{fc}ller \u{2013} M\u{fc}ller");
+        for fine in
+            ["Old game", "Caf\u{e9}", "\u{c0} la carte \u{2013} 5 \u{20ac}", "\u{e2}\u{20ac}", "\u{65e5}\u{672c}", ""]
+        {
+            assert_eq!(readable(fine), fine);
+        }
     }
 
     #[test]

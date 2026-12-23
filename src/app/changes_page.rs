@@ -7,7 +7,7 @@ use egui::{Id, Margin, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2}
 use super::{Action, App, Page, Task, finished};
 use crate::changes::{self, Change, Step, Undo};
 use crate::ui::{self, Look};
-use crate::{applog, state};
+use crate::{applog, firewall, state};
 
 type Listed = Vec<(Change, Undo)>;
 
@@ -175,7 +175,7 @@ fn change_row(ui: &mut Ui, change: &Change, state: Undo, undoing: bool, enabled:
             let color = if matches!(state, Undo::Possible | Undo::Never) { p.text } else { p.muted };
             ui::text(ui, &change.title, ui::bold(14.0), color);
             ui.add_space(2.0);
-            let text = format!("{} {}", change.at.format("%H:%M."), change.detail);
+            let text = format!("{} {}", change.at.format("%H:%M."), firewall::readable(&change.detail));
             ui::text(ui, text, ui::regular(12.0), p.muted);
             if let Some(lasting) = &change.lasting {
                 ui.add_space(2.0);
