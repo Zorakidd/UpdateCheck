@@ -132,6 +132,21 @@ pub fn load_dlls_from_system32_only() {
     unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
 }
 
+/// Gives memory back to Windows that was freed but that Windows' own allocator still keeps for the app. Worth it
+/// after something that needed a lot of it for a moment.
+pub fn give_memory_back() {
+    use windows_sys::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+    use windows_sys::Win32::System::SystemServices::{
+        HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+    };
+
+    let info = HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, Flags: 0 };
+    let size = size_of_val(&info);
+    // SAFETY: No heap means every heap of the process. `info` is the structure this request takes, with its size,
+    // and is only read during the call.
+    unsafe { HeapSetInformation(std::ptr::null_mut(), HeapOptimizeResources, (&raw const info).cast(), size) };
+}
+
 /// UTF-16 text that a Windows function handed out as a pointer to its first character.
 ///
 /// # Safety

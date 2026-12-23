@@ -149,7 +149,7 @@ struct Task<T> {
     receiver: Receiver<T>,
 }
 
-/// Wakes the window when the thread that holds it ends, whether it finished or failed.
+/// Wakes the window once the work of the thread that holds it is over, whether it finished or failed.
 struct Wake(egui::Context);
 
 impl Drop for Wake {
@@ -163,8 +163,9 @@ impl<T: Send + 'static> Task<T> {
         let (sender, receiver) = channel();
         let wake = Wake(ctx.clone());
         let started = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
-            let _wake = wake;
             let _ = sender.send(work());
+            drop(wake);
+            system::give_memory_back();
         });
         if let Err(error) = started {
             applog::error("window", format!("Couldn't start {name}: {error}"));
