@@ -146,8 +146,7 @@ pub fn set() -> Result<Option<String>, String> {
     result
 }
 
-/// Gives the file every setting's value, and returns whether it had others. The new text replaces the file whole, so
-/// it is never half written.
+/// Gives the file every setting's value, and returns whether it had others.
 fn write_settings(file: &Path) -> io::Result<bool> {
     let text = std::fs::read(file)?;
     let changed = with_settings(&text).map_err(|Unexpected| {
@@ -159,11 +158,7 @@ fn write_settings(file: &Path) -> io::Result<bool> {
     if changed == text {
         return Ok(false);
     }
-    let new = file.with_extension("vdf.new");
-    // A full drive leaves half a file behind.
-    std::fs::write(&new, &changed).and_then(|()| std::fs::rename(&new, file)).inspect_err(|_| {
-        let _ = std::fs::remove_file(&new);
-    })?;
+    crate::state::replace_file(file, &changed)?;
     Ok(true)
 }
 
@@ -463,7 +458,7 @@ mod tests {
         assert!(is_set_in(&places));
         for account in &accounts {
             assert_eq!(std::fs::read_to_string(account.join(LOCAL_CONFIG)).unwrap(), SET);
-            assert!(!account.join(r"config\localconfig.vdf.new").exists());
+            assert!(!account.join(r"config\localconfig.vdf.tmp").exists());
         }
         assert_eq!(std::fs::read_to_string(steam.join(r"userdata\ac").join(LOCAL_CONFIG)).unwrap(), "not Steam's");
         assert_eq!(system::reg_string(USER, &places.run, "Steam"), None);

@@ -547,13 +547,24 @@ pub fn save_json(value: &Value, path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_file_name(format!("{}.tmp", file_name(path)));
-    let mut file = std::fs::File::create(&temporary)?;
-    file.write_all(text.as_bytes())?;
-    // NTFS keeps the rename safe across a power cut, but not what is written: that has to be on the disk first.
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&temporary, path)
+    replace_file(path, text.as_bytes())
+}
+
+/// Replace the file whole: a crash, a power cut or a full disk midway leaves the previous one as it was.
+pub fn replace_file(path: &Path, content: &[u8]) -> io::Result<()> {
+    let new = path.with_file_name(format!("{}.tmp", file_name(path)));
+    // A full disk leaves half a file behind.
+    write_to_disk(&new, content).and_then(|()| std::fs::rename(&new, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&new);
+    })
+}
+
+/// Write `content` to `path` and return only once it is on the disk. NTFS keeps a rename that follows safe across
+/// a power cut, but not what was written before it.
+pub fn write_to_disk(path: &Path, content: &[u8]) -> io::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(content)?;
+    file.sync_all()
 }
 
 fn file_name(path: &Path) -> String {
@@ -760,6 +771,27 @@ pub mod tests {
         save(&state, &path).unwrap();
         assert_ne!(std::fs::metadata(&path).unwrap().modified().unwrap(), long_ago);
         assert_eq!(load(&path).unwrap(), state);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_replaced_stays_as_it_was() {
+        let dir = temp_dir("replace");
+        let (path, new) = (dir.join("list.txt"), dir.join("list.txt.tmp"));
+        replace_file(&path, b"before").unwrap();
+        // The new text can't be written, as on a full disk.
+        std::fs::create_dir(&new).unwrap();
+        assert!(replace_file(&path, b"after").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"before");
+        std::fs::remove_dir(&new).unwrap();
+        replace_file(&path, b"after").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"after");
+        assert!(!new.exists());
+
+        // Written, but it can't take the other one's place: nothing is left lying around.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(replace_file(&path, b"after").is_err());
+        assert!(path.is_dir() && !new.exists());
     }
 
     #[test]

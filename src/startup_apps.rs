@@ -182,7 +182,8 @@ fn write_record(places: &Places, keys: &BTreeSet<String>) -> io::Result<()> {
         std::fs::create_dir_all(folder)?;
     }
     let text: String = keys.iter().map(|key| format!("{key}\n")).collect();
-    std::fs::write(&places.record, text)
+    // Lost, the apps turned off here couldn't be turned on again.
+    crate::state::replace_file(&places.record, text.as_bytes())
 }
 
 fn set(places: &Places, entry: &Entry, on: bool) -> Set {

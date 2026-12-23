@@ -2,7 +2,7 @@
 //! release's .exe after checking it against the SHA-256 digest GitHub publishes for it.
 
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -248,7 +248,9 @@ fn install(asset: &Asset, exe: &Path) -> Result<(), String> {
         return Err(format!("the download of {} answered with HTTP status {}", asset.name, response.status));
     }
     verify(&response.body, asset)?;
-    let swapped = write_to_disk(&new, &response.body).map_err(|error| error.to_string()).and_then(|()| {
+    // Only once it is on the disk: a power cut just after the swap could otherwise leave a broken .exe in the app's
+    // place.
+    let swapped = state::write_to_disk(&new, &response.body).map_err(|error| error.to_string()).and_then(|()| {
         let _swapping = lock(&SWAPPING);
         // Windows won't overwrite or delete a running .exe, but it does allow renaming it.
         std::fs::rename(exe, &old).map_err(|error| error.to_string())?;
@@ -263,14 +265,6 @@ fn install(asset: &Asset, exe: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&new);
     }
     swapped
-}
-
-/// Write `content` to `path` and return only once it is on the disk. A power cut just after the swap could
-/// otherwise leave a broken .exe in the app's place.
-fn write_to_disk(path: &Path, content: &[u8]) -> io::Result<()> {
-    let mut file = std::fs::File::create(path)?;
-    file.write_all(content)?;
-    file.sync_all()
 }
 
 /// Reject a truncated, corrupted or non-executable download, and one that can't be checked.
