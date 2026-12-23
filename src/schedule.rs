@@ -334,8 +334,10 @@ fn item(task: &Task, now: NaiveDateTime) -> Item {
                 _ => format!("One program less that starts {when} without being asked."),
             },
             cost,
-            back: "The same switch here, or Undo under Changes. An update of the program may turn it on again too."
-                .to_owned(),
+            back:
+                "The same switch here, or Undo under Settings > Changes. An update of the program may turn it on again \
+                   too."
+                    .to_owned(),
             on: format!("Windows starts it by itself again, {when}."),
             lasting: false,
             admin: true,
@@ -378,7 +380,12 @@ pub fn run(items: &[Item], on: bool) -> Result<String, String> {
     }
     let detail = if on { "Windows starts this by itself again." } else { "Windows no longer starts this by itself." };
     changes::journal().apply(&format!("Turned {word} the scheduled task of {names}"), detail, steps)?;
-    Ok(format!("Turned {word} the schedule of {names}. Undo is under Changes."))
+    Ok(format!("Turned {word} the schedule of {names}. Undo is under Settings > Changes."))
+}
+
+/// Whether it is the id of a scheduled task, which is its full path, and not one of `autostart`.
+pub fn is_task(id: &str) -> bool {
+    id.starts_with('\\')
 }
 
 /// Whether the app ever turns the task, by its full path, on or off. The list of changes is a file any program of

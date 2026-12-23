@@ -175,14 +175,6 @@ pub struct Running {
     pub name: String,
     /// The memory it has for itself alone, in bytes.
     pub memory: u64,
-    /// How long it has kept a processor busy since it started, in hundreds of nanoseconds.
-    pub busy: u64,
-    /// Its session: 0 for services, another for each account signed in.
-    pub session: u32,
-    /// The one that started it, whose number may belong to another by now.
-    pub parent: u32,
-    /// When it started, in hundreds of nanoseconds.
-    pub started: u64,
 }
 
 /// Every program running, from one question to Windows, which takes about a millisecond.
@@ -221,18 +213,7 @@ pub fn running() -> Vec<Running> {
                 std::slice::from_raw_parts(entry.ImageName.Buffer, entry.ImageName.Length as usize / 2)
             }),
         };
-        // Windows' headers keep these to themselves: at bytes 24, 32 and 40 of the reserved part are when it started
-        // and the times spent in the program and in Windows for it.
-        let time = |from: usize| entry.Reserved1[from..from + 8].try_into().map_or(0, u64::from_le_bytes);
-        found.push(Running {
-            id: entry.UniqueProcessId as usize as u32,
-            name,
-            memory: entry.PrivatePageCount as u64,
-            busy: time(32) + time(40),
-            session: entry.SessionId,
-            parent: entry.Reserved2 as usize as u32,
-            started: time(24),
-        });
+        found.push(Running { id: entry.UniqueProcessId as usize as u32, name, memory: entry.PrivatePageCount as u64 });
         if entry.NextEntryOffset == 0 {
             break;
         }
@@ -357,7 +338,6 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         assert!(exe.file_name().unwrap().to_string_lossy().eq_ignore_ascii_case(&found.name));
         assert!((100_000..10_000_000_000).contains(&found.memory), "{}", found.memory);
-        assert!(found.session > 0 || found.busy > 0);
         assert!(same(&file_of(own).unwrap(), &exe));
     }
 

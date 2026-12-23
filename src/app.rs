@@ -9,7 +9,7 @@ mod devices_page;
 mod info_tab;
 mod settings;
 mod setup_tab;
-mod tidy_tab;
+mod tidy_page;
 mod usb_page;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -41,7 +41,7 @@ use devices_page::DevicesPage;
 use info_tab::InfoPage;
 use settings::SettingsPage;
 use setup_tab::SetupPage;
-use tidy_tab::TidyPage;
+use tidy_page::TidyPage;
 use usb_page::UsbPage;
 
 const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/window-icon.png"));
@@ -232,14 +232,13 @@ fn finished<T>(slot: &mut Option<Task<T>>) -> Option<Option<T>> {
 enum Tab {
     Checklist,
     Apps,
-    Tidy,
     Setup,
     Info,
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [Tab::Checklist, Tab::Apps, Tab::Tidy, Tab::Setup, Tab::Info];
-    const NAMES: [&str; 5] = ["Checklist", "Apps", "Tidy up", "Set up (beta)", "PC info"];
+    const ALL: [Tab; 4] = [Tab::Checklist, Tab::Apps, Tab::Setup, Tab::Info];
+    const NAMES: [&str; 4] = ["Checklist", "Apps", "Set up (beta)", "PC info"];
 
     fn name(self) -> &'static str {
         Tab::NAMES[Tab::ALL.iter().position(|tab| *tab == self).unwrap_or(0)]
@@ -253,14 +252,14 @@ enum Page {
     Usb,
     Devices,
     Changes,
-    /// An area of the Tidy up tab.
+    /// What can be tidied up in an area that has a page of its own.
     Tidy(Area),
 }
 
 impl Page {
     /// The page of a name such as "Settings" or "Privacy".
     fn named(name: &str) -> Option<Page> {
-        let areas = Area::ALL.into_iter().map(|area| (format!("{area:?}"), Page::Tidy(area)));
+        let areas = [Area::Folders, Area::Startup, Area::Privacy].map(|area| (format!("{area:?}"), Page::Tidy(area)));
         let pages = [Page::Settings, Page::Usb, Page::Devices, Page::Changes].map(|page| (format!("{page:?}"), page));
         pages.into_iter().chain(areas).find(|(known, _)| known == name).map(|(_, page)| page)
     }
@@ -357,7 +356,6 @@ enum Action {
     AskRemoveApps(Vec<apps::App>),
     AskUndoChange(Box<changes::Change>),
     AskTidy(Area, Vec<tidy::Item>, bool),
-    AskTempFiles,
 }
 
 /// A console a step's Open button started, such as the one running `winget upgrade --all`.
@@ -432,7 +430,6 @@ pub struct App {
     checked_at: Option<Instant>,
     storage: Option<(String, u64, u64)>,
     registry: Registry,
-    temp: checklist::TempFiles,
     /// Whether the app starts with Windows, or is about to while a change is made.
     autostart: bool,
     /// The change to starting with Windows being made, and whether it turns it on. Task Scheduler can take a
@@ -513,7 +510,6 @@ impl App {
             checked_at: None,
             storage: system::system_drive_space(),
             registry: Registry::read(),
-            temp: checklist::TempFiles::default(),
             autostart: system::autostart_enabled(),
             autostart_change: None,
             autostart_next: None,
@@ -572,10 +568,10 @@ impl App {
             self.drivers.refresh(recheck);
         }
         // Walking the temp folder takes a while, so only when the other lookups run again too.
-        if ids.iter().any(|id| id == state::STORAGE_STEP) && (recheck || !self.temp.looked_at()) {
-            self.measure_temp_files();
+        if ids.iter().any(|id| id == state::STORAGE_STEP) && (recheck || !self.looked_at(Area::Space)) {
+            self.look_at(Area::Space);
         }
-        if ids.iter().any(|id| id == state::FIREWALL_STEP) && (recheck || self.left_in_firewall().is_none()) {
+        if ids.iter().any(|id| id == state::FIREWALL_STEP) && (recheck || !self.looked_at(Area::Firewall)) {
             self.look_at(Area::Firewall);
         }
         self.pending.refresh(ids.iter().map(String::as_str), recheck);
@@ -591,7 +587,7 @@ impl App {
             setup_tab::SETUP => self.look_at_pc(),
             state::STORAGE_STEP => {
                 self.storage = system::system_drive_space();
-                self.measure_temp_files();
+                self.look_at(Area::Space);
             }
             pending::WINDOWS_UPDATE | pending::DRIVERS => {
                 // Both are counted from one search, which installing either may have changed.
@@ -792,7 +788,6 @@ impl App {
         match tab {
             Tab::Checklist => {}
             Tab::Apps => self.apps_visited(),
-            Tab::Tidy => self.tidy_visited(),
             Tab::Setup => self.setup_visited(),
             Tab::Info => {
                 self.info_visited();
@@ -814,8 +809,8 @@ impl App {
 
     fn go_back(&mut self) {
         match self.page {
-            Page::Usb => self.show_page(Page::Settings),
-            Page::Settings | Page::Devices | Page::Changes | Page::Tidy(_) => self.show_tab(self.tab),
+            Page::Usb | Page::Changes => self.show_page(Page::Settings),
+            Page::Settings | Page::Devices | Page::Tidy(_) => self.show_tab(self.tab),
             Page::Main => {}
         }
     }
@@ -823,10 +818,6 @@ impl App {
     fn open_step(&mut self, id: &str) {
         if id == state::APPS_STEP {
             self.show_tab(Tab::Apps);
-            return;
-        }
-        if id == state::FIREWALL_STEP {
-            self.show_page(Page::Tidy(Area::Firewall));
             return;
         }
         let Some(step) = self.state.steps.iter().find(|step| step.id == id) else { return };
@@ -890,7 +881,6 @@ impl App {
                 self.save();
             }
             Action::OpenStep(id) => self.open_step(&id),
-            Action::AskTempFiles => self.ask_temp_files(),
             Action::OpenDriver { vendor, url } => self.open_driver(vendor, &url),
             Action::Tab(tab) => self.show_tab(tab),
             Action::Page(page) => self.show_page(page),
@@ -1000,11 +990,8 @@ impl App {
                 }
             }
             Dialog::Tidy { area, items, on } => {
-                match answer {
-                    // From the checklist, which shows how it goes at its own step.
-                    Some(0) if area == Area::Space && self.page == Page::Main => self.delete_temp_files(),
-                    Some(0) => self.start_tidying(area, items, on),
-                    _ => {}
+                if answer == Some(0) {
+                    self.start_tidying(area, items, on);
                 }
             }
         }
@@ -1085,7 +1072,7 @@ impl App {
                 match self.tab {
                     Tab::Apps => self.apps_footer(ui),
                     Tab::Setup => self.setup_footer(ui),
-                    Tab::Checklist | Tab::Tidy | Tab::Info => self.footer_content(ui),
+                    Tab::Checklist | Tab::Info => self.footer_content(ui),
                 }
             });
         let rect = panel.response.rect;
@@ -1156,7 +1143,6 @@ impl App {
                     match (self.page, self.tab) {
                         (Page::Main, Tab::Checklist) => self.checklist(ui),
                         (Page::Main, Tab::Apps) => self.apps_tab(ui),
-                        (Page::Main, Tab::Tidy) => self.tidy_tab(ui),
                         (Page::Main, Tab::Setup) => self.setup_tab(ui),
                         (Page::Main, Tab::Info) => self.info_tab(ui),
                         (Page::Settings, _) => self.settings_page(ui),
@@ -1285,7 +1271,6 @@ impl eframe::App for App {
         self.drivers.collect();
         self.collect_apps();
         self.collect_setup();
-        self.collect_temp_files();
         self.collect_info();
         self.collect_settings();
         self.collect_autostart();
@@ -1470,7 +1455,7 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             }
         }
         Dialog::Tidy { area, items, on } => {
-            let (title, button) = tidy_tab::question(*area, items, *on);
+            let (title, button) = tidy_page::question(*area, items, *on);
             let lasting = !on && items.iter().any(|item| item.preview.lasting);
             DialogText {
                 title,

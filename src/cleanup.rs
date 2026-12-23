@@ -1,43 +1,45 @@
-//! What piles up on a PC by itself and may be deleted: the Space area of the Tidy up tab. Only folders named here
-//! are ever touched, only files that are no longer new, and nothing through a link. All of it is gone for
-//! good, and every item says so before.
+//! What piles up on a PC by itself and may be deleted: the checklist's Free up space. Only folders named here are
+//! ever touched, and nothing through a link. All of it is gone for good, and every item says so before.
+//!
+//! The developer build also shows the big folders to look through. Nothing in those is ever deleted.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Profile, FOLDERID_ProgramData,
-    FOLDERID_RoamingAppData, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW,
-    SHQUERYRBINFO, SHQueryRecycleBinW,
+    FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_RoamingAppData,
 };
 
 use crate::temp_files::{self, Age, Tally};
 use crate::tidy::{Control, Group, Item, Preview};
-use crate::{applog, changes, sandbox, system};
+use crate::{applog, changes, programs, sandbox, system};
+
+/// Whether this is the build for developers, which has more to look through.
+pub const DEVELOPER: bool = cfg!(feature = "developer");
 
 /// Less than this isn't worth a button.
 pub const WORTH_IT: u64 = 1024 * 1024;
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The items that aren't folders of `PLACES`.
+/// The item that isn't a folder of `PLACES`.
 const TEMP: &str = "temp";
-const RECYCLE_BIN: &str = "recycle-bin";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Base {
     Local,
-    LocalLow,
     Roaming,
     Profile,
     Downloads,
     ProgramData,
 }
 
-/// Where this account's programs keep what they need. A test and the sandbox have folders of their own.
+/// Where this account's programs keep what they need, and which are running. A test and the sandbox have folders of
+/// their own.
 struct Roots {
+    /// The files' names in lower case, such as "spotify.exe".
+    running: Vec<String>,
     local: Option<PathBuf>,
-    local_low: Option<PathBuf>,
     roaming: Option<PathBuf>,
     profile: Option<PathBuf>,
     downloads: Option<PathBuf>,
@@ -47,10 +49,13 @@ struct Roots {
 impl Roots {
     fn here() -> Roots {
         match sandbox::folder() {
-            Some(folder) => Roots::below(&folder.join("AppData")),
+            Some(folder) => Roots {
+                running: sandbox::pretended("running").into_iter().collect(),
+                ..Roots::below(&folder.join("AppData"))
+            },
             None => Roots {
+                running: programs::running().into_iter().map(|program| program.name.to_lowercase()).collect(),
                 local: system::known_folder(&FOLDERID_LocalAppData),
-                local_low: system::known_folder(&FOLDERID_LocalAppDataLow),
                 roaming: system::known_folder(&FOLDERID_RoamingAppData),
                 profile: system::known_folder(&FOLDERID_Profile),
                 downloads: system::known_folder(&FOLDERID_Downloads),
@@ -62,8 +67,8 @@ impl Roots {
     fn below(folder: &Path) -> Roots {
         let at = |name| Some(folder.join(name));
         Roots {
+            running: Vec::new(),
             local: at("Local"),
-            local_low: at("LocalLow"),
             roaming: at("Roaming"),
             profile: at("Profile"),
             downloads: at("Downloads"),
@@ -74,7 +79,6 @@ impl Roots {
     fn folder(&self, base: Base, path: &str) -> Option<PathBuf> {
         let base = match base {
             Base::Local => &self.local,
-            Base::LocalLow => &self.local_low,
             Base::Roaming => &self.roaming,
             Base::Profile => &self.profile,
             Base::Downloads => &self.downloads,
@@ -94,7 +98,10 @@ struct Place {
     folders: &'static [(Base, &'static str)],
     /// How many days a file must have stayed unchanged.
     days: u32,
-    group: Group,
+    /// The program that must be closed before, as it needs the files while it runs: what it is called, and its
+    /// file's name in lower case.
+    unless_open: Option<(&'static str, &'static str)>,
+    happens: &'static str,
     gain: &'static str,
     cost: &'static str,
 }
@@ -106,7 +113,8 @@ const PLACES: [Place; 3] = [
         about: "Snapshots Windows and VS Code keep of programs that crashed, for their makers to look into.",
         folders: &[(Base::Local, "CrashDumps"), (Base::Roaming, r"Code\Crashpad\reports")],
         days: 7,
-        group: Group::Off,
+        unless_open: None,
+        happens: "Deletes the ones that are older than a week.",
         gain: "Nothing uses them.",
         cost: "If you are in contact with support about a crash, they may still ask for its file.",
     },
@@ -116,42 +124,36 @@ const PLACES: [Place; 3] = [
         about: "The packages extensions were installed from. The extensions themselves are somewhere else.",
         folders: &[(Base::Roaming, r"Code\CachedExtensionVSIXs")],
         days: 7,
-        group: Group::Off,
+        unless_open: None,
+        happens: "Deletes the ones that are older than a week.",
         gain: "Installed extensions stay as they are.",
         cost: "",
     },
     Place {
-        id: "shader-caches",
-        name: "Prepared graphics of games",
-        about: "Games and the graphics driver prepare effects once and keep them, so the next start is quick and \
-                nothing stutters.",
+        id: "spotify",
+        name: "Spotify's cache",
+        about: "Songs and pictures Spotify kept after playing them, so that it needn't load them again.",
+        // Downloaded songs are in a folder named Storage, which is never touched.
         folders: &[
-            (Base::Local, r"NVIDIA\DXCache"),
-            (Base::Local, r"NVIDIA\GLCache"),
-            (Base::LocalLow, r"NVIDIA\DXCache"),
-            (Base::Roaming, r"NVIDIA\ComputeCache"),
-            (Base::Local, r"AMD\DxCache"),
-            (Base::Local, r"AMD\DxcCache"),
-            (Base::Local, r"AMD\VkCache"),
-            (Base::Local, r"AMD\GLCache"),
-            (Base::LocalLow, r"Intel\ShaderCache"),
-            (Base::Local, "D3DSCache"),
+            (Base::Local, r"Packages\SpotifyAB.SpotifyMusic_zpdnekdrzrea0\LocalCache\Spotify\Data"),
+            (Base::Local, r"Spotify\Data"),
         ],
-        days: 30,
-        group: Group::Choice,
-        gain: "Part of it is from games you no longer play. It makes nothing faster.",
-        cost: "Games you still play prepare them again: the next start takes longer, and they may stutter for a while.",
+        days: 0,
+        unless_open: Some(("Spotify", "spotify.exe")),
+        happens: "Deletes what Spotify kept from playing. Your playlists and downloaded songs stay.",
+        gain: "It fills up again over time, so this is worth repeating.",
+        cost: "Spotify loads a song from the internet again the next time you play it.",
     },
 ];
 
-/// A folder that is only ever shown: what is in it is the user's, or its own program clears it out better.
+/// A folder the developer build shows: what is in it is the user's, or its own program clears it out better.
 struct Big {
     name: &'static str,
     about: &'static str,
     at: (Base, &'static str),
 }
 
-const BIG: [Big; 9] = [
+const BIG: [Big; 7] = [
     Big {
         name: "Downloads",
         about: "Everything you ever downloaded. Installers you already ran can go.",
@@ -162,18 +164,6 @@ const BIG: [Big; 9] = [
         about: "Mods and modpacks. Delete a modpack you no longer play in the CurseForge app. Its saved worlds go with \
                 it, so copy those first.",
         at: (Base::Profile, "curseforge"),
-    },
-    Big {
-        name: "Spotify",
-        about: "Music kept for playing without the internet. Spotify deletes it itself: Settings > Storage > Clear \
-                cache. Songs you downloaded stay.",
-        at: (Base::Local, r"Packages\SpotifyAB.SpotifyMusic_zpdnekdrzrea0\LocalCache"),
-    },
-    Big {
-        name: "Spotify",
-        about: "Music kept for playing without the internet. Spotify deletes it itself: Settings > Storage > Clear \
-                cache. Songs you downloaded stay.",
-        at: (Base::Local, "Spotify"),
     },
     Big {
         name: "AI models from Hugging Face",
@@ -219,18 +209,28 @@ impl Big {
             about: self.about.to_owned(),
             fact: system::size(size),
             control: Control::Open(size),
-            group: Group::Yourself,
+            group: Group::Choice,
             preview: Preview::default(),
         })
     }
 }
 
-/// The big folders, looked at side by side: some hold tens of thousands of files.
+/// The big folders in the developer build, the biggest first.
+pub fn big_folders() -> Vec<Item> {
+    if DEVELOPER { big(&Roots::here()) } else { Vec::new() }
+}
+
+/// Looked at side by side: some hold tens of thousands of files.
 fn big(roots: &Roots) -> Vec<Item> {
-    std::thread::scope(|scope| {
+    let mut found: Vec<Item> = std::thread::scope(|scope| {
         let looks: Vec<_> = BIG.iter().map(|big| scope.spawn(|| big.item(roots))).collect();
         looks.into_iter().filter_map(|look| look.join().ok().flatten()).collect()
-    })
+    });
+    found.sort_by_key(|item| match item.control {
+        Control::Open(size) => std::cmp::Reverse(size),
+        _ => std::cmp::Reverse(0),
+    });
+    found
 }
 
 impl Place {
@@ -251,33 +251,44 @@ impl Place {
         self.folders.iter().filter_map(|(base, path)| roots.folder(*base, path)).any(|folder| folder.is_dir())
     }
 
-    fn item(&self, size: u64) -> Item {
-        let happens = match self.days {
-            7 => "Deletes the files that are older than a week.",
-            _ => "Deletes the files that haven't changed for a month. Those a program has open stay.",
-        };
-        item(
+    /// What the program that must be closed first is called, while it is open.
+    fn open(&self, roots: &Roots) -> Option<&'static str> {
+        let (name, file) = self.unless_open?;
+        roots.running.iter().any(|running| running == file).then_some(name)
+    }
+
+    fn item(&self, roots: &Roots, size: u64) -> Item {
+        let mut item = item(
             self.id,
             self.name,
             self.about,
             size,
-            self.group,
             Preview {
-                happens: happens.to_owned(),
+                happens: self.happens.to_owned(),
                 gain: self.gain.to_owned(),
                 cost: self.cost.to_owned(),
                 ..deleted_for_good()
             },
-        )
+        );
+        if let Some(name) = self.open(roots) {
+            item.control = Control::Fixed;
+            item.fact = match size {
+                0..WORTH_IT => String::new(),
+                _ => format!("{} takes {}. Close {name} to clean that up too.", self.name, system::size(size)),
+            };
+        }
+        item
     }
 }
 
 /// Where a folder really is, if it is still the folder it says: one moved to another drive with a link keeps its
-/// name, while a link to anything else, such as the user's documents, is left alone.
+/// name, while a link to anything else, such as the user's documents, is left alone. "Data" may be anything's, so
+/// there the folder around it has to be the same one too.
 fn own_folder(folder: &Path) -> Option<PathBuf> {
     let real = fs::canonicalize(folder).ok()?;
-    let same = real.file_name()?.eq_ignore_ascii_case(folder.file_name()?);
-    (same && real.is_dir()).then_some(real)
+    let same = |one: &Path, other: &Path| Some(one.file_name()?.eq_ignore_ascii_case(other.file_name()?));
+    let own = same(&real, folder)? && (!folder.ends_with("Data") || same(real.parent()?, folder.parent()?)?);
+    (own && real.is_dir()).then_some(real)
 }
 
 fn deleted_for_good() -> Preview {
@@ -288,7 +299,7 @@ fn deleted_for_good() -> Preview {
     }
 }
 
-fn item(id: &str, name: &str, about: &str, size: u64, group: Group, mut preview: Preview) -> Item {
+fn item(id: &str, name: &str, about: &str, size: u64, mut preview: Preview) -> Item {
     preview.gain = format!("Frees {}. {}", system::size(size), preview.gain).trim_end().to_owned();
     Item {
         id: id.to_owned(),
@@ -296,19 +307,17 @@ fn item(id: &str, name: &str, about: &str, size: u64, group: Group, mut preview:
         about: about.to_owned(),
         fact: if size < WORTH_IT { "Nothing to clean up.".to_owned() } else { system::size(size) },
         control: Control::Clean(size),
-        group,
+        group: Group::Off,
         preview,
     }
 }
 
-/// The temporary files, which the checklist offers too.
-pub fn temp_item(size: u64) -> Item {
+fn temp_item(size: u64) -> Item {
     item(
         TEMP,
         "Temporary files",
         "What programs and installers left in your account's Temp folder.",
         size,
-        Group::Off,
         Preview {
             happens: "Deletes the temporary files nothing has used for a day. Files a program still has open stay."
                 .to_owned(),
@@ -318,64 +327,14 @@ pub fn temp_item(size: u64) -> Item {
     )
 }
 
-fn recycle_bin_item(size: u64) -> Item {
-    item(
-        RECYCLE_BIN,
-        "Recycle Bin",
-        "What you deleted, on all drives.",
-        size,
-        Group::Choice,
-        Preview {
-            happens: "Empties the Recycle Bin of every drive.".to_owned(),
-            cost: "You can't restore anything from it anymore. Have a look into it first.".to_owned(),
-            back: "What is in the Recycle Bin is deleted for good.".to_owned(),
-            lasting: true,
-            ..Preview::default()
-        },
-    )
-}
-
-/// What there is to clean up, the most first within each group.
+/// What there is to clean up, the most first.
 pub fn items() -> Vec<Item> {
     let roots = Roots::here();
-    let mut items = vec![temp_item(temp_files::size()), recycle_bin_item(recycle_bin())];
-    items.extend(
-        PLACES.iter().filter(|place| place.there(&roots)).map(|place| place.item(place.walk(&roots, false).found)),
-    );
-    items.extend(big(&roots));
-    items.sort_by_key(|item| match item.control {
-        Control::Open(size) => std::cmp::Reverse(size),
-        _ => std::cmp::Reverse(item.size()),
-    });
+    let mut items = vec![temp_item(temp_files::size())];
+    let there = PLACES.iter().filter(|place| place.there(&roots));
+    items.extend(there.map(|place| place.item(&roots, place.walk(&roots, false).found)));
+    items.sort_by_key(|item| std::cmp::Reverse(item.size()));
     items
-}
-
-/// How much is in the Recycle Bin of all drives.
-fn recycle_bin() -> u64 {
-    if sandbox::on() {
-        return sandbox::pretended(RECYCLE_BIN).map_or(3 << 30, |size| size.parse().unwrap_or(0));
-    }
-    let mut info = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
-    // SAFETY: A null path asks about all drives, and `info` is a local struct that says its own size.
-    let result = unsafe { SHQueryRecycleBinW(std::ptr::null(), &mut info) };
-    if result == 0 { info.i64Size.try_into().unwrap_or(0) } else { 0 }
-}
-
-fn empty_recycle_bin() -> Tally {
-    let found = recycle_bin();
-    if sandbox::on() {
-        sandbox::pretend(RECYCLE_BIN, "0");
-    } else if !cfg!(test) {
-        let quiet = SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND;
-        // SAFETY: No window and a null path, which means all drives. The user has said yes in this app's own window.
-        unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), quiet) };
-    }
-    Tally { found, deleted: found.saturating_sub(recycle_bin()) }
-}
-
-/// Deletes the temporary files and writes that down, for the checklist's button.
-pub fn delete_temp_files() -> Tally {
-    clean(&changes::journal(), &Roots::here(), &[temp_item(0)])
 }
 
 /// Cleans the items up and says what that brought.
@@ -395,10 +354,11 @@ fn clean(journal: &changes::Journal, roots: &Roots, items: &[Item]) -> Tally {
     for item in items {
         let tally = match item.id.as_str() {
             TEMP => temp_files::delete(),
-            RECYCLE_BIN => empty_recycle_bin(),
-            id => {
-                PLACES.iter().find(|place| place.id == id).map_or_else(Tally::default, |place| place.walk(roots, true))
-            }
+            id => match PLACES.iter().find(|place| place.id == id) {
+                // It may have been opened since the question.
+                Some(place) if place.open(roots).is_none() => place.walk(roots, true),
+                _ => Tally::default(),
+            },
         };
         applog::info("cleanup", format!("{}: deleted {} bytes, {} left", item.id, tally.deleted, tally.left()));
         // Each right away, so what is gone is written down even if the app is closed before the rest is done.
@@ -466,7 +426,7 @@ mod tests {
         assert_eq!(crashes.walk(&roots, false), Tally { found: (3 << 20) + 5, deleted: 0 });
 
         let journal = changes::Journal(dir.join("changes.json"));
-        let tally = clean(&journal, &roots, &[crashes.item(0)]);
+        let tally = clean(&journal, &roots, &[crashes.item(&roots, 0)]);
         assert_eq!(tally, Tally { found: (3 << 20) + 5, deleted: (3 << 20) + 5 });
         assert!(!dumps.join("old.dmp").exists());
         assert!(dumps.join("new.dmp").exists());
@@ -479,13 +439,13 @@ mod tests {
         );
         assert_eq!(written[0].undo_state(), changes::Undo::Never);
 
-        assert_eq!(clean(&journal, &roots, &[crashes.item(0)]), Tally::default());
+        assert_eq!(clean(&journal, &roots, &[crashes.item(&roots, 0)]), Tally::default());
         assert_eq!(journal.list().unwrap().len(), 1, "nothing deleted, nothing to write down");
 
         // Only what really went is named, each for itself.
         file(&dumps.join("old.dmp"), 5, 8 * DAY);
         let other = PLACES.iter().find(|place| place.id != crashes.id).unwrap();
-        assert_eq!(clean(&journal, &roots, &[other.item(0), crashes.item(0)]).deleted, 5);
+        assert_eq!(clean(&journal, &roots, &[other.item(&roots, 0), crashes.item(&roots, 0)]).deleted, 5);
         let titles: Vec<String> = journal.list().unwrap().into_iter().map(|change| change.title).collect();
         assert_eq!(titles, ["Cleaned up: Crash reports"; 2]);
     }
@@ -506,33 +466,82 @@ mod tests {
         let dir = temp_dir("cleanup-link");
         let roots = Roots::below(&dir);
         let documents = dir.join("Documents");
-        let moved = dir.join(r"Other\D3DSCache");
+        let moved = dir.join(r"Other\CrashDumps");
         file(&documents.join("letter.txt"), 7, 400 * DAY);
-        file(&moved.join("old.idx"), 9, 400 * DAY);
-        fs::create_dir_all(dir.join(r"Local\NVIDIA")).unwrap();
-        let (elsewhere, same) = (dir.join(r"Local\NVIDIA\DXCache"), dir.join(r"Local\D3DSCache"));
+        file(&moved.join("old.dmp"), 9, 400 * DAY);
+        fs::create_dir_all(dir.join(r"Roaming\Code\Crashpad")).unwrap();
+        fs::create_dir_all(dir.join("Local")).unwrap();
+        let (elsewhere, same) = (dir.join(r"Roaming\Code\Crashpad\reports"), dir.join(r"Local\CrashDumps"));
         junction(&documents, &elsewhere).unwrap();
         junction(&moved, &same).unwrap();
 
-        let tally = place("shader-caches").walk(&roots, true);
+        let tally = place("crash-reports").walk(&roots, true);
         fs::remove_dir(&elsewhere).unwrap();
         fs::remove_dir(&same).unwrap();
-        assert_eq!(tally, Tally { found: 9, deleted: 9 }, "only the cache that was moved, by its name");
+        assert_eq!(tally, Tally { found: 9, deleted: 9 }, "only the folder that was moved, by its name");
         assert!(documents.join("letter.txt").exists());
     }
 
     #[test]
+    fn a_folder_named_data_has_to_be_spotifys() {
+        let dir = temp_dir("cleanup-data");
+        let roots = Roots::below(&dir);
+        let link = dir.join(r"Local\Spotify\Data");
+        fs::create_dir_all(dir.join(r"Local\Spotify")).unwrap();
+        for (target, found) in [(r"Other\Data", 0), (r"Other\Spotify\Data", 5)] {
+            file(&dir.join(target).join("song.file"), 5, DAY);
+            junction(&dir.join(target), &link).unwrap();
+            let tally = place("spotify").walk(&roots, false);
+            fs::remove_dir(&link).unwrap();
+            assert_eq!(tally.found, found, "{target}");
+        }
+    }
+
+    #[test]
+    fn spotify_loses_its_cache_only_while_closed_and_never_a_downloaded_song() {
+        let dir = temp_dir("cleanup-spotify");
+        let mut roots = Roots::below(&dir);
+        let store = dir.join(r"Local\Packages\SpotifyAB.SpotifyMusic_zpdnekdrzrea0");
+        let kept = [
+            store.join(r"LocalState\Spotify\Storage\00\song.file"),
+            store.join(r"LocalState\Spotify\prefs"),
+            store.join(r"LocalCache\Spotify\Users\me"),
+            dir.join(r"Local\Spotify\Storage\00\song.file"),
+            dir.join(r"Roaming\Spotify\prefs"),
+        ];
+        let cached =
+            [store.join(r"LocalCache\Spotify\Data\0a\song.file"), dir.join(r"Local\Spotify\Data\ff\song.file")];
+        for path in kept.iter().chain(&cached) {
+            file(path, 2 << 20, DAY);
+        }
+        let journal = changes::Journal(dir.join("changes.json"));
+        let spotify = place("spotify");
+        let size = spotify.walk(&roots, false).found;
+        assert_eq!(size, 4 << 20);
+
+        roots.running = vec!["spotify.exe".to_owned()];
+        let open = spotify.item(&roots, size);
+        assert!(!open.on(), "nothing to press while it is open");
+        assert_eq!(open.fact, "Spotify's cache takes 4 MB. Close Spotify to clean that up too.");
+        assert_eq!(clean(&journal, &roots, std::slice::from_ref(&open)), Tally::default(), "opened since the question");
+        assert!(cached.iter().all(|path| path.exists()));
+
+        roots.running.clear();
+        let closed = spotify.item(&roots, size);
+        assert!(closed.recommended());
+        assert_eq!(clean(&journal, &roots, &[closed]).deleted, 4 << 20);
+        assert!(cached.iter().all(|path| !path.exists()));
+        assert!(kept.iter().all(|path| path.exists()));
+    }
+
+    #[test]
     fn everything_offered_says_it_is_gone_for_good() {
-        let items: Vec<Item> =
-            PLACES.iter().map(|place| place.item(1)).chain([temp_item(1), recycle_bin_item(1)]).collect();
-        for item in &items {
+        let roots = Roots::below(Path::new("nowhere"));
+        for item in PLACES.iter().map(|place| place.item(&roots, 1)).chain([temp_item(1)]) {
             assert!(item.preview.lasting, "{}", item.name);
             assert!(!item.preview.happens.is_empty() && !item.preview.gain.is_empty(), "{}", item.name);
             assert!(item.preview.back.contains("for good"), "{}", item.name);
         }
-        // What the user put there, or would miss, is never among what goes together.
-        assert_eq!(recycle_bin_item(1).group, Group::Choice);
-        assert_eq!(place("shader-caches").group, Group::Choice);
     }
 
     /// What this PC has to clean up, without deleting it.

@@ -10,19 +10,17 @@ use crate::changes::Step;
 use crate::elevated::{self, Ran};
 use crate::services::{self, Start};
 use crate::system::{self, Hive, RegData};
-use crate::{applog, firewall, power, sandbox};
+use crate::{applog, firewall, sandbox};
 
 pub const NO_RIGHTS: &str = "Nothing changed: Windows didn't get administrator rights.";
 pub const STILL_RUNNING: &str = "Windows is still working on it. Look again in a few minutes.";
 
 /// The only keys under HKEY_LOCAL_MACHINE the app ever writes. The list of changes is a file any program of this
 /// account can write, so what it names is checked against these before an administrator's script sees it.
-/// With each is the one value written there, or None where values are named after programs.
-const KEYS: [(&str, Option<&str>); 4] = [
-    (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run", None),
-    (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32", None),
-    (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder", None),
-    (power::FAST_STARTUP_KEY, Some(power::FAST_STARTUP)),
+const KEYS: [&str; 3] = [
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32",
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder",
 ];
 
 /// A value under HKEY_LOCAL_MACHINE, or in a sandbox what it would have been set to.
@@ -54,7 +52,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Whether the step is one of those made here.
 pub fn needs_admin(step: &Step) -> bool {
-    !matches!(step, Step::Registry { .. } | Step::PowerPlan { .. })
+    !matches!(step, Step::Registry { .. })
 }
 
 /// The call that brings the step about, or with `back` undoes it: one of the functions in `WORK`, and its arguments.
@@ -79,11 +77,8 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
         }
         Step::Task { path, before, after } => Ok(json!({ "do": "T", "with": [path, on(*before, *after)] })),
         Step::Machine { key, value, before, after } => {
-            let known = |(known, only): &&(&str, Option<&str>)| {
-                known.eq_ignore_ascii_case(key) && only.is_none_or(|only| only.eq_ignore_ascii_case(value))
-            };
-            let (key, _) =
-                KEYS.iter().find(known).ok_or("The list of changes names a place this app never writes to.")?;
+            let known = |known: &&&str| known.eq_ignore_ascii_case(key);
+            let key = KEYS.iter().find(known).ok_or("The list of changes names a place this app never writes to.")?;
             let data = if back { before } else { after };
             let (kind, data) = match data {
                 None => ("", String::new()),
@@ -95,11 +90,8 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
             };
             Ok(json!({ "do": "V", "with": [key, value, kind, data] }))
         }
-        Step::Hibernation { before, after } => {
-            Ok(json!({ "do": "P", "with": [if back { before } else { after }.word()] }))
-        }
         Step::Firewall { .. } => Err("Firewall rules have a script of their own.".to_owned()),
-        Step::Registry { .. } | Step::PowerPlan { .. } => Err("Nothing an administrator is needed for.".to_owned()),
+        Step::Registry { .. } => Err("Nothing an administrator is needed for.".to_owned()),
     }
 }
 
@@ -109,8 +101,6 @@ const WORK: &str = "$w=[Environment]::SystemDirectory;\
     function S($n,$t,$g){& ($w+'\\sc.exe') config $n start= $t|Out-Null;$c=$LASTEXITCODE;\
     if($g){& ($w+'\\sc.exe') $g $n|Out-Null};$c}\
     function T($p,$s){& ($w+'\\schtasks.exe') /Change /TN $p $s|Out-Null;$LASTEXITCODE}\
-    function P($s){$e=$w+'\\powercfg.exe';& $e /hibernate $(if($s -eq 'off'){'off'}else{'on'})|Out-Null;\
-    $c=$LASTEXITCODE;if($c -eq 0 -and $s -ne 'off'){& $e /hibernate /type $s|Out-Null;$c=$LASTEXITCODE};$c}\
     function V($k,$v,$t,$d){$k='HKLM\\'+$k;if($t){& ($w+'\\reg.exe') add $k /v $v /t $t /d $d /f /reg:64|Out-Null}\
     else{& ($w+'\\reg.exe') delete $k /v $v /f /reg:64|Out-Null};$LASTEXITCODE}\
     foreach($r in $d){$a=@($r.with);W (& $r.do @a)}";
@@ -170,8 +160,7 @@ fn pretend(step: &Step, back: bool) {
             let data = if back { before } else { after };
             sandbox::pretend(&format!(r"value {key}\{value}"), &to_text(data.as_ref()));
         }
-        Step::Hibernation { before, after } => power::pretend_hibernation(if back { *before } else { *after }),
-        Step::Registry { .. } | Step::PowerPlan { .. } | Step::Firewall { .. } => {}
+        Step::Registry { .. } | Step::Firewall { .. } => {}
     }
 }
 
@@ -180,14 +169,13 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::power::Hibernation;
 
     fn steps() -> [Step; 3] {
         [
             Step::Service { name: "PcaSvc".to_owned(), before: Start::DelayedAuto, after: Start::Disabled },
             Step::Task { path: r"\Microsoft\Windows\WwanSvc\OobeDiscovery".to_owned(), before: true, after: false },
             Step::Machine {
-                key: KEYS[0].0.to_owned(),
+                key: KEYS[0].to_owned(),
                 value: "Maker's App".to_owned(),
                 before: None,
                 after: Some(RegData::binary(&[3, 0, 0xAB])),
@@ -203,11 +191,11 @@ mod tests {
         let task = r"\Microsoft\Windows\WwanSvc\OobeDiscovery";
         assert_eq!(forward[0], call("S", &["PcaSvc", "disabled", "stop"]));
         assert_eq!(forward[1], call("T", &[task, "/DISABLE"]));
-        assert_eq!(forward[2], call("V", &[KEYS[0].0, "Maker's App", "REG_BINARY", "0300ab"]));
+        assert_eq!(forward[2], call("V", &[KEYS[0], "Maker's App", "REG_BINARY", "0300ab"]));
         let back = calls(true);
         assert_eq!(back[0], call("S", &["PcaSvc", "delayed-auto", "start"]));
         assert_eq!(back[1], call("T", &[task, "/ENABLE"]));
-        assert_eq!(back[2], call("V", &[KEYS[0].0, "Maker's App", "", ""]), "a value that wasn't there is deleted");
+        assert_eq!(back[2], call("V", &[KEYS[0], "Maker's App", "", ""]), "a value that wasn't there is deleted");
     }
 
     #[test]
@@ -223,25 +211,9 @@ mod tests {
         assert!(call(&service, true).is_err());
         let task = Step::Task { path: r"\Maker\Updater".to_owned(), before: true, after: false };
         assert!(call(&task, true).is_err());
-        assert!(call(&step(KEYS[0].0, RegData { kind: 1, bytes: vec![0, 0] }), true).is_err());
-        let allowed = call(&step(KEYS[1].0, RegData::dword(7)), true).unwrap();
-        assert_eq!(allowed["with"], json!([KEYS[1].0, "x", "REG_DWORD", "7"]));
-    }
-
-    #[test]
-    fn hibernation_and_fast_startup_go_there_and_back() {
-        let step = Step::Hibernation { before: Hibernation::Full, after: Hibernation::Reduced };
-        assert_eq!(call(&step, false).unwrap(), json!({ "do": "P", "with": ["reduced"] }));
-        assert_eq!(call(&step, true).unwrap(), json!({ "do": "P", "with": ["full"] }));
-        let fast = |value: &str| Step::Machine {
-            key: power::FAST_STARTUP_KEY.to_owned(),
-            value: value.to_owned(),
-            before: Some(RegData::dword(1)),
-            after: Some(RegData::dword(0)),
-        };
-        let fast_call = call(&fast(power::FAST_STARTUP), false).unwrap();
-        assert_eq!(fast_call["with"], json!([power::FAST_STARTUP_KEY, "HiberbootEnabled", "REG_DWORD", "0"]));
-        assert!(call(&fast("AcPolicy"), false).is_err(), "nothing else in that key");
+        assert!(call(&step(KEYS[0], RegData { kind: 1, bytes: vec![0, 0] }), true).is_err());
+        let allowed = call(&step(KEYS[1], RegData::dword(7)), true).unwrap();
+        assert_eq!(allowed["with"], json!([KEYS[1], "x", "REG_DWORD", "7"]));
     }
 
     #[test]
@@ -305,22 +277,19 @@ mod tests {
     /// The calls with a program that only says what it was given, in place of Windows' own.
     #[test]
     fn windows_programs_get_what_the_steps_say() {
-        let mut steps = steps().to_vec();
-        steps.push(Step::Hibernation { before: Hibernation::Full, after: Hibernation::Reduced });
-        let calls = steps.iter().map(|step| call(step, false).unwrap()).collect::<Vec<_>>();
+        let calls = steps().iter().map(|step| call(step, false).unwrap()).collect::<Vec<_>>();
         let echo = "$e={[Console]::Out.WriteLine('<'+($args -join '|')+'>');$global:LASTEXITCODE=0};";
         let swaps = [
             ("|Out-Null", ""),
-            ("$e=$w+'\\powercfg.exe';", echo),
             ("& ($w+'\\sc.exe')", "&$e 'sc'"),
             ("& ($w+'\\schtasks.exe')", "&$e 'schtasks'"),
             ("& ($w+'\\reg.exe')", "&$e 'reg'"),
             ("$w=[Environment]::SystemDirectory;", echo),
         ];
         let (codes, said) = run(&Value::Array(calls), &swaps);
-        assert_eq!(codes, ["0"; 4], "{said}");
+        assert_eq!(codes, ["0"; 3], "{said}");
         let said: Vec<&str> = said.lines().map(str::trim).collect();
-        let run = format!(r"HKLM\{}", KEYS[0].0);
+        let run = format!(r"HKLM\{}", KEYS[0]);
         assert_eq!(
             said,
             [
@@ -328,8 +297,6 @@ mod tests {
                 "<sc|stop|PcaSvc>".to_owned(),
                 r"<schtasks|/Change|/TN|\Microsoft\Windows\WwanSvc\OobeDiscovery|/DISABLE>".to_owned(),
                 format!("<reg|add|{run}|/v|Maker's App|/t|REG_BINARY|/d|0300ab|/f|/reg:64>"),
-                "</hibernate|on>".to_owned(),
-                "</hibernate|/type|reduced>".to_owned(),
             ]
         );
     }

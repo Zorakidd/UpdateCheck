@@ -94,7 +94,7 @@ pub fn default_steps() -> Vec<Step> {
         ),
         Step::with_id(
             "Free up space",
-            "Delete temporary files, or turn on Storage Sense to do it automatically.",
+            "Delete what piles up by itself, or turn on Storage Sense to do it automatically.",
             "ms-settings:storagesense",
             STORAGE_STEP,
         ),

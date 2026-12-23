@@ -13,7 +13,6 @@ use serde_json::{Map, Value, json};
 use crate::applog;
 use crate::firewall;
 use crate::machine;
-use crate::power::{self, Hibernation, Plan};
 use crate::services::{self, Start};
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
@@ -39,10 +38,6 @@ pub enum Step {
     Service { name: String, before: Start, after: Start },
     /// Whether a scheduled task, by its full path, is enabled.
     Task { path: String, before: bool, after: bool },
-    /// The room Windows keeps on the drive for hibernating.
-    Hibernation { before: Hibernation, after: Hibernation },
-    /// The power plan in use.
-    PowerPlan { before: Plan, after: Plan },
     /// A firewall rule that was removed: its id and all it said.
     Firewall { id: String, rule: String },
 }
@@ -108,8 +103,6 @@ fn now_of(step: &Step) -> Option<Step> {
             let after = services::task_enabled(path)?;
             Some(Step::Task { path: path.clone(), before: *before, after })
         }
-        Step::Hibernation { before, .. } => Some(Step::Hibernation { before: *before, after: power::hibernation()? }),
-        Step::PowerPlan { before, .. } => Some(Step::PowerPlan { before: *before, after: power::plan()? }),
         // None once it is removed.
         Step::Firewall { id, .. } => Some(Step::Firewall { id: id.clone(), rule: firewall::rule(id)? }),
     }
@@ -140,12 +133,6 @@ impl Step {
                 json!({ "service": name, "before": before.sc(), "after": after.sc() })
             }
             Step::Task { path, before, after } => json!({ "task": path, "before": before, "after": after }),
-            Step::Hibernation { before, after } => {
-                json!({ "power": "hibernation", "before": before.word(), "after": after.word() })
-            }
-            Step::PowerPlan { before, after } => {
-                json!({ "power": "plan", "before": before.word(), "after": after.word() })
-            }
             Step::Firewall { id, rule } => json!({ "firewall": id, "rule": rule }),
         }
     }
@@ -175,17 +162,6 @@ impl Step {
         }
         if let Some(id) = text("firewall") {
             return Some(Step::Firewall { id, rule: text("rule")? });
-        }
-        if let Some(what) = text("power") {
-            let (before, after) = (text("before")?, text("after")?);
-            return match what.as_str() {
-                "hibernation" => Some(Step::Hibernation {
-                    before: Hibernation::from_word(&before)?,
-                    after: Hibernation::from_word(&after)?,
-                }),
-                "plan" => Some(Step::PowerPlan { before: Plan::from_word(&before)?, after: Plan::from_word(&after)? }),
-                _ => None,
-            };
         }
         let enabled = |name: &str| step.get(name)?.as_bool();
         Some(Step::Task { path: text("task")?, before: enabled("before")?, after: enabled("after")? })
@@ -422,7 +398,7 @@ impl Journal {
                 change.steps = changed;
             }
         });
-        Err(format!("{error} What did change is under Changes, where you can undo it."))
+        Err(format!("{error} What did change is under Settings > Changes, where you can undo it."))
     }
 
     /// Puts back what was there before a change, and says how that went. What was changed again since then stays
@@ -487,8 +463,6 @@ fn is_back(step: &Step) -> bool {
         Some(Step::Machine { before, after, .. }) => before == after,
         Some(Step::Service { before, after, .. }) => before == after,
         Some(Step::Task { before, after, .. }) => before == after,
-        Some(Step::Hibernation { before, after }) => before == after,
-        Some(Step::PowerPlan { before, after }) => before == after,
         Some(now @ Step::Firewall { .. }) => now == *step,
         None => false,
     }
@@ -498,12 +472,7 @@ fn is_back(step: &Step) -> bool {
 fn make(step: &Step, back: bool) -> io::Result<()> {
     match step {
         Step::Registry { key, value, before, after } => put(key, value, if back { before } else { after }.as_ref()),
-        Step::PowerPlan { before, after } => power::set_plan(if back { *before } else { *after }),
-        Step::Machine { .. }
-        | Step::Service { .. }
-        | Step::Task { .. }
-        | Step::Hibernation { .. }
-        | Step::Firewall { .. } => Ok(()),
+        Step::Machine { .. } | Step::Service { .. } | Step::Task { .. } | Step::Firewall { .. } => Ok(()),
     }
 }
 

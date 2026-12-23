@@ -12,15 +12,13 @@ use egui::{
     WidgetInfo, pos2, vec2,
 };
 
-use super::{Action, App, Dialog, Task, finished};
-use crate::cleanup;
+use super::{Action, App, Page, tidy_page};
 use crate::graphics::{Card, DriverStatus, Vendor};
 use crate::pending::{self, Status};
 use crate::state::{self, State, Step};
-use crate::temp_files::{self, Tally};
-use crate::tidy::Area;
+use crate::tidy::{Area, Control, Item};
 use crate::ui::{self, Look, Palette};
-use crate::{applog, system};
+use crate::{cleanup, system};
 
 /// Where a card's text begins, right of its check box.
 const LEFT: f32 = 50.0;
@@ -48,29 +46,12 @@ const TICKED_WHEN_NOTHING_WAITS: &[&str] = &[
 ];
 /// Protection updates this old or newer leave nothing for the Defender step to do.
 const DEFENDER_FRESH: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
-/// Fewer temporary files than this aren't worth a button.
-const TEMP_WORTH_DELETING: u64 = 100 * 1024 * 1024;
-const CLEAN_UP_HINT: &str =
-    "Deletes the temporary files nothing has used for a day. Files an app still has open are left.";
 
-/// The temporary files Free up space offers to delete.
-#[derive(Default)]
-pub(super) struct TempFiles {
-    /// The size of those old enough to delete, once measured.
-    size: Option<u64>,
-    measuring: Option<Task<u64>>,
-    /// Whether to measure again once the measuring running ends, since files may have come or gone since.
-    again: bool,
-    deleting: Option<Task<Tally>>,
-    /// What deleting them last did. What it had to leave isn't offered again.
-    deleted: Option<Tally>,
-}
-
-impl TempFiles {
-    /// Whether they have been measured or are being measured.
-    pub(super) fn looked_at(&self) -> bool {
-        self.size.is_some() || self.measuring.is_some() || self.deleting.is_some()
-    }
+/// What a button on a step's card does.
+enum Press {
+    Open,
+    CleanUp(Area, Vec<Item>),
+    Folders,
 }
 
 /// How a part of a card's line under its title reads: as a plain fact, as something to do, or as good news.
@@ -128,71 +109,6 @@ fn steps_to_tick(
 }
 
 impl App {
-    /// Measures the temporary files again, unless they are being deleted, which measures them once done.
-    pub(super) fn measure_temp_files(&mut self) {
-        let temp = &mut self.temp;
-        if temp.deleting.is_some() {
-            return;
-        }
-        if temp.measuring.is_some() {
-            temp.again = true;
-            return;
-        }
-        temp.measuring = Some(Task::spawn(&self.ctx, "temp-files", temp_files::size));
-    }
-
-    pub(super) fn ask_temp_files(&mut self) {
-        if let Some(size) = self.temp_files_to_delete() {
-            self.push_dialog(Dialog::Tidy { area: Area::Space, items: vec![cleanup::temp_item(size)], on: false });
-        }
-    }
-
-    /// Something was cleaned up elsewhere in the window.
-    pub(super) fn space_changed(&mut self) {
-        self.storage = system::system_drive_space();
-        self.measure_temp_files();
-    }
-
-    pub(super) fn delete_temp_files(&mut self) {
-        if self.temp.deleting.is_none() {
-            // A measuring still running would end with the size from before, after deleting set the one left.
-            // Deleting measures again once done.
-            self.temp.measuring = None;
-            self.temp.again = false;
-            self.temp.deleting = Some(Task::spawn(&self.ctx, "delete-temp-files", cleanup::delete_temp_files));
-        }
-    }
-
-    pub(super) fn collect_temp_files(&mut self) {
-        if let Some(size) = finished(&mut self.temp.measuring) {
-            self.temp.size = size.or(self.temp.size);
-            if std::mem::take(&mut self.temp.again) {
-                self.measure_temp_files();
-            }
-        }
-        if let Some(tally) = finished(&mut self.temp.deleting) {
-            match tally {
-                Some(tally) => {
-                    applog::info(
-                        "window",
-                        format!("Deleted {} bytes of temporary files, {} left", tally.deleted, tally.left()),
-                    );
-                    self.temp.size = Some(tally.left());
-                    self.temp.deleted = Some(tally);
-                }
-                None => self.message("Couldn't delete the temporary files", "Deleting them stopped with an error."),
-            }
-            self.space_changed();
-        }
-    }
-
-    /// The size of the temporary files to offer to delete: more than the last deleting had to leave.
-    fn temp_files_to_delete(&self) -> Option<u64> {
-        let left = self.temp.deleted.map_or(0, Tally::left);
-        let size = self.temp.size?;
-        (self.temp.deleting.is_none() && size >= left + TEMP_WORTH_DELETING).then_some(size)
-    }
-
     /// Ticks off a step whose lookup found nothing waiting, such as Desktop apps when winget has no upgrades.
     pub(super) fn tick_steps_with_nothing_waiting(&mut self) {
         let ids = steps_to_tick(&self.state, &self.unticked, |id| self.step_status(id));
@@ -229,9 +145,9 @@ impl App {
                 Some((_, tone)) => found(tone == Tone::Good),
                 None => Status::Checking,
             },
-            state::FIREWALL_STEP => match self.left_in_firewall() {
-                Some(Ok(count)) => found(count == 0),
-                Some(Err(())) => Status::CheckFailed,
+            state::FIREWALL_STEP => match self.found_in(Area::Firewall) {
+                Some(Ok(items)) => found(items.is_empty()),
+                Some(Err(_)) => Status::CheckFailed,
                 None => Status::Checking,
             },
             // A time still to come counts as just now.
@@ -271,12 +187,29 @@ impl App {
         let p = ui::palette(ui.ctx());
         let done = self.state.done.contains(&step.id);
         let width = ui.available_width();
-        let inside = [state::APPS_STEP, state::FIREWALL_STEP].contains(&step.id.as_str());
-        let has_button = !step.action.trim().is_empty() || inside;
-        let button = has_button.then(|| ui::button_size(ui, "Open", Look::Secondary));
-        let clean_up = (step.id == state::STORAGE_STEP && self.temp_files_to_delete().is_some())
-            .then(|| ui::button_size(ui, "Clean up", Look::Secondary));
-        let buttons = [button, clean_up].iter().flatten().map(|size| size.x + 16.0).sum::<f32>();
+        let area = match step.id.as_str() {
+            state::STORAGE_STEP => Some(Area::Space),
+            state::FIREWALL_STEP => Some(Area::Firewall),
+            _ => None,
+        };
+        // From right to left.
+        let mut presses = Vec::new();
+        if !step.action.trim().is_empty() || step.id == state::APPS_STEP {
+            presses.push(("Open", Press::Open));
+        }
+        if cleanup::DEVELOPER && step.id == state::STORAGE_STEP {
+            presses.push(("Big folders", Press::Folders));
+        }
+        if let Some(area) = area
+            && !self.tidying()
+        {
+            let items = self.to_clean_up(area);
+            if !items.is_empty() {
+                presses.push(("Clean up", Press::CleanUp(area, items)));
+            }
+        }
+        let sizes: Vec<Vec2> = presses.iter().map(|(text, _)| ui::button_size(ui, text, Look::Secondary)).collect();
+        let buttons = if sizes.is_empty() { 0.0 } else { 8.0 + sizes.iter().map(|size| size.x + 8.0).sum::<f32>() };
         let text_width = (width - LEFT - 16.0 - buttons).max(80.0);
         let painter = ui.painter().clone();
 
@@ -288,6 +221,18 @@ impl App {
         let meta = self.meta(step, today);
         if !meta.is_empty() {
             lines.push(painter.layout_job(meta_job(meta, p, text_width)));
+        }
+        if let Some(area) = area {
+            if let Some(text) = self.tidied(area) {
+                lines.push(painter.layout(text.to_owned(), ui::regular(12.0), p.success_text, text_width));
+            }
+            // What could go too, once its program is closed.
+            if let Some(Ok(items)) = self.found_in(area) {
+                let waiting = items.iter().filter(|item| item.control == Control::Fixed && !item.fact.is_empty());
+                lines.extend(
+                    waiting.map(|item| painter.layout(item.fact.clone(), ui::regular(12.0), p.muted, text_width)),
+                );
+            }
         }
         let list = |lines: &mut Vec<Arc<egui::Galley>>, items: &[&str], color| {
             for item in items.iter().take(ITEMS_SHOWN) {
@@ -312,7 +257,7 @@ impl App {
             list(&mut lines, &skipped, p.muted);
         }
         let content = title.size().y + lines.iter().map(|line| 2.0 + line.size().y).sum::<f32>();
-        let tallest = [button, clean_up].iter().flatten().map(|size| size.y).fold(0.0, f32::max);
+        let tallest = sizes.iter().map(|size| size.y).fold(0.0, f32::max);
         let height = (content + 2.0 * PAD).max(tallest + 2.0 * PAD);
 
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
@@ -331,19 +276,16 @@ impl App {
             y += line_height;
         }
         let mut right = rect.right() - 16.0;
-        if let Some(size) = button {
+        for ((text, press), size) in presses.into_iter().zip(sizes) {
             let place = Rect::from_min_size(pos2(right - size.x, rect.center().y - size.y / 2.0), size);
             right = place.left() - 8.0;
-            let id = ui.scope_id().with(("open", &step.id));
-            if ui::button_at(ui, place, id, "Open", Look::Secondary, true).clicked() {
-                self.actions.push(Action::OpenStep(step.id.clone()));
-            }
-        }
-        if let Some(size) = clean_up {
-            let place = Rect::from_min_size(pos2(right - size.x, rect.center().y - size.y / 2.0), size);
-            let id = ui.scope_id().with(("clean-up", &step.id));
-            if ui::button_at(ui, place, id, "Clean up", Look::Secondary, true).on_hover_text(CLEAN_UP_HINT).clicked() {
-                self.actions.push(Action::AskTempFiles);
+            let id = ui.scope_id().with((text, &step.id));
+            if ui::button_at(ui, place, id, text, Look::Secondary, true).clicked() {
+                self.actions.push(match press {
+                    Press::Open => Action::OpenStep(step.id.clone()),
+                    Press::CleanUp(area, items) => Action::AskTidy(area, items, false),
+                    Press::Folders => Action::Page(Page::Tidy(Area::Folders)),
+                });
             }
         }
     }
@@ -370,12 +312,11 @@ impl App {
                 let text = format!("{}{} free on {drive}", if low { "only " } else { "" }, system::size(*free));
                 parts.push((text, if low { Tone::ToDo } else { Tone::Plain }));
             }
-            if self.temp.deleting.is_some() {
-                parts.push(("deleting temporary files\u{2026}".to_owned(), Tone::Plain));
-            } else if let Some(size) = self.temp_files_to_delete() {
-                parts.push((format!("{} in temporary files", system::size(size)), Tone::ToDo));
-            } else if let Some(tally) = self.temp.deleted.filter(|tally| tally.deleted > 0) {
-                parts.push((format!("deleted {} of temporary files", system::size(tally.deleted)), Tone::Good));
+            let size = tidy_page::total(&self.to_clean_up(Area::Space));
+            if self.tidying_in(Area::Space) {
+                parts.push(("cleaning up\u{2026}".to_owned(), Tone::Plain));
+            } else if size > 0 {
+                parts.push((format!("{} to clean up", system::size(size)), Tone::ToDo));
             }
         } else if id == state::APPS_STEP
             && let Some(part) = self.apps_meta()
@@ -383,11 +324,12 @@ impl App {
             parts.push(part);
         }
         if id == state::FIREWALL_STEP {
-            match self.left_in_firewall() {
+            match self.found_in(Area::Firewall).map(|found| found.as_ref().map(Vec::len)) {
+                _ if self.tidying_in(Area::Firewall) => parts.push(("cleaning up\u{2026}".to_owned(), Tone::Plain)),
                 Some(Ok(0)) => parts.push(("nothing left behind".to_owned(), Tone::Good)),
                 Some(Ok(1)) => parts.push(("1 removed program is still allowed".to_owned(), Tone::ToDo)),
                 Some(Ok(count)) => parts.push((format!("{count} removed programs are still allowed"), Tone::ToDo)),
-                Some(Err(())) => {}
+                Some(Err(_)) => {}
                 None => parts.push(("checking\u{2026}".to_owned(), Tone::Plain)),
             }
         }

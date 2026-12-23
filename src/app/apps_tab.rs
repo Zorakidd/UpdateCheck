@@ -14,6 +14,7 @@ use super::checklist::Tone;
 use super::{Action, App, Page, Tab, Task, finished};
 use crate::apps::{self, Scan};
 use crate::services::Part;
+use crate::tidy::Area;
 use crate::ui::{self, Look};
 use crate::{applog, services, state};
 
@@ -78,6 +79,9 @@ pub(super) struct AppsPage {
     result: Option<String>,
     /// Turning Resume, the startup apps or a service on again.
     turning_on: Option<Task<(TurnOn, Result<(), String>)>>,
+    /// Whether the end of the tab shows what is turned off, and what is ignored.
+    off_shown: bool,
+    ignored_shown: bool,
 }
 
 impl App {
@@ -103,6 +107,7 @@ impl App {
         if self.apps.scanning.is_none() && self.apps.scanned_at.is_none_or(|at| at.elapsed() > FRESH_FOR) {
             self.start_scan();
         }
+        [Area::Startup, Area::Privacy].into_iter().for_each(|area| self.look_at(area));
     }
 
     pub(super) fn apps_focus_gained(&mut self) {
@@ -321,6 +326,9 @@ impl App {
             _ => {}
         }
 
+        ui.add_space(12.0);
+        self.tidy_rows(ui);
+
         let Some(scan) = offered else { return };
         let ignored = match &self.apps.scan {
             Some(Ok(scan)) => scan.ignored(&self.state.ignored_apps),
@@ -401,16 +409,15 @@ impl App {
             turned_off.push((TurnOn::Pc(*part), part.off_note().to_owned()));
         }
         if !turned_off.is_empty() {
-            ui::section(ui, "Turned off", 18.0);
-            ui::text(ui, "Turned off instead of removed.", ui::regular(12.0), p.muted);
-            ui.add_space(6.0);
+            ui.add_space(18.0);
+            let title = format!("Turned off ({})", turned_off.len());
+            let text = "Parts of Windows that were turned off instead of removed, to turn on again.";
             ui::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let enabled = !removing && self.apps.turning_on.is_none();
-                for (index, (what, text)) in turned_off.iter().enumerate() {
-                    if index > 0 {
-                        ui.add_space(8.0);
-                    }
+                fold(ui, "turned-off", &title, text, &mut self.apps.off_shown);
+                for (what, text) in turned_off.iter().filter(|_| self.apps.off_shown) {
+                    ui.add_space(12.0);
                     let id = Id::unique(("turn-on", what.name()));
                     if super::button_row(ui, id, what.name(), text, "Turn on", Look::Secondary, enabled).clicked() {
                         turn_on = Some(*what);
@@ -420,15 +427,14 @@ impl App {
         }
         let mut show_again = None;
         if !ignored.is_empty() {
-            ui::section(ui, "Ignored", 18.0);
-            ui::text(ui, "Kept, and no longer offered or counted.", ui::regular(12.0), p.muted);
-            ui.add_space(6.0);
+            ui.add_space(if turned_off.is_empty() { 18.0 } else { 8.0 });
+            let title = format!("Ignored ({})", ignored.len());
             ui::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                for (index, (keys, name)) in ignored.iter().enumerate() {
-                    if index > 0 {
-                        ui.add_space(8.0);
-                    }
+                let text = "Kept, and no longer offered or counted.";
+                fold(ui, "ignored", &title, text, &mut self.apps.ignored_shown);
+                for (keys, name) in ignored.iter().filter(|_| self.apps.ignored_shown) {
+                    ui.add_space(8.0);
                     if ignored_row(ui, Id::unique(("show-again", keys)), name) {
                         show_again = Some(keys.clone());
                     }
@@ -517,6 +523,14 @@ impl App {
         if row.clicked() {
             self.actions.push(Action::AskRemoveApps(chosen));
         }
+    }
+}
+
+/// The head of a list that is folded until it is asked for.
+fn fold(ui: &mut Ui, id: &str, title: &str, text: &str, shown: &mut bool) {
+    let button = if *shown { "Fold up" } else { "Show" };
+    if super::button_row(ui, Id::unique(("fold", id)), title, text, button, Look::Secondary, true).clicked() {
+        *shown = !*shown;
     }
 }
 

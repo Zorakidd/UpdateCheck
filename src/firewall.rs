@@ -177,7 +177,7 @@ fn items_for(programs: &BTreeMap<String, Vec<(String, String)>>) -> Vec<Item> {
                         .to_owned(),
                 gain: "Another file that turns up in its place isn't let through unasked.".to_owned(),
                 cost: "Windows may ask you to allow the program once more if you install it again.".to_owned(),
-                back: "Undo under Changes makes the same rules again.".to_owned(),
+                back: "Undo under Settings > Changes makes the same rules again.".to_owned(),
                 admin: true,
                 ..Preview::default()
             },

@@ -239,7 +239,7 @@ impl App {
         let what = match step.id.as_str() {
             state::GRAPHICS_STEP => "Checks your graphics drivers".to_owned(),
             state::APPS_STEP => "Opens the Apps tab".to_owned(),
-            state::FIREWALL_STEP => "Opens Tidy up > Firewall".to_owned(),
+            state::FIREWALL_STEP => "Finds rules of removed programs".to_owned(),
             _ if step.action.trim().is_empty() => "No Open button".to_owned(),
             _ => opens_text(step.action.trim()),
         };
@@ -394,6 +394,7 @@ impl App {
         let mut repair = false;
         let mut dns = false;
         let mut usb = false;
+        let mut changes = false;
         ui::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let page = &self.settings;
@@ -458,6 +459,12 @@ impl App {
                 true,
             )
             .clicked();
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+            let text = "What Update Check changed on this PC, and a way to undo it.";
+            let id = Id::unique(("settings", "changes"));
+            changes = super::button_row(ui, id, "Changes", text, "Open", Look::Secondary, true).clicked();
         });
         if check_files && !self.settings.tool_running() {
             self.settings.files_text = None;
@@ -473,6 +480,9 @@ impl App {
         }
         if usb {
             self.actions.push(Action::Page(Page::Usb));
+        }
+        if changes {
+            self.actions.push(Action::Page(Page::Changes));
         }
     }
 }

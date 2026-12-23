@@ -1,62 +1,49 @@
-//! What the Tidy up tab offers, by area: things to turn off, remove or clean up, each with what happens, what it
-//! brings, what it costs and the way back, so the window can say all of it before anything is done.
+//! What the app can tidy up on the PC, by area: things to turn off, remove or clean up, each with what happens, what
+//! it brings, what it costs and the way back, so the window can say all of it before anything is done.
 
-use crate::{autostart, cleanup, firewall, memory, options, power, schedule, system};
+use crate::{applog, autostart, cleanup, firewall, options, schedule};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Area {
+    /// What piles up by itself, for the checklist's Free up space.
     Space,
-    Memory,
+    /// Big folders to look through, only in the developer build.
+    Folders,
+    /// Programs that start by themselves, when the user signs in or at certain times.
     Startup,
-    Schedule,
-    Power,
     Privacy,
+    /// What removed programs left in the firewall, for the checklist's Firewall.
     Firewall,
 }
 
 impl Area {
-    pub const ALL: [Area; 7] =
-        [Area::Space, Area::Memory, Area::Startup, Area::Schedule, Area::Power, Area::Privacy, Area::Firewall];
+    pub const ALL: [Area; 5] = [Area::Space, Area::Folders, Area::Startup, Area::Privacy, Area::Firewall];
 
     pub fn title(self) -> &'static str {
         match self {
-            Area::Space => "Space",
-            Area::Memory => "Memory",
+            Area::Folders => "Big folders",
             Area::Startup => "Startup",
-            Area::Schedule => "Schedule",
-            Area::Power => "Power",
             Area::Privacy => "Privacy",
-            Area::Firewall => "Firewall",
+            Area::Space | Area::Firewall => "",
         }
     }
 
-    /// What the area's page says at the top.
+    /// What the area's page says at the top. Space and Firewall have none, only their step on the checklist.
     pub fn intro(self) -> &'static str {
         match self {
-            Area::Space => {
-                "What piles up by itself and may go, with the room it takes. Files in use and recent ones stay."
-            }
-            Area::Memory => {
-                "What is running right now and how much memory it keeps for itself. This page only shows it: close a \
-                 program you don't need, and its memory is free again."
+            Area::Folders => {
+                "Folders that take a lot of room. Update Check deletes nothing here: open one and decide yourself what \
+                 can go."
             }
             Area::Startup => {
-                "Programs that open by themselves when you sign in. The fewer, the sooner the PC is ready and the more \
-                 memory stays free. These are the same switches as in Task Manager."
+                "Programs that start by themselves, when you sign in or at certain times. The fewer, the sooner the PC \
+                 is ready and the more memory stays free. Windows' own aren't listed."
             }
-            Area::Schedule => {
-                "Programs that Windows starts by itself at certain times, even if you never open them. Windows' own \
-                 tasks aren't listed: they keep it working."
-            }
-            Area::Power => "How the PC shuts down, starts and saves electricity. Nothing here has to change.",
             Area::Privacy => {
                 "What Windows notes down about you or shows you unasked. These are the same switches as in Windows' \
                  Settings, for your account only."
             }
-            Area::Firewall => {
-                "A program allowed through the firewall keeps its rules there even after it is gone. Those can go. The \
-                 firewall itself stays on, and no other rule is touched."
-            }
+            Area::Space | Area::Firewall => "",
         }
     }
 }
@@ -86,8 +73,6 @@ pub enum Control {
     Remove,
     /// A folder with its size in bytes, for the user to look through. The item's id is its path.
     Open(u64),
-    /// Only shown, with the memory it uses in bytes.
-    Uses(u64),
     /// Shown, but never offered to be changed.
     Fixed,
 }
@@ -99,22 +84,16 @@ pub enum Group {
     Off,
     Choice,
     Keep,
-    Yourself,
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [Group::Off, Group::Choice, Group::Keep, Group::Yourself];
+    pub const ALL: [Group; 3] = [Group::Off, Group::Choice, Group::Keep];
 
-    pub fn title(self, area: Area) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
-            Group::Off if area == Area::Space => "Safe to delete",
-            Group::Off if area == Area::Firewall => "Safe to remove",
             Group::Off => "Best turned off",
-            Group::Choice if area == Area::Memory => "Programs",
-            Group::Keep if area == Area::Memory => "Windows and virus protection",
             Group::Choice => "Your choice",
             Group::Keep => "Better left on",
-            Group::Yourself => "Look through it yourself",
         }
     }
 }
@@ -138,7 +117,7 @@ impl Item {
             Control::Switch(on) => on,
             Control::Clean(size) => size >= cleanup::WORTH_IT,
             Control::Remove => true,
-            Control::Open(_) | Control::Uses(_) | Control::Fixed => false,
+            Control::Open(_) | Control::Fixed => false,
         }
     }
 
@@ -150,76 +129,58 @@ impl Item {
     pub fn recommended(&self) -> bool {
         self.on() && self.group == Group::Off
     }
+
+    /// It has a switch, but turning it off costs more than it brings.
+    pub fn not_recommended(&self) -> bool {
+        self.control == Control::Switch(true) && self.group == Group::Keep
+    }
 }
 
 /// What there is in an area right now. It may take a while, so not on the window's thread.
 pub fn look(area: Area) -> Result<Vec<Item>, String> {
     match area {
         Area::Space => Ok(cleanup::items()),
-        Area::Memory => Ok(memory::items()),
-        Area::Startup => Ok(autostart::items()),
-        Area::Schedule => schedule::items(),
-        Area::Power => Ok(power::items()),
+        Area::Folders => Ok(cleanup::big_folders()),
+        Area::Startup => Ok(startup()),
         Area::Privacy => Ok(options::items(area)),
         Area::Firewall => Ok(firewall::items()),
     }
 }
 
-/// The area in a line on the overview.
+/// What opens at sign-in, and then what Windows starts at certain times.
+fn startup() -> Vec<Item> {
+    let mut items = autostart::items();
+    match schedule::items() {
+        Ok(tasks) => items.extend(tasks),
+        Err(error) => applog::warning("tidy", format!("Couldn't look at the scheduled tasks: {error}")),
+    }
+    items
+}
+
+/// The area in a line where its page is opened from.
 pub fn headline(area: Area, items: &[Item]) -> String {
     let on = items.iter().filter(|item| item.on()).count();
     let recommended = items.iter().filter(|item| item.recommended()).count();
     match (area, on) {
-        (Area::Space, _) => {
-            let safe: u64 = items.iter().filter(|item| item.recommended()).map(Item::size).sum();
-            let more = items.iter().filter(|item| item.on()).map(Item::size).sum::<u64>() - safe;
-            match (safe, more) {
-                (0, 0) => "Nothing worth cleaning up.".to_owned(),
-                (_, 0) => format!("{} is safe to delete.", system::size(safe)),
-                (0, _) => format!("{} could go if you like.", system::size(more)),
-                _ => format!("{} is safe to delete, {} more is your choice.", system::size(safe), system::size(more)),
-            }
-        }
-        (Area::Memory, _) => {
-            let most = items.iter().find(|item| item.group == Group::Choice);
-            let most = most.and_then(|item| match item.control {
-                Control::Uses(size) => Some(format!("{} uses {}.", item.name, system::size(size))),
-                _ => None,
-            });
-            let most = most.unwrap_or_default();
-            match memory::free() {
-                Some((all, free)) => format!("{} of {} free. {most}", system::size(free), system::size(all)),
-                None => most,
-            }
-        }
-        (Area::Startup, 0) => "Nothing you could turn off starts with Windows.".to_owned(),
+        (Area::Startup, 0) => "Nothing you could turn off starts by itself.".to_owned(),
         (Area::Startup, _) => {
-            let programs = if on == 1 { "1 program starts".to_owned() } else { format!("{on} programs start") };
+            let programs = match on {
+                1 => "1 program starts by itself".to_owned(),
+                _ => format!("{on} programs start by themselves"),
+            };
             match recommended {
-                0 => format!("{programs} with Windows."),
-                1 => format!("{programs} with Windows, 1 is best turned off."),
-                _ => format!("{programs} with Windows, {recommended} are best turned off."),
+                0 => format!("{programs}."),
+                1 => format!("{programs}, 1 is best turned off."),
+                _ => format!("{programs}, {recommended} are best turned off."),
             }
         }
-        (Area::Schedule, 0) => "Nothing you could turn off runs on a schedule.".to_owned(),
-        (Area::Schedule, _) => {
-            let programs = if on == 1 { "1 program runs".to_owned() } else { format!("{on} programs run") };
-            match recommended {
-                0 => format!("{programs} on a schedule."),
-                1 => format!("{programs} on a schedule, 1 is best turned off."),
-                _ => format!("{programs} on a schedule, {recommended} are best turned off."),
-            }
-        }
-        (Area::Power, _) => match items.iter().map(|item| item.fact.as_str()).find(|fact| !fact.is_empty()) {
-            Some(fact) => format!("Hibernation is on. {fact}"),
-            None => "Fast startup, hibernation and the power plan.".to_owned(),
+        (Area::Privacy, _) => match recommended {
+            0 => "What Windows notes down about you or shows you unasked.".to_owned(),
+            1 => "1 thing is best turned off.".to_owned(),
+            _ => format!("{recommended} things are best turned off."),
         },
-        (Area::Privacy, 0) => "Everything listed here is off.".to_owned(),
-        (Area::Privacy, 1) => "1 thing is on that you can turn off.".to_owned(),
-        (Area::Privacy, _) => format!("{on} things are on that you can turn off."),
-        (Area::Firewall, 0) => "No rules left behind by removed programs.".to_owned(),
-        (Area::Firewall, 1) => "1 removed program is still allowed through.".to_owned(),
-        (Area::Firewall, _) => format!("{on} removed programs are still allowed through."),
+        // The checklist has words of its own for these.
+        (Area::Space | Area::Folders | Area::Firewall, _) => String::new(),
     }
 }
 
@@ -227,11 +188,20 @@ pub fn headline(area: Area, items: &[Item]) -> String {
 pub fn run(area: Area, items: &[Item], on: bool) -> Result<String, String> {
     match area {
         Area::Space => cleanup::run(items),
-        // It has nothing to switch.
-        Area::Memory => Ok(String::new()),
-        Area::Startup => autostart::run(items, on),
-        Area::Schedule => schedule::run(items, on),
-        Area::Power => power::run(items, on),
+        // They are only opened.
+        Area::Folders => Ok(String::new()),
+        Area::Startup => {
+            let (tasks, programs): (Vec<Item>, Vec<Item>) =
+                items.iter().cloned().partition(|item| schedule::is_task(&item.id));
+            let mut said = Vec::new();
+            if !programs.is_empty() {
+                said.push(autostart::run(&programs, on)?);
+            }
+            if !tasks.is_empty() {
+                said.push(schedule::run(&tasks, on)?);
+            }
+            Ok(said.join(" "))
+        }
         Area::Privacy => options::run(items, on),
         Area::Firewall => firewall::run(items),
     }

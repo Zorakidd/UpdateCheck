@@ -347,19 +347,6 @@ impl Entry {
     }
 }
 
-/// What is known about a program, by its file: its name, which may be empty, and what it is.
-pub fn about(file: &Path) -> Option<(&'static str, &'static str)> {
-    let name = file.file_name()?.to_string_lossy().to_lowercase();
-    // Many programs have a launcher.
-    let known = KNOWN.iter().filter(|_| name != "launcher.exe").find(|known| known.files.contains(&name.as_str()))?;
-    Some((known.name, known.about))
-}
-
-/// The programs that open by themselves at the next sign-in.
-pub fn programs_on() -> Vec<PathBuf> {
-    entries(&windows()).into_iter().filter(|entry| entry.on).filter_map(|entry| entry.program).collect()
-}
-
 /// Whether the program is part of a known virus protection.
 pub fn is_protection(file: &Path) -> bool {
     let name = file.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -494,7 +481,10 @@ fn item(entry: &Entry, memory: &Memory) -> Item {
     let fixed = matches!(verdict, Verdict::Protection | Verdict::Fixed) && entry.on;
     let said = if fixed { format!("{said} It has no switch here.") } else { said };
     let used = entry.program.as_deref().map_or(0, |program| memory.of(program));
-    let fact = if used > 0 { format!("Uses {} of memory right now.", system::size(used)) } else { String::new() };
+    let fact = match used {
+        0 => "Opens when you sign in.".to_owned(),
+        _ => format!("Opens when you sign in. Uses {} of memory right now.", system::size(used)),
+    };
     let gain = match (missing, used) {
         (true, _) => "Windows no longer looks for it at every start.".to_owned(),
         (_, 0) => "Signing in has one program less to start.".to_owned(),
@@ -522,7 +512,7 @@ fn item(entry: &Entry, memory: &Memory) -> Item {
                     .to_owned(),
             gain,
             cost,
-            back: "The same switch here, Undo under Changes, or Task Manager > Startup apps.".to_owned(),
+            back: "The same switch here, Undo under Settings > Changes, or Task Manager > Startup apps.".to_owned(),
             on: "It opens by itself again when you sign in.".to_owned(),
             lasting: false,
             admin: entry.source.for_all(),
@@ -570,7 +560,7 @@ fn turn(places: &Places, items: &[Item], on: bool) -> Result<String, String> {
     places.journal.apply(&format!("Turned {word} {names} at startup"), detail, steps)?;
     Ok(match items {
         [one] => format!("{} is now {word} at startup.", one.name),
-        _ => format!("{} programs are now {word} at startup. Undo is under Changes.", items.len()),
+        _ => format!("{} programs are now {word} at startup. Undo is under Settings > Changes.", items.len()),
     })
 }
 

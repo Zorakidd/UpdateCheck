@@ -1,4 +1,4 @@
-//! Switches of Windows' own Settings the Tidy up tab offers. Each writes the values Settings writes itself, never
+//! Switches of Windows' own Settings the Privacy page offers. Each writes the values Settings writes itself, never
 //! a policy, which would lock the switch there.
 
 use crate::changes::{self, Journal, Set};
@@ -60,7 +60,8 @@ const SWITCHES: [Switch; 5] = [
         id: "launches",
         area: Area::Privacy,
         name: "Tracking which apps you open",
-        about: "Windows counts the apps you open, to sort Start and search by them.",
+        about: "Windows counts the apps you open, for the most used apps in Start and to find them faster in search. The \
+                list stays on this PC.",
         happens: "Windows stops counting which apps you open.",
         gain: "No list of the apps you use, and none of them put forward in Start.",
         cost: "Start no longer shows your most used apps, and the Run box (Windows key + R) forgets past entries.",
@@ -128,12 +129,17 @@ impl Switch {
             about: self.about.to_owned(),
             control: Control::Switch(self.on(|key, value| system::reg_dword(Hive::CurrentUser, key, value))),
             fact: String::new(),
-            group: if self.id == "speech" { Group::Choice } else { Group::Off },
+            group: match self.id {
+                "speech" => Group::Choice,
+                "launches" => Group::Keep,
+                _ => Group::Off,
+            },
             preview: Preview {
                 happens: self.happens.to_owned(),
                 gain: self.gain.to_owned(),
                 cost: self.cost.to_owned(),
-                back: "The same switch here, or Undo under Changes. Nothing is deleted from your files.".to_owned(),
+                back: "The same switch here, or Undo under Settings > Changes. Nothing is deleted from your files."
+                    .to_owned(),
                 on: "Windows does this again.".to_owned(),
                 lasting: false,
                 admin: false,
@@ -179,7 +185,7 @@ fn turn(journal: &Journal, items: &[Item], on: bool) -> Result<String, String> {
     }
     Ok(match done.as_slice() {
         [one] => format!("Turned {word}: {}. In Settings it is under {}.", one.name, one.place),
-        all => format!("Turned {word} {} things. Undo is under Changes.", all.len()),
+        all => format!("Turned {word} {} things. Undo is under Settings > Changes.", all.len()),
     })
 }
 
