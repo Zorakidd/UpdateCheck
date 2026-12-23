@@ -101,6 +101,18 @@ pub fn self_update(data_dir: &Path) -> Outcome {
     })
 }
 
+/// Whether another copy has put a newer version in the place of this process's .exe since it started. If that one
+/// didn't start, the one before is back, and nothing is left beside it.
+pub fn replaced(data_dir: &Path) -> bool {
+    was_replaced(data_dir, &system::exe_path(), VERSION)
+}
+
+fn was_replaced(data_dir: &Path, exe: &Path, version: &str) -> bool {
+    std::fs::read_to_string(data_dir.join("last-update.txt"))
+        .is_ok_and(|last| last.lines().next().is_some_and(|tag| is_newer(tag, version) && last == marker(tag, exe)))
+        && with_suffix(exe, ".old").exists()
+}
+
 /// What is written down about the last update. Copies of the app, such as the developer build beside the usual one,
 /// share the data folder, and one being up to date says nothing about the other.
 fn marker(tag: &str, exe: &Path) -> String {
@@ -294,6 +306,21 @@ mod tests {
         // With nothing to go back to, the error says where it was to be.
         assert!(start_or_put_back(&exe, &[]).unwrap_err().ends_with("App.exe.old"));
         assert!(exe.exists());
+    }
+
+    #[test]
+    fn a_copy_notices_that_a_newer_version_took_its_place() {
+        let dir = temp_dir("replaced");
+        let (exe, last) = (dir.join("App.exe"), dir.join("last-update.txt"));
+        let replaced = || was_replaced(&dir, &exe, "0.2.0");
+        std::fs::write(with_suffix(&exe, ".old"), "before").unwrap();
+        assert!(!replaced(), "nothing was ever updated");
+        std::fs::write(&last, marker("v0.3.0", &exe)).unwrap();
+        assert!(replaced());
+        assert!(!was_replaced(&dir, &exe, "0.3.0"), "it is the new one");
+        assert!(!was_replaced(&dir, &dir.join("Other.exe"), "0.2.0"), "another copy was updated");
+        std::fs::remove_file(with_suffix(&exe, ".old")).unwrap();
+        assert!(!replaced(), "the one before was put back");
     }
 
     #[test]

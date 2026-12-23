@@ -85,12 +85,18 @@ pub fn run(check_only: bool, open: impl FnOnce(State, PathBuf, bool) -> Result<(
     let path = state::data_file();
     let now = state::local_now();
     let patient_until = Instant::now() + PATIENCE;
+    let mut waited = false;
     let (lock, start) = loop {
         let lock = system::claim_single_instance();
+        // The copy waited for was updating the app. This one is the version before, so the new one opens instead.
+        if waited && lock.is_some() && path.parent().is_some_and(updater::replaced) {
+            break (lock, Ok(Start::Restart));
+        }
         let start = prepare(&mut Windows, &path, &now, check_only, lock.is_some());
         if !matches!(start, Ok(Start::NoWindow)) || Instant::now() >= patient_until {
             break (lock, start);
         }
+        waited = true;
         std::thread::sleep(Duration::from_millis(100));
     };
     match start {
