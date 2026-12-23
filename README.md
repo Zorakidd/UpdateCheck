@@ -52,7 +52,7 @@ so you see at a glance which steps matter this week.
 ## Get started
 
 1. **[Download UpdateCheck.exe](https://github.com/Zorakidd/UpdateCheck/releases/latest/download/UpdateCheck.exe)**
-   (about 12 MB). If your browser asks whether to keep the file, choose **Keep**.
+   (about 13 MB). If your browser asks whether to keep the file, choose **Keep**.
 2. **Move it to a folder where it can stay,** such as Documents or `%LOCALAPPDATA%\Programs\Update Check`.
    Not Program Files: the app replaces its own .exe when it updates itself, which it can't do there.
 3. **Start it.** The app isn't signed with a paid certificate, so Windows may say *Windows protected your
