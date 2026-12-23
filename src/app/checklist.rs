@@ -254,7 +254,7 @@ impl App {
         }
         let mut skipped = self.pending.skipped(&step.id);
         if pending::has_terminal(&skipped) || pending::has_terminal(&self.pending.items(&step.id)) {
-            let note = "Windows Terminal changes to its new version once all its windows are closed.";
+            let note = "Windows Terminal stays listed after its update until all its windows are closed.";
             lines.push(painter.layout(note.to_owned(), ui::regular(12.0), p.muted, text_width));
             skipped.retain(|item| !pending::has_terminal(&[*item]));
         }
