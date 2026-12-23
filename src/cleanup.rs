@@ -375,6 +375,8 @@ fn clean(journal: &changes::Journal, roots: &Roots, items: &[Item]) -> Tally {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::tests::temp_dir;
+    use crate::temp_files::tests::{file, junction};
 
     #[test]
     fn a_big_folder_is_only_shown() {
@@ -405,8 +407,6 @@ mod tests {
         }
         println!("{:?}", began.elapsed());
     }
-    use crate::state::tests::temp_dir;
-    use crate::temp_files::tests::{file, junction};
 
     fn place(id: &str) -> &'static Place {
         PLACES.iter().find(|place| place.id == id).unwrap()

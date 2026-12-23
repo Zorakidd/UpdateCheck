@@ -134,7 +134,7 @@ pub fn look(area: Area) -> Result<Vec<Item>, String> {
     match area {
         Area::Space => Ok(cleanup::items()),
         Area::Folders => Ok(cleanup::big_folders()),
-        Area::Privacy => Ok(options::items(area)),
+        Area::Privacy => Ok(options::items()),
         Area::Firewall => Ok(firewall::items()),
     }
 }

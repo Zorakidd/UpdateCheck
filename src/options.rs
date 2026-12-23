@@ -3,7 +3,7 @@
 
 use crate::changes::{self, Journal, Set};
 use crate::system::{self, Hive, RegData};
-use crate::tidy::{Area, Control, Group, Item, Preview};
+use crate::tidy::{Control, Group, Item, Preview};
 use crate::{applog, apps};
 
 /// A value under HKEY_CURRENT_USER: what it is when the switch is off, and when it is on. `None` is no value.
@@ -20,7 +20,6 @@ const fn value(key: &'static str, value: &'static str, off: u32, on: Option<u32>
 
 struct Switch {
     id: &'static str,
-    area: Area,
     name: &'static str,
     about: &'static str,
     happens: &'static str,
@@ -41,7 +40,6 @@ const SWITCHES: [Switch; 5] = [
     // Microsoft names these values in "Manage connections from Windows operating system components".
     Switch {
         id: "typing",
-        area: Area::Privacy,
         name: "Learning from what you type and write",
         about: "Windows collects words you type, write by hand and have among your contacts in a personal dictionary.",
         happens: "Windows stops collecting your words in the personal dictionary.",
@@ -58,7 +56,6 @@ const SWITCHES: [Switch; 5] = [
     },
     Switch {
         id: "launches",
-        area: Area::Privacy,
         name: "Tracking which apps you open",
         about: "Windows counts the apps you open, for the most used apps in Start and to find them faster in search. The \
                 list stays on this PC.",
@@ -71,7 +68,6 @@ const SWITCHES: [Switch; 5] = [
     },
     Switch {
         id: "feedback",
-        area: Area::Privacy,
         name: "Requests for feedback",
         about: "Now and then Windows asks how you like it.",
         happens: "Windows never asks for feedback.",
@@ -83,7 +79,6 @@ const SWITCHES: [Switch; 5] = [
     },
     Switch {
         id: "highlights",
-        area: Area::Privacy,
         name: "Search highlights",
         about: "Pictures and news of the day from Bing in the search box and when you open search.",
         happens: "Search shows only your own apps, files and past searches when it opens.",
@@ -100,7 +95,6 @@ const SWITCHES: [Switch; 5] = [
     },
     Switch {
         id: "speech",
-        area: Area::Privacy,
         name: "Online speech recognition",
         about: "What you say to apps that use Microsoft's speech recognition is sent to Microsoft to be understood.",
         happens: "Windows no longer sends your voice to Microsoft's speech service.",
@@ -157,8 +151,8 @@ impl Switch {
     }
 }
 
-pub fn items(area: Area) -> Vec<Item> {
-    SWITCHES.iter().filter(|switch| switch.area == area).map(Switch::item).collect()
+pub fn items() -> Vec<Item> {
+    SWITCHES.iter().map(Switch::item).collect()
 }
 
 /// Turns the switches on or off. Returns what to say about it.

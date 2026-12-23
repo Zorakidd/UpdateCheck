@@ -268,7 +268,6 @@ pub mod tests {
         fs::remove_dir_all(&outside).unwrap();
     }
 
-    /// A folder that became a link after the walk looked into it leads no deletion out of the temp folder.
     #[test]
     fn what_a_program_has_open_stays() {
         let dir = crate::state::tests::temp_dir("temp-files-open");
@@ -284,6 +283,7 @@ pub mod tests {
         assert!(!path.exists());
     }
 
+    /// A folder that became a link after the walk looked into it leads no deletion out of the temp folder.
     #[test]
     fn nothing_is_deleted_through_a_folder_that_became_a_link() {
         let root = std::env::temp_dir().join(format!("update-check-test-temp-swap-{}", std::process::id()));
