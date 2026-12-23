@@ -334,6 +334,7 @@ pub fn note(names: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system::TestKey;
 
     #[test]
     fn programs_are_found_in_their_commands() {
@@ -375,8 +376,9 @@ mod tests {
     const DISCORD: &str = r"C:\Discord\Update.exe --processStart Discord.exe";
 
     /// Keys and a file of the test's own, never the real ones, and empty.
-    fn places(name: &str) -> (String, Places) {
-        let root = format!(r"Software\UpdateCheck-test\{name}");
+    fn places(name: &str) -> (TestKey, Places) {
+        let key = TestKey::new(name);
+        let root = &*key;
         let places = Places {
             run: format!(r"{root}\Run"),
             approved: format!(r"{root}\Approved"),
@@ -385,18 +387,14 @@ mod tests {
             record: std::env::temp_dir().join(format!("update-check-{name}-{}.txt", std::process::id())),
             journal: Journal(std::env::temp_dir().join(format!("update-check-{name}-{}.json", std::process::id()))),
         };
-        system::delete_reg_tree(USER, &root).unwrap();
         let _ = std::fs::remove_file(&places.record);
         let _ = std::fs::remove_file(&places.journal.0);
-        (root, places)
+        (key, places)
     }
 
-    /// Only its own keys, as other tests may be using theirs beside it.
-    fn clean_up(root: &str, places: &Places) {
-        system::delete_reg_tree(USER, root).unwrap();
+    fn clean_up(places: &Places) {
         let _ = std::fs::remove_file(&places.record);
         let _ = std::fs::remove_file(&places.journal.0);
-        system::delete_empty_reg_key(r"Software\UpdateCheck-test");
     }
 
     fn status(on: &[&'static str], turned_off: &[&'static str]) -> Status {
@@ -409,7 +407,7 @@ mod tests {
 
     #[test]
     fn entries_turn_off_and_on_again() {
-        let (root, places) = places("startup-apps");
+        let (_key, places) = places("startup-apps");
         let user = USER;
         system::create_reg_string(user, &places.run, "Discord", DISCORD).unwrap();
         system::create_reg_string(user, &places.run, "Steam", r#""C:\Steam\steam.exe" -silent"#).unwrap();
@@ -439,13 +437,13 @@ mod tests {
         assert_eq!(system::reg_dword(user, &never, "State"), Some(0));
         assert!(!places.record.exists());
 
-        clean_up(&root, &places);
+        clean_up(&places);
     }
 
     /// One turned on in Task Manager and off there again was turned off there, and one gone is forgotten.
     #[test]
     fn entries_changed_elsewhere_are_forgotten() {
-        let (root, places) = places("startup-apps-elsewhere");
+        let (_key, places) = places("startup-apps-elsewhere");
         system::create_reg_string(USER, &places.run, "Discord", DISCORD).unwrap();
         let family = format!(r"{}\SpotifyAB.SpotifyMusic_zpdnekdrzrea0", places.tasks);
         system::create_reg_dword(USER, &format!(r"{family}\Spotify"), "State", TASK_ON).unwrap();
@@ -463,13 +461,13 @@ mod tests {
         assert_eq!(status_in(&places), status(&[], &[]));
         assert!(!places.record.exists());
 
-        clean_up(&root, &places);
+        clean_up(&places);
     }
 
     /// OneDrive stays on while signed in, but once turned off here it can be turned on again after signing in.
     #[test]
     fn onedrive_signed_in_stays_on() {
-        let (root, places) = places("startup-apps-onedrive");
+        let (_key, places) = places("startup-apps-onedrive");
         let onedrive = r#""C:\Users\Someone\AppData\Local\Microsoft\OneDrive\OneDrive.exe" /background"#;
         system::create_reg_string(USER, &places.run, "OneDrive", onedrive).unwrap();
         system::create_reg_string(USER, &places.run, "Discord", DISCORD).unwrap();
@@ -489,20 +487,20 @@ mod tests {
         assert_eq!(status_in(&places), status(&[], &["Discord"]));
         assert!(approved(system::reg_binary(USER, &places.approved, "OneDrive").as_deref()));
 
-        clean_up(&root, &places);
+        clean_up(&places);
     }
 
     /// Steam began to start with Windows after the tab showed only Discord, so it stays on.
     #[test]
     fn only_the_apps_shown_are_turned_off() {
-        let (root, places) = places("startup-apps-shown");
+        let (_key, places) = places("startup-apps-shown");
         system::create_reg_string(USER, &places.run, "Discord", DISCORD).unwrap();
         system::create_reg_string(USER, &places.run, "Steam", r#""C:\Steam\steam.exe" -silent"#).unwrap();
         turn_off_in(&places, &["Discord"]).unwrap();
         assert_eq!(status_in(&places), status(&["Steam"], &["Discord"]));
         assert_eq!(system::reg_binary(USER, &places.approved, "Steam"), None);
 
-        clean_up(&root, &places);
+        clean_up(&places);
     }
 
     /// What starts with Windows here, read only.

@@ -606,28 +606,24 @@ impl Setting {
 mod tests {
     use super::*;
 
-    const TEST_ROOT: &str = r"Software\UpdateCheck-test\setup";
-
     #[test]
     fn settings_are_written_and_read_back_as_settings_writes_them() {
-        let _ = system::delete_reg_tree(Hive::CurrentUser, TEST_ROOT);
+        let root = system::TestKey::new("setup");
         let dir = crate::state::tests::temp_dir("setup");
         let journal = changes::Journal(dir.join("changes.json"));
         for tweak in Tweak::ALL.into_iter().filter(|tweak| !tweak.values().is_empty()) {
             let set = || {
-                assert!(!is_set_under(tweak.values(), TEST_ROOT), "{tweak:?} counted as set before it was");
-                changes::all(journal.set(tweak.done(), tweak.note(), &sets_under(tweak.values(), TEST_ROOT))).unwrap();
-                assert!(is_set_under(tweak.values(), TEST_ROOT), "{tweak:?} not set after setting it");
+                assert!(!is_set_under(tweak.values(), &root), "{tweak:?} counted as set before it was");
+                changes::all(journal.set(tweak.done(), tweak.note(), &sets_under(tweak.values(), &root))).unwrap();
+                assert!(is_set_under(tweak.values(), &root), "{tweak:?} not set after setting it");
             };
             set();
             journal.undo(journal.list().unwrap()[0].id).unwrap();
             set();
         }
         // One value of two is not enough for dark mode.
-        system::create_reg_dword(Hive::CurrentUser, &under(TEST_ROOT, PERSONALIZE), "SystemUsesLightTheme", 1).unwrap();
-        assert!(!is_set_under(Tweak::DarkMode.values(), TEST_ROOT));
-        system::delete_reg_tree(Hive::CurrentUser, TEST_ROOT).unwrap();
-        system::delete_empty_reg_key(r"Software\UpdateCheck-test");
+        system::create_reg_dword(Hive::CurrentUser, &under(&root, PERSONALIZE), "SystemUsesLightTheme", 1).unwrap();
+        assert!(!is_set_under(Tweak::DarkMode.values(), &root));
     }
 
     #[test]

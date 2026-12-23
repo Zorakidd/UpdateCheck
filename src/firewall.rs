@@ -505,7 +505,7 @@ mod tests {
     /// With a list of rules of the test's own: one as expected, one changed since, one whose program is back.
     #[test]
     fn only_rules_that_are_still_the_same_are_removed() {
-        const KEY: &str = r"Software\UpdateCheck-test\firewall";
+        let key = system::TestKey::new("firewall");
         let folder = crate::state::tests::temp_dir("firewall-back");
         let back = folder.join("game.exe");
         std::fs::write(&back, "").unwrap();
@@ -513,11 +513,12 @@ mod tests {
         let gone = GAME.replace(r"C:\Games\Old game\game.exe", &folder.join("gone.exe").to_string_lossy());
         let ids = [r"TCP Query User{1}C:\gone.exe", "changed", "back"];
         for (id, rule) in ids.iter().zip([&gone, &format!("{gone}Edge=TRUE|"), &here]) {
-            system::create_reg_string(Hive::CurrentUser, KEY, id, rule).unwrap();
+            system::create_reg_string(Hive::CurrentUser, &key, id, rule).unwrap();
         }
         let data = data(&[(ids[0], &gone), (ids[1], &gone), (ids[2], &here)], false).unwrap();
+        let (path, opened) = (format!(r"HKCU:\{}", &*key), format!("$s='{}';$i=@(", &*key));
         let swaps = [
-            (r"HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules", KEY_PATH),
+            (r"HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules", &*path),
             (
                 "Get-NetFirewallRule -PolicyStore PersistentStore",
                 "$k.GetValueNames()|%{New-Object PSObject -Property @{InstanceID=$_}}",
@@ -526,14 +527,10 @@ mod tests {
                 "Remove-NetFirewallRule",
                 "%{[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($s,$true).DeleteValue($_.InstanceID)}",
             ),
-            ("$i=@(", r"$s='Software\UpdateCheck-test\firewall';$i=@("),
+            ("$i=@(", &*opened),
         ];
-        const KEY_PATH: &str = r"HKCU:\Software\UpdateCheck-test\firewall";
         let (codes, output) = dry_run(REMOVE, &data, &swaps, "");
-        let left = system::reg_value_names(Hive::CurrentUser, KEY);
-        for id in ids {
-            let _ = system::delete_reg_value(Hive::CurrentUser, KEY, id);
-        }
+        let left = system::reg_value_names(Hive::CurrentUser, &key);
         let left_alone = machine::LEFT_ALONE.to_string();
         assert_eq!(codes, ["0", left_alone.as_str(), left_alone.as_str()], "{output}");
         assert_eq!(left.len(), 2, "{left:?}");

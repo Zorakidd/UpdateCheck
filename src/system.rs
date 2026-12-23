@@ -673,12 +673,37 @@ pub fn delete_reg_tree(hive: Hive, key: &str) -> io::Result<()> {
     }
 }
 
-/// Deletes `key` under HKEY_CURRENT_USER unless a key is still inside it, as the key tests running side by
-/// side share is left to the last one.
+/// The path of a key under HKEY_CURRENT_USER of a test's own, deleted once the test is done. The number in its name
+/// keeps two test runs side by side, such as those of both builds, out of each other's way.
 #[cfg(test)]
-pub fn delete_empty_reg_key(key: &str) {
-    // SAFETY: The temporary name ends with a zero and lives until the call returns.
-    unsafe { windows_sys::Win32::System::Registry::RegDeleteKeyW(HKEY_CURRENT_USER, wide(key).as_ptr()) };
+pub struct TestKey(String);
+
+#[cfg(test)]
+impl TestKey {
+    const ALL: &str = r"Software\UpdateCheck-test";
+
+    pub fn new(name: &str) -> TestKey {
+        TestKey(format!(r"{}\{name}-{}", TestKey::ALL, std::process::id()))
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Deref for TestKey {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestKey {
+    fn drop(&mut self) {
+        let _ = delete_reg_tree(Hive::CurrentUser, &self.0);
+        // The key around them all goes with the last one: this deletes no key that has another in it.
+        // SAFETY: The temporary name ends with a zero and lives until the call returns.
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteKeyW(HKEY_CURRENT_USER, wide(TestKey::ALL).as_ptr()) };
+    }
 }
 
 /// Sets a binary value, and creates the key first if it doesn't exist yet.

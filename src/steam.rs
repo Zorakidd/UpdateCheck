@@ -433,8 +433,8 @@ mod tests {
 
     #[test]
     fn every_account_and_the_sign_in_entry_are_set() {
-        let root = r"Software\UpdateCheck-test\steam";
-        system::delete_reg_tree(USER, root).unwrap();
+        let key = system::TestKey::new("steam");
+        let root = &*key;
         let steam = std::env::temp_dir().join(format!("update-check-test-steam-{}", crate::state::new_id()));
         let places =
             Places { steam: Some(steam.clone()), run: format!(r"{root}\Run"), approved: format!(r"{root}\Approved") };
@@ -490,7 +490,6 @@ mod tests {
 
         std::fs::remove_dir_all(&steam).unwrap();
         system::delete_reg_tree(USER, root).unwrap();
-        system::delete_empty_reg_key(r"Software\UpdateCheck-test");
         assert!(!is_set_in(&Places { steam: None, run: places.run, approved: places.approved }));
     }
 }

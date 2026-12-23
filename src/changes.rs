@@ -583,27 +583,10 @@ pub fn all(results: Vec<io::Result<()>>) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::state::tests::{TestDir, temp_dir};
+    use crate::system::TestKey;
 
-    /// A key of the test's own, deleted once the test is done.
-    struct TestKey(String);
-
-    impl TestKey {
-        fn new(name: &str) -> TestKey {
-            let key = format!(r"Software\UpdateCheck-test\{name}");
-            system::delete_reg_tree(Hive::CurrentUser, &key).unwrap();
-            TestKey(key)
-        }
-
-        fn dword(&self, value: &str) -> Option<u32> {
-            system::reg_dword(Hive::CurrentUser, &self.0, value)
-        }
-    }
-
-    impl Drop for TestKey {
-        fn drop(&mut self) {
-            let _ = system::delete_reg_tree(Hive::CurrentUser, &self.0);
-            system::delete_empty_reg_key(r"Software\UpdateCheck-test");
-        }
+    fn dword(key: &TestKey, value: &str) -> Option<u32> {
+        system::reg_dword(Hive::CurrentUser, key, value)
     }
 
     fn journal_in(dir: &TestDir) -> Journal {
@@ -614,18 +597,18 @@ mod tests {
     fn undoing_puts_every_value_back_as_it_was() {
         let (key, dir) = (TestKey::new("changes-undo"), temp_dir("changes-undo"));
         let journal = journal_in(&dir);
-        system::create_reg_dword(Hive::CurrentUser, &key.0, "Was", 7).unwrap();
+        system::create_reg_dword(Hive::CurrentUser, &key, "Was", 7).unwrap();
         // Not a DWORD before, and text nothing may expand on the way.
         let text = RegData { kind: 2, bytes: "%TEMP%\\x\0".encode_utf16().flat_map(u16::to_le_bytes).collect() };
-        system::create_reg_data(Hive::CurrentUser, &key.0, "Text", &text).unwrap();
+        system::create_reg_data(Hive::CurrentUser, &key, "Text", &text).unwrap();
         let sets = [
-            Set::dword(&key.0, "Was", 0),
-            Set::dword(&key.0, "Text", 0),
-            Set::dword(&key.0, "New", 0),
-            Set { key: key.0.clone(), value: "Gone".to_owned(), to: None },
+            Set::dword(&key, "Was", 0),
+            Set::dword(&key, "Text", 0),
+            Set::dword(&key, "New", 0),
+            Set { key: key.to_string(), value: "Gone".to_owned(), to: None },
         ];
         assert!(all(journal.set("Turned off a test", "Nothing real.", &sets)).is_ok());
-        assert_eq!([key.dword("Was"), key.dword("Text"), key.dword("New")], [Some(0); 3]);
+        assert_eq!([dword(&key, "Was"), dword(&key, "Text"), dword(&key, "New")], [Some(0); 3]);
 
         let list = journal.list().unwrap();
         assert_eq!(list.len(), 1);
@@ -635,9 +618,9 @@ mod tests {
         assert!(!list[0].needs_admin());
 
         assert_eq!(journal.undo(list[0].id).unwrap(), "Undone. Everything is as it was before.");
-        assert_eq!(key.dword("Was"), Some(7));
-        assert_eq!(system::reg_data(Hive::CurrentUser, &key.0, "Text"), Some(text));
-        assert_eq!(system::reg_data(Hive::CurrentUser, &key.0, "New"), None);
+        assert_eq!(dword(&key, "Was"), Some(7));
+        assert_eq!(system::reg_data(Hive::CurrentUser, &key, "Text"), Some(text));
+        assert_eq!(system::reg_data(Hive::CurrentUser, &key, "New"), None);
         let list = journal.list().unwrap();
         assert_eq!(list[0].undo_state(), Undo::Done);
         assert!(journal.undo(list[0].id).is_err());
@@ -647,36 +630,36 @@ mod tests {
     fn what_was_changed_since_is_left_alone() {
         let (key, dir) = (TestKey::new("changes-since"), temp_dir("changes-since"));
         let journal = journal_in(&dir);
-        let sets = [Set::dword(&key.0, "A", 0), Set::dword(&key.0, "B", 0)];
+        let sets = [Set::dword(&key, "A", 0), Set::dword(&key, "B", 0)];
         assert!(all(journal.set("Test", "", &sets)).is_ok());
-        system::create_reg_dword(Hive::CurrentUser, &key.0, "A", 5).unwrap();
+        system::create_reg_dword(Hive::CurrentUser, &key, "A", 5).unwrap();
         let id = journal.list().unwrap()[0].id;
         assert_eq!(journal.undo(id).unwrap(), "Undone, except for 1 setting that was changed again since.");
-        assert_eq!([key.dword("A"), key.dword("B")], [Some(5), None]);
+        assert_eq!([dword(&key, "A"), dword(&key, "B")], [Some(5), None]);
 
         assert!(all(journal.set("Test", "", &sets)).is_ok());
         for value in ["A", "B"] {
-            system::create_reg_dword(Hive::CurrentUser, &key.0, value, 1).unwrap();
+            system::create_reg_dword(Hive::CurrentUser, &key, value, 1).unwrap();
         }
         let list = journal.list().unwrap();
         assert_eq!(list[0].undo_state(), Undo::Over);
         assert!(journal.undo(list[0].id).unwrap_err().contains("changed again"));
-        assert_eq!([key.dword("A"), key.dword("B")], [Some(1); 2]);
+        assert_eq!([dword(&key, "A"), dword(&key, "B")], [Some(1); 2]);
     }
 
     #[test]
     fn a_change_something_else_put_back_counts_as_undone() {
         let (key, dir) = (TestKey::new("changes-back"), temp_dir("changes-back"));
         let journal = journal_in(&dir);
-        system::create_reg_dword(Hive::CurrentUser, &key.0, "A", 1).unwrap();
-        assert!(all(journal.set("One", "", &[Set::dword(&key.0, "A", 0), Set::dword(&key.0, "B", 0)])).is_ok());
+        system::create_reg_dword(Hive::CurrentUser, &key, "A", 1).unwrap();
+        assert!(all(journal.set("One", "", &[Set::dword(&key, "A", 0), Set::dword(&key, "B", 0)])).is_ok());
         journal.note("Two", "", "Gone.");
-        assert!(all(journal.set("Three", "", &[Set::dword(&key.0, "C", 0)])).is_ok());
-        system::create_reg_dword(Hive::CurrentUser, &key.0, "A", 1).unwrap();
+        assert!(all(journal.set("Three", "", &[Set::dword(&key, "C", 0)])).is_ok());
+        system::create_reg_dword(Hive::CurrentUser, &key, "A", 1).unwrap();
         // One of two is back, and the other still stands.
         let states = |journal: &Journal| undo_states(&journal.list().unwrap());
         assert_eq!(states(&journal), [Undo::Possible, Undo::Never, Undo::Possible]);
-        system::delete_reg_value(Hive::CurrentUser, &key.0, "B").unwrap();
+        system::delete_reg_value(Hive::CurrentUser, &key, "B").unwrap();
         assert_eq!(states(&journal), [Undo::Possible, Undo::Never, Undo::Done]);
         let id = journal.list().unwrap()[2].id;
         assert!(journal.undo(id).unwrap_err().contains("as it was before"));
@@ -693,24 +676,24 @@ mod tests {
             after: Some(RegData::dword(after)),
         };
         // Longer than Windows lets a key's name be, so it can't be set.
-        let never = step(&format!(r"{}\{}", key.0, "x".repeat(300)), None, 1);
+        let never = step(&format!(r"{}\{}", &*key, "x".repeat(300)), None, 1);
         let says = |steps: &[Step]| (format!("Changed {}", steps.len()), String::new());
-        let error = journal.apply(vec![step(&key.0, None, 1), never.clone()], says).unwrap_err();
+        let error = journal.apply(vec![step(&key, None, 1), never.clone()], says).unwrap_err();
         assert!(error.ends_with("where you can undo it."), "{error}");
         let list = journal.list().unwrap();
-        assert_eq!(list[0].steps, [step(&key.0, None, 1)]);
+        assert_eq!(list[0].steps, [step(&key, None, 1)]);
         assert_eq!(list[0].title, "Changed 1", "not what was meant to change");
         assert_eq!(journal.undo(list[0].id).unwrap(), "Undone. Everything is as it was before.");
-        assert_eq!(key.dword("A"), None);
+        assert_eq!(dword(&key, "A"), None);
 
         let error = journal.apply(vec![never], says).unwrap_err();
         assert!(!error.contains("undo"), "{error}");
         assert_eq!(journal.list().unwrap().len(), 1, "nothing changed, nothing to undo");
 
         // Neither what it was nor what it was to be, as when another program set it in the meantime.
-        system::create_reg_dword(Hive::CurrentUser, &key.0, "A", 3).unwrap();
+        system::create_reg_dword(Hive::CurrentUser, &key, "A", 3).unwrap();
         let was = Some(RegData::dword(1));
-        assert_eq!(what_changed(&[step(&key.0, was.clone(), 2)]), [step(&key.0, was, 3)]);
+        assert_eq!(what_changed(&[step(&key, was.clone(), 2)]), [step(&key, was, 3)]);
     }
 
     #[test]
@@ -718,17 +701,17 @@ mod tests {
         let (key, dir) = (TestKey::new("changes-first"), temp_dir("changes-first"));
         // A folder where the file belongs: it can be neither read nor written.
         let journal = Journal(dir.to_path_buf());
-        let results = journal.set("Test", "", &[Set::dword(&key.0, "A", 0)]);
+        let results = journal.set("Test", "", &[Set::dword(&key, "A", 0)]);
         assert!(results[0].as_ref().unwrap_err().to_string().contains("undo"));
-        assert_eq!(key.dword("A"), None);
+        assert_eq!(dword(&key, "A"), None);
     }
 
     #[test]
     fn a_value_that_is_as_wanted_already_is_no_change() {
         let (key, dir) = (TestKey::new("changes-same"), temp_dir("changes-same"));
         let journal = journal_in(&dir);
-        system::create_reg_dword(Hive::CurrentUser, &key.0, "A", 0).unwrap();
-        assert!(all(journal.set("Test", "", &[Set::dword(&key.0, "A", 0)])).is_ok());
+        system::create_reg_dword(Hive::CurrentUser, &key, "A", 0).unwrap();
+        assert!(all(journal.set("Test", "", &[Set::dword(&key, "A", 0)])).is_ok());
         assert!(journal.list().unwrap().is_empty());
         assert!(!journal.0.exists());
     }
