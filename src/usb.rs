@@ -170,6 +170,8 @@ const EXIT_DONE: u32 = 0;
 const EXIT_FAILED: u32 = 1;
 const EXIT_CHANGED: u32 = 3;
 const EXIT_READ_ONLY: u32 = 4;
+/// It failed once erasing had begun.
+const EXIT_ERASED: u32 = 5;
 
 /// The PowerShell script that erases the drive and sets it up again. Before it touches anything, it checks
 /// again that the disk is still the USB drive or memory card that was picked, by its number, bus, exact size
@@ -177,6 +179,9 @@ const EXIT_READ_ONLY: u32 = 4;
 /// `message_file`, since a program run as administrator has no output this app can read. It is written as .NET
 /// does, which lets this app go on reading the file meanwhile; Set-Content wouldn't. The disk commands come from
 /// Windows' own modules only, as [`elevated::PREAMBLE`] says why.
+///
+/// Once erased, a hard disk has no partition table, but most sticks and cards keep an empty one, which
+/// Initialize-Disk refuses. So the script looks at what is there before it makes one or changes its style.
 pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[String], message_file: &Path) -> String {
     let protected: String = protected
         .iter()
@@ -202,16 +207,17 @@ pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[St
     let label = quote(&clean_label(label, file_system));
     let message_file = quote(&message_file.to_string_lossy());
     format!(
-        "{preamble}$ErrorActionPreference='Stop';$n={number};try{{$d=Get-Disk -Number $n;\
+        "{preamble}$ErrorActionPreference='Stop';$n={number};$e={EXIT_FAILED};try{{$d=Get-Disk -Number $n;\
          if($d.BusType -notin 'USB','SD','MMC' -or $d.Size -ne {size}{serial} -or $d.IsBoot -or $d.IsSystem{protected}){{exit {EXIT_CHANGED}}}\
          if($d.IsReadOnly){{try{{Set-Disk -Number $n -IsReadOnly $false}}catch{{}};if((Get-Disk -Number $n).IsReadOnly){{exit {EXIT_READ_ONLY}}}}}\
          if($d.IsOffline){{Set-Disk -Number $n -IsOffline $false}}\
-         if($d.PartitionStyle -ne 'RAW'){{Clear-Disk -Number $n -RemoveData -RemoveOEM -Confirm:$false}}\
-         Initialize-Disk -Number $n -PartitionStyle {style};\
+         $e={EXIT_ERASED};if($d.PartitionStyle -ne 'RAW'){{Clear-Disk -Number $n -RemoveData -RemoveOEM -Confirm:$false}}\
+         $s=(Get-Disk -Number $n).PartitionStyle;if($s -eq 'RAW'){{Initialize-Disk -Number $n -PartitionStyle {style}}}\
+         elseif($s -ne '{style}'){{Set-Disk -Number $n -PartitionStyle {style}}}\
          $p=New-Partition -DiskNumber $n -UseMaximumSize{mbr_type};\
          $p|Format-Volume -FileSystem {file_system} -NewFileSystemLabel {label} -Force -Confirm:$false|Out-Null;\
          try{{$p|Add-PartitionAccessPath -AssignDriveLetter}}catch{{}};exit {EXIT_DONE}}}\
-         catch{{[IO.File]::WriteAllText({message_file},$_.Exception.Message);exit {EXIT_FAILED}}}",
+         catch{{[IO.File]::WriteAllText({message_file},$_.Exception.Message);exit $e}}",
         preamble = elevated::PREAMBLE,
         number = disk.number,
         size = disk.size,
@@ -229,6 +235,14 @@ fn failure(code: u32, message: &str) -> String {
             "The drive is write-protected. If it has a small lock switch, slide it to unlock, then try again. \
              {NOTHING_CHANGED}"
         ),
+        EXIT_ERASED => {
+            let why =
+                if message.trim().is_empty() { String::new() } else { format!(" Windows says: {}", message.trim()) };
+            format!(
+                "Erasing had already begun, so what was on the drive may be gone. Unplug it, plug it in again and \
+                 reset it once more.{why}"
+            )
+        }
         _ if message.trim().is_empty() => format!("Windows couldn't reset the drive (code {code})."),
         _ => format!("Windows couldn't reset the drive: {}", message.trim()),
     }
@@ -380,7 +394,7 @@ mod tests {
         assert!(text.contains("$n=2;"));
         assert!(text.contains("(Get-Partition -DriveLetter C -ErrorAction SilentlyContinue).DiskNumber -eq $n"));
         assert!(text.contains("(Get-Partition -DriveLetter D -ErrorAction SilentlyContinue).DiskNumber -eq $n"));
-        assert!(text.contains("-PartitionStyle MBR;") && text.contains("-MbrType IFS;"));
+        assert!(text.contains("Initialize-Disk -Number $n -PartitionStyle MBR}") && text.contains("-MbrType IFS;"));
         assert!(text.contains("-FileSystem exFAT -NewFileSystemLabel 'My stick' "));
         assert!(text.contains(r"[IO.File]::WriteAllText('C:\Users\O''Brien\AppData\Local\Temp\m.txt',"));
         assert!(text.starts_with(elevated::PREAMBLE) && text.contains("Modules';$ErrorActionPreference='Stop';"));
@@ -389,7 +403,7 @@ mod tests {
         assert!(text.len() < 1500, "{} characters is too long for ShellExecute", text.len());
         let big = Disk { size: 4_000_000_000_000, removable_media: false, ..stick("E:") };
         let text = script(&big, FileSystem::Ntfs, "", &protected, Path::new("m.txt"));
-        assert!(text.contains("-PartitionStyle GPT;") && !text.contains("-MbrType"));
+        assert!(text.contains("Initialize-Disk -Number $n -PartitionStyle GPT}") && !text.contains("-MbrType"));
         let text = script(
             &Disk { size: 30_000_000_000, ..stick("E:") },
             FileSystem::Fat32,
@@ -449,12 +463,97 @@ mod tests {
             "Windows couldn't reset the drive: Zugriff verweigert"
         );
         assert_eq!(failure(EXIT_FAILED, ""), "Windows couldn't reset the drive (code 1).");
+        // Once erasing has begun, it says so instead.
+        let text = failure(EXIT_ERASED, "The disk has already been initialized.\r\n");
+        assert!(text.contains("may be gone") && text.ends_with("Windows says: The disk has already been initialized."));
+        assert!(!text.contains(NOTHING_CHANGED) && failure(EXIT_ERASED, "").ends_with("once more."));
     }
 }
 
 #[cfg(test)]
 mod dry_run {
     use std::os::windows::process::CommandExt;
+
+    /// Windows' disk commands, played by ones that only keep a note of the disk they are told about. As on a real
+    /// disk, one with a partition table can't be initialized, and one without can't have its style changed.
+    const PLAYED: &str = r"
+        $global:style = $env:STYLE
+        function Note($what) { [IO.File]::AppendAllText($env:NOTES, $what + ' ') }
+        function Get-Partition { }
+        function Get-Disk($Number) {
+            [pscustomobject]@{ BusType = 'USB'; Size = 1000000; PartitionStyle = $global:style; IsBoot = $false
+                IsSystem = $false; IsReadOnly = $false; IsOffline = $false; SerialNumber = '' }
+        }
+        function Clear-Disk { param($Number, [switch]$RemoveData, [switch]$RemoveOEM, [switch]$Confirm)
+            if ($global:style -eq 'RAW') { throw 'The disk has not been initialized.' }
+            Note 'clear'; $global:style = $env:CLEARED }
+        function Initialize-Disk($Number, $PartitionStyle) {
+            if ($global:style -ne 'RAW') { throw 'The disk has already been initialized.' }
+            Note 'initialize'; $global:style = $PartitionStyle }
+        function Set-Disk($Number, $PartitionStyle) {
+            if ($global:style -eq 'RAW') { throw 'The disk has not been initialized.' }
+            Note 'convert'; $global:style = $PartitionStyle }
+        function New-Partition($DiskNumber, [switch]$UseMaximumSize, $MbrType) {
+            if ($env:FAILS) { throw 'Not enough space' }
+            Note ('partition ' + $global:style); 'partition' }
+        function Format-Volume {
+            param([Parameter(ValueFromPipeline)]$Partition, $FileSystem, $NewFileSystemLabel, [switch]$Force, [switch]$Confirm)
+            process { Note ('format ' + $FileSystem) } }
+        function Add-PartitionAccessPath { param([Parameter(ValueFromPipeline)]$Partition, [switch]$AssignDriveLetter)
+            process { Note 'letter' } }
+    ";
+
+    /// What the script does with a disk of partition style `style` that has the style `cleared` once it is erased,
+    /// with its exit code and message. Nothing real is touched: not a disk of that number, nor as administrator.
+    fn played(name: &str, style: &str, cleared: &str, fails: bool) -> (Option<i32>, String, String) {
+        let disk = crate::hardware::Disk {
+            number: 63,
+            model: "None".to_owned(),
+            serial: String::new(),
+            size: 1_000_000,
+            bus: crate::hardware::BUS_USB,
+            removable_media: true,
+            solid_state: None,
+            volumes: Vec::new(),
+        };
+        let folder = std::env::temp_dir().join(format!("UpdateCheck-test-usb-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (commands, notes, message) = (folder.join("played.ps1"), folder.join("notes"), folder.join("message"));
+        std::fs::write(&commands, PLAYED).unwrap();
+        let script = super::script(&disk, super::FileSystem::ExFat, "x", &["C:".to_owned()], &message);
+        let script = format!(". {};{script}", crate::elevated::quote(&commands.to_string_lossy()));
+        let status = std::process::Command::new(crate::system::powershell())
+            .raw_arg(crate::elevated::parameters(&script))
+            .env("STYLE", style)
+            .env("CLEARED", cleared)
+            .env("FAILS", if fails { "1" } else { "" })
+            .env("NOTES", &notes)
+            .creation_flags(crate::system::CREATE_NO_WINDOW)
+            .status()
+            .unwrap();
+        let read = |path| std::fs::read_to_string(path).unwrap_or_default().trim().to_owned();
+        let result = (status.code(), read(&notes), read(&message));
+        let _ = std::fs::remove_dir_all(&folder);
+        result
+    }
+
+    #[test]
+    fn a_stick_that_keeps_its_partition_table_is_set_up_again_too() {
+        let done = |notes: &str| (Some(super::EXIT_DONE as i32), notes.to_owned(), String::new());
+        // Most sticks and cards.
+        assert_eq!(played("kept", "MBR", "MBR", false), done("clear partition MBR format exFAT letter"));
+        assert_eq!(played("other", "GPT", "GPT", false), done("clear convert partition MBR format exFAT letter"));
+        // External hard disks, and a drive without any partition table.
+        assert_eq!(played("gone", "MBR", "RAW", false), done("clear initialize partition MBR format exFAT letter"));
+        assert_eq!(played("raw", "RAW", "RAW", false), done("initialize partition MBR format exFAT letter"));
+    }
+
+    #[test]
+    fn a_failure_after_erasing_is_told_apart() {
+        let (code, notes, message) = played("fails", "MBR", "MBR", true);
+        assert_eq!((code, notes.as_str()), (Some(super::EXIT_ERASED as i32), "clear"));
+        assert_eq!(message, "Not enough space");
+    }
 
     /// Runs the script the way the reset does, but without administrator rights and for a disk that doesn't
     /// exist, with a size no disk has, so it stops at its first check: `cargo test dry_run -- --ignored`. The
