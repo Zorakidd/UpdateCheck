@@ -230,21 +230,38 @@ fn items_for(programs: &BTreeMap<String, Vec<(String, String)>>) -> Vec<Item> {
 /// Removes the rules of the programs, as far as those are still gone. Returns what to say about it.
 pub fn run(items: &[Item]) -> Result<String, String> {
     let mut programs = left_behind(rules(), |file| programs::is_gone(Path::new(file)));
-    let (mut names, mut steps) = (Vec::new(), Vec::new());
+    let (mut names, mut steps) = (HashMap::new(), Vec::new());
     for item in items {
         // A program that is back keeps its rules, and isn't named.
-        let Some(rules) = programs.remove(&item.id) else { continue };
-        names.push(item.name.as_str());
-        steps.extend(rules.into_iter().map(|(id, rule)| Step::Firewall { id, rule }));
+        for (id, rule) in programs.remove(&item.id).unwrap_or_default() {
+            names.insert(id.clone(), item.name.as_str());
+            steps.push(Step::Firewall { id, rule });
+        }
     }
-    let count = match steps.len() {
-        0 => return Ok("Nothing to do: these rules are gone, or their programs are back.".to_owned()),
-        1 => "1 firewall rule".to_owned(),
-        count => format!("{count} firewall rules"),
+    if steps.is_empty() {
+        return Ok("Nothing to do: these rules are gone, or their programs are back.".to_owned());
+    }
+    let (title, _) = removed(&steps, &names);
+    changes::journal().apply(steps, |steps| removed(steps, &names))?;
+    Ok(format!("{title}."))
+}
+
+/// What the list of changes says about these rules being gone, with the programs' names by the rules' ids.
+fn removed(steps: &[Step], names: &HashMap<String, &str>) -> (String, String) {
+    let mut programs: Vec<&str> = Vec::new();
+    for step in steps {
+        if let Step::Firewall { id, .. } = step
+            && let Some(name) = names.get(id)
+            && !programs.contains(name)
+        {
+            programs.push(name);
+        }
+    }
+    let title = match steps.len() {
+        1 => "Removed 1 firewall rule".to_owned(),
+        count => format!("Removed {count} firewall rules"),
     };
-    let detail = format!("Left behind by {}.", crate::apps::and_list(&names));
-    changes::journal().apply(&format!("Removed {count}"), &detail, steps)?;
-    Ok(format!("Removed {count}."))
+    (title, format!("Left behind by {}.", crate::apps::and_list(&programs)))
 }
 
 /// The program a rule is for, to say what undoing lets through again.
@@ -333,6 +350,17 @@ mod tests {
         let names: Vec<_> = rule.properties().as_object().unwrap().keys().cloned().collect();
         let position = |name: &str| names.iter().position(|other| other == name).unwrap();
         assert!(position("Protocol") < position("LocalPorts"), "Windows refuses ports without a protocol");
+    }
+
+    #[test]
+    fn only_the_programs_whose_rules_went_are_named() {
+        let names =
+            HashMap::from([("1".to_owned(), "Old game"), ("2".to_owned(), "Old game"), ("3".to_owned(), "Tool")]);
+        let step = |id: &str| Step::Firewall { id: id.to_owned(), rule: GAME.to_owned() };
+        let says = |ids: &[&str]| removed(&ids.iter().map(|id| step(id)).collect::<Vec<_>>(), &names);
+        let said = |title: &str, detail: &str| (title.to_owned(), detail.to_owned());
+        assert_eq!(says(&["1", "2", "3"]), said("Removed 3 firewall rules", "Left behind by Old game and Tool."));
+        assert_eq!(says(&["2"]), said("Removed 1 firewall rule", "Left behind by Old game."));
     }
 
     #[test]

@@ -453,10 +453,12 @@ impl Journal {
     }
 
     /// Brings the steps about as one change, of this account and of the whole PC. What takes an administrator comes
-    /// first, so a "no" there changes nothing. The error is for the user.
-    pub fn apply(&self, title: &str, detail: &str, steps: Vec<Step>) -> Result<(), String> {
+    /// first, so a "no" there changes nothing. `says` is the change's title and detail for the steps it is of, which
+    /// are fewer once it only half worked. The error is for the user.
+    pub fn apply(&self, steps: Vec<Step>, says: impl Fn(&[Step]) -> (String, String)) -> Result<(), String> {
+        let (title, detail) = says(&steps);
         let id = self
-            .begin(title, detail, steps.clone(), None)
+            .begin(&title, &detail, steps.clone(), None)
             .map_err(|error| format!("Nothing changed: the way back can't be written down. ({error})"))?;
         let admin: Vec<&Step> = steps.iter().filter(|step| machine::needs_admin(step)).collect();
         let mut result = machine::apply(&admin, false);
@@ -481,6 +483,7 @@ impl Journal {
         }
         self.update(|changes| {
             if let Some(change) = changes.iter_mut().find(|change| change.id == id) {
+                (change.title, change.detail) = says(&changed);
                 change.steps = changed;
             }
         });
@@ -691,14 +694,16 @@ mod tests {
         };
         // Longer than Windows lets a key's name be, so it can't be set.
         let never = step(&format!(r"{}\{}", key.0, "x".repeat(300)), None, 1);
-        let error = journal.apply("Test", "", vec![step(&key.0, None, 1), never.clone()]).unwrap_err();
+        let says = |steps: &[Step]| (format!("Changed {}", steps.len()), String::new());
+        let error = journal.apply(vec![step(&key.0, None, 1), never.clone()], says).unwrap_err();
         assert!(error.ends_with("where you can undo it."), "{error}");
         let list = journal.list().unwrap();
         assert_eq!(list[0].steps, [step(&key.0, None, 1)]);
+        assert_eq!(list[0].title, "Changed 1", "not what was meant to change");
         assert_eq!(journal.undo(list[0].id).unwrap(), "Undone. Everything is as it was before.");
         assert_eq!(key.dword("A"), None);
 
-        let error = journal.apply("Test", "", vec![never]).unwrap_err();
+        let error = journal.apply(vec![never], says).unwrap_err();
         assert!(!error.contains("undo"), "{error}");
         assert_eq!(journal.list().unwrap().len(), 1, "nothing changed, nothing to undo");
 
@@ -797,6 +802,11 @@ mod tests {
         journal.write(Saved { changes, unread: Vec::new() }).unwrap();
         let kept: Vec<u64> = journal.read().unwrap().changes.iter().map(|change| change.id).collect();
         assert_eq!((kept.len(), kept[0], kept[1]), (KEPT, 1, 3));
+
+        // With nothing but changes that can be undone, the oldest goes, not a note that was just added.
+        let id = journal.begin("Removed", "", Vec::new(), Some("For good.")).unwrap();
+        let kept: Vec<u64> = journal.read().unwrap().changes.iter().map(|change| change.id).collect();
+        assert_eq!((kept.len(), kept[0], kept.last()), (KEPT, 3, Some(&id)));
     }
 
     #[test]
