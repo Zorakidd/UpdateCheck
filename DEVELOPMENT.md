@@ -52,8 +52,8 @@ and all others through `load_dlls_from_system32_only` in [system.rs](src/system.
 - **PC info** is read from the registry, the firmware's tables and Windows itself, in milliseconds and
   without admin rights.
 - **Updates.** At most once a day the .exe asks GitHub for the latest release of `Zorakidd/UpdateCheck`
-  (`GITHUB_REPO` in [updater.rs](src/updater.rs)). If its tag is a newer version and an .exe is attached, the
-  app downloads it, checks its size and the SHA-256 digest GitHub publishes for it (a download without one
+  (`GITHUB_REPO` in [updater.rs](src/updater.rs)). If its tag is a newer version and has this build's .exe attached,
+  the app downloads it, checks its size and the SHA-256 digest GitHub publishes for it (a download without one
   isn't installed), swaps it in for the running .exe and restarts with the same arguments. Failures are
   logged and never stop the app; a repository without any release yet is no failure.
 
