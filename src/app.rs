@@ -451,6 +451,8 @@ struct Undo {
     steps: Vec<Step>,
     /// The ticks that went with the removed step.
     ticked: Vec<String>,
+    /// The week that counts as finished without what the change took away.
+    credit: Option<state::Credit>,
     until: Instant,
 }
 
@@ -900,13 +902,27 @@ impl App {
     }
 
     fn remember_for_undo(&mut self, text: String, ticked: Vec<String>) {
-        self.undo = Some(Undo { text, steps: self.state.steps.clone(), ticked, until: Instant::now() + UNDO_FOR });
+        let steps = self.state.steps.clone();
+        self.undo = Some(Undo { text, steps, ticked, credit: None, until: Instant::now() + UNDO_FOR });
+    }
+
+    /// Counts the week as finished if the change to remember for Undo took away its last open step.
+    fn count_week(&mut self) {
+        let credit = self.state.count_week(&state::local_now());
+        if let Some(undo) = &mut self.undo {
+            undo.credit = credit;
+        }
     }
 
     fn undo(&mut self) {
         let Some(undo) = self.undo.take() else { return };
         self.state.steps = undo.steps;
         self.state.done.extend(undo.ticked);
+        if let Some(credit) = undo.credit
+            && !self.state.is_complete()
+        {
+            self.state.take_back(credit);
+        }
         self.save();
         self.refresh_checks(false);
     }
@@ -966,6 +982,7 @@ impl App {
                     self.remember_for_undo(text, ticked);
                     self.state.steps.remove(index);
                     self.state.done.remove(&id);
+                    self.count_week();
                     self.save();
                 }
             }
@@ -1013,6 +1030,7 @@ impl App {
                 if answer == Some(0) {
                     self.remember_for_undo("Restored the default steps".to_owned(), Vec::new());
                     self.state.steps = state::default_steps();
+                    self.count_week();
                     self.save();
                     self.refresh_checks(false);
                 }

@@ -127,6 +127,13 @@ impl Default for Settings {
     }
 }
 
+/// What counting a week as finished changed, to take it back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Credit {
+    week: NaiveDate,
+    last_completed: Option<Now>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
     pub steps: Vec<Step>,
@@ -240,17 +247,28 @@ impl State {
             self.unticked.insert(step_id.to_owned());
         }
         if self.is_complete() {
+            self.count_week(now);
             self.last_completed = Some(*now);
-            if let Some(start) = self.cycle_start
-                && !self.completed_weeks.contains(&start)
-            {
-                self.completed_weeks.push(start);
-                let excess = self.completed_weeks.len().saturating_sub(WEEKS_KEPT);
-                self.completed_weeks.drain(..excess);
-            }
         } else if let Some(start) = self.cycle_start {
             self.completed_weeks.retain(|week| *week != start);
         }
+    }
+
+    /// Count this week as finished if every step is ticked, as it can be once the last open one is removed. Returns
+    /// what to take back should the step return, or None if nothing changed.
+    pub fn count_week(&mut self, now: &Now) -> Option<Credit> {
+        let week = self.cycle_start.filter(|start| self.is_complete() && !self.completed_weeks.contains(start))?;
+        let credit = Credit { week, last_completed: self.last_completed };
+        self.last_completed = Some(*now);
+        self.completed_weeks.push(week);
+        let excess = self.completed_weeks.len().saturating_sub(WEEKS_KEPT);
+        self.completed_weeks.drain(..excess);
+        Some(credit)
+    }
+
+    pub fn take_back(&mut self, credit: Credit) {
+        self.completed_weeks.retain(|week| *week != credit.week);
+        self.last_completed = credit.last_completed;
     }
 
     /// The day the step was last done.
@@ -922,6 +940,30 @@ pub mod tests {
 
         state.set_done("b", false, &at(14, 12, 0));
         assert!(state.completed_weeks.is_empty());
+    }
+
+    #[test]
+    fn removing_the_last_open_step_finishes_the_week_until_it_is_back() {
+        let mut state = make_state(0, 10);
+        state.last_completed = Some(at(8, 9, 0));
+        state.roll_over(&at(14, 10, 0));
+        state.set_done("a", true, &at(14, 11, 0));
+        assert_eq!(state.count_week(&at(14, 11, 0)), None, "one step is still open");
+
+        let removed = state.steps.pop().unwrap();
+        let credit = state.count_week(&at(14, 12, 0)).unwrap();
+        assert_eq!(state.completed_weeks, [date(2026, 9, 14)]);
+        assert_eq!(state.last_completed, Some(at(14, 12, 0)));
+        assert_eq!(state.count_week(&at(14, 13, 0)), None, "it counts once");
+        assert_eq!(state.last_completed, Some(at(14, 12, 0)));
+
+        state.steps.push(removed);
+        state.take_back(credit);
+        assert!(state.completed_weeks.is_empty());
+        assert_eq!(state.last_completed, Some(at(8, 9, 0)));
+
+        state.steps.clear();
+        assert_eq!(state.count_week(&at(14, 14, 0)), None, "no steps, nothing finished");
     }
 
     #[test]
