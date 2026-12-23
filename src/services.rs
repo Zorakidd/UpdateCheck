@@ -6,6 +6,7 @@
 //! Only what is on the list below is ever offered, and only while it is on. Reading what is on needs no
 //! administrator rights.
 
+use std::cell::OnceCell;
 use std::path::Path;
 use std::time::Duration;
 
@@ -270,6 +271,9 @@ pub fn scan() -> Vec<(Part, State)> {
     let paths: Vec<String> =
         parts.iter().flat_map(|part| part.spec().tasks).map(|task| format!("{TASKS}{task}")).collect();
     let mut tasks = tasks_enabled(&paths).into_iter();
+    // Read once, and only if a feature is there.
+    let changes = OnceCell::new();
+    let changes = || changes.get_or_init(|| changes::journal().list().unwrap_or_default());
     parts
         .into_iter()
         .filter_map(|part| {
@@ -279,8 +283,7 @@ pub fn scan() -> Vec<(Part, State)> {
                 tasks: spec.tasks.iter().map(|_| tasks.next().flatten()).collect(),
                 feature: spec.feature.as_ref().is_some_and(feature_there),
             };
-            let leaving = pieces.feature
-                && removed_since(part.name(), &changes::journal().list().unwrap_or_default(), last_restart());
+            let leaving = pieces.feature && removed_since(part.name(), changes(), last_restart());
             is_on(spec, &pieces).then_some((part, if leaving { State::Leaving } else { State::On }))
         })
         .collect()
@@ -570,25 +573,23 @@ pub fn turn_off(parts: &[Part]) -> Vec<Outcome> {
     }
     let keys: Vec<&str> = parts.iter().map(|part| part.key()).collect();
     let journal = changes::journal();
-    let written: std::io::Result<Vec<u64>> = parts
-        .iter()
-        .zip(&plans)
-        .map(|(part, plan)| {
-            let lasting = plan.feature.map(|_| "Windows Features in Control Panel installs it again.");
-            let title = match plan.feature {
-                Some(_) => removed_title(part.name()),
-                None => format!("Turned off {}", part.name()),
-            };
-            journal.begin(&title, part.note(), plan.steps(), lasting)
-        })
-        .collect();
-    let written = match written {
-        Ok(written) => written,
-        Err(error) => {
-            let reason = format!("Nothing changed: the way back can't be written down. ({error})");
-            return plans.iter().map(|_| Outcome::NotRemoved(reason.clone())).collect();
+    let mut written = Vec::new();
+    for (part, plan) in parts.iter().zip(&plans) {
+        let lasting = plan.feature.map(|_| "Windows Features in Control Panel installs it again.");
+        let title = match plan.feature {
+            Some(_) => removed_title(part.name()),
+            None => format!("Turned off {}", part.name()),
+        };
+        match journal.begin(&title, part.note(), plan.steps(), lasting) {
+            Ok(id) => written.push(id),
+            Err(error) => {
+                // Those written down before it won't happen either.
+                written.into_iter().for_each(|id| journal.forget(id));
+                let reason = format!("Nothing changed: the way back can't be written down. ({error})");
+                return plans.iter().map(|_| Outcome::NotRemoved(reason.clone())).collect();
+            }
         }
-    };
+    }
     applog::info("services", format!("Turning off {}", keys.join(", ")));
     // DISM can take minutes for a feature.
     let outcomes = outcomes(&plans, run(&plans, Duration::from_secs(600)));
