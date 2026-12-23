@@ -19,9 +19,9 @@ comment why it is sound; clippy warns about one that doesn't.
 A debug build never updates itself or registers with Windows startup on its own, and doesn't ask about the
 reminder on its first start; the footer switch still works. For testing the window without disturbing the
 desktop, `UPDATE_CHECK_WINDOW_POS=x,y` opens it at that position without taking the focus (for example
-`-20000,-20000`, off screen; `last` opens it where it was last), `UPDATE_CHECK_DATA` uses a different state file and `UPDATE_CHECK_TAB`
-opens a tab by its name (`Apps`, `PC info`), or a page: `Settings`, `Changes`, `Privacy`, `Devices`, `Usb`,
-or `Folders` in the developer build.
+`-20000,-20000`, off screen; `last` opens it where it was last), `UPDATE_CHECK_DATA` uses a different state file
+and `UPDATE_CHECK_TAB` opens a tab by its name (`Apps`, `PC info`), or a page: `Settings`, `Changes`, `Privacy`,
+`Devices`, `Usb`, or `Folders` in the developer build.
 
 `UPDATE_CHECK_SANDBOX=<folder>` lets a debug build try out turning things off without touching the PC
 (`src/sandbox.rs`). HKEY_CURRENT_USER is then a registry file in that folder, filled once with the keys the app
@@ -79,8 +79,8 @@ and all others through `load_dlls_from_system32_only` in [system.rs](src/system.
   in `Cargo.toml` only for a big change.
 - **Every push to `main` that changes the app is released.** The [release workflow](.github/workflows/release.yml)
   checks the formatting, runs clippy and the tests, builds both .exe files and publishes them as the release
-  `v<version>`, which the copies people run install within a day. A push that changes only documentation or notes releases
-  nothing.
+  `v<version>`, which the copies people run install within a day. A push that changes only documentation or notes
+  releases nothing.
 - The build job can only read the repository; a second job, which runs none of its code, publishes. It
   refuses a version that isn't higher than the latest release, since the copies only ever look at the
   latest one. The actions it uses are pinned to commits.

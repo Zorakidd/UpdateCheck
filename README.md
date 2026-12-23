@@ -212,16 +212,18 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
 - **Rights.** The app runs without administrator rights. Check system files, Repair Windows, Clear DNS cache, Reset
   a USB drive, the parts for the whole PC, removing firewall rules and hiding the shortcut arrows ask through UAC.
   The reminder is a per-user sign-in entry (`HKCU\...\Run`) and a per-user Task Scheduler task,
-  `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users on one PC each have their own. They are re-registered if the .exe moves. Apps are only ever removed for
-  the signed-in user. Once Game Bar is gone, the links `ms-gamebar`, `ms-gamebarservices` and `ms-gamingoverlay` under
-  `HKCU\Software\Classes` open `systray.exe`, which ends at once, so that games don't ask for an app to open them with.
-  The next look of the Apps tab after Game Bar is installed again takes that back. **Windows ads** sets `SilentInstalledAppsEnabled`, `OemPreInstalledAppsEnabled` and
-  `PreInstalledAppsEnabled` in `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager` to `0`,
-  and the values Win11Debloat's `Disable_Windows_Suggestions.reg` sets under `HKCU` (listed in `src/apps.rs`)
-  as well, plus `Enabled` in `HKCU\...\CurrentVersion\AdvertisingInfo`, `IsMSACloudSearchEnabled` and
-  `IsAADCloudSearchEnabled` in `HKCU\...\CurrentVersion\SearchSettings` to `0` and `HttpAcceptLanguageOptOut`
-  in `HKCU\Control Panel\International\User Profile` to `1`, the values Settings writes. Setting them to `1`
-  and deleting `HttpAcceptLanguageOptOut` undoes it. **Startup apps** writes what Task Manager does: for a
+  `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users on one PC each have their
+  own. They are re-registered if the .exe moves. Apps are only ever removed for the signed-in user. Once Game Bar is
+  gone, the links `ms-gamebar`, `ms-gamebarservices` and `ms-gamingoverlay` under `HKCU\Software\Classes` open
+  `systray.exe`, which ends at once, so that games don't ask for an app to open them with. The next look of the Apps
+  tab after Game Bar is installed again takes that back. **Windows ads** sets `SilentInstalledAppsEnabled`,
+  `OemPreInstalledAppsEnabled` and `PreInstalledAppsEnabled` in
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager` to `0`, and the values Win11Debloat's
+  `Disable_Windows_Suggestions.reg` sets under `HKCU` (listed in `src/apps.rs`) as well, plus `Enabled` in
+  `HKCU\...\CurrentVersion\AdvertisingInfo`, `IsMSACloudSearchEnabled` and `IsAADCloudSearchEnabled` in
+  `HKCU\...\CurrentVersion\SearchSettings` to `0` and `HttpAcceptLanguageOptOut` in
+  `HKCU\Control Panel\International\User Profile` to `1`, the values Settings writes. Setting them to `1` and
+  deleting `HttpAcceptLanguageOptOut` undoes it. **Startup apps** writes what Task Manager does: for a
   sign-in entry in `HKCU\...\CurrentVersion\Run`, the binary value of the same name in
   `HKCU\...\CurrentVersion\Explorer\StartupApproved\Run` (`03 00 00 00` and the time, `02` and zeros to turn
   it on); for a Store app's startup task, `State` under `HKCU\Software\Classes\Local Settings\...\AppModel\
