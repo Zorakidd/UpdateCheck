@@ -26,8 +26,9 @@ fn read() -> Result<Listed, String> {
     let changes = changes::journal().list().map_err(|error| error.to_string())?;
     Ok(changes
         .into_iter()
-        .map(|change| {
+        .map(|mut change| {
             let undo = change.undo_state();
+            change.detail = firewall::readable(&change.detail);
             (change, undo)
         })
         .collect())
@@ -175,7 +176,7 @@ fn change_row(ui: &mut Ui, change: &Change, state: Undo, undoing: bool, enabled:
             let color = if matches!(state, Undo::Possible | Undo::Never) { p.text } else { p.muted };
             ui::text(ui, &change.title, ui::bold(14.0), color);
             ui.add_space(2.0);
-            let text = format!("{} {}", change.at.format("%H:%M."), firewall::readable(&change.detail));
+            let text = format!("{} {}", change.at.format("%H:%M."), change.detail);
             ui::text(ui, text, ui::regular(12.0), p.muted);
             if let Some(lasting) = &change.lasting {
                 ui.add_space(2.0);

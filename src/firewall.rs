@@ -286,7 +286,7 @@ fn missing<'a>(rules: &[(&'a str, &'a str)], there: &BTreeMap<String, String>) -
 
 /// Removes the rules as administrator, or with `back` makes them again. In a sandbox it only writes that down.
 pub fn apply(rules: &[(&str, &str)], back: bool) -> Result<(), String> {
-    let missing = missing(rules, &self::rules());
+    let missing = if back { missing(rules, &self::rules()) } else { Vec::new() };
     let rules = if back { missing.as_slice() } else { rules };
     if rules.is_empty() {
         return Ok(());
