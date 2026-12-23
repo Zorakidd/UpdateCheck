@@ -36,9 +36,8 @@ so you see at a glance which steps matter this week.
 - **Removes apps you never use.** Preinstalled apps such as Solitaire, the MSN apps or Clipchamp, removed
   for your account in one go. Apps you want to keep, you set aside with **Ignore**.
 - **Tidies up.** Clears out temporary files, old crash reports and Spotify's cache, and what removed programs left
-  in the firewall. Shows what starts by itself and what Windows notes down about you, each with a switch. Before
-  anything is done it says what happens, what it brings and what you lose, and all but deleted files can be
-  brought back.
+  in the firewall. Shows what Windows notes down about you, each with a switch. Before anything is done it says
+  what happens, what it brings and what you lose, and all but deleted files can be brought back.
 - **Sets up a new PC** (beta). The drivers for your hardware, dark mode and a tidier taskbar in one click
   each, the usual apps installed with winget, and what to set in Settings and in your apps, ticked off once.
 - **Knows your PC.** Maker and model, processor, memory, graphics, drives, Windows version, BIOS, Secure
