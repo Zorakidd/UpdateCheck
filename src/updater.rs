@@ -178,21 +178,20 @@ fn install(asset: &Asset, exe: &Path) -> Result<(), String> {
         return Err(format!("the download of {} answered with HTTP status {}", asset.name, response.status));
     }
     verify(&response.body, asset)?;
-    write_to_disk(&new, &response.body).map_err(|error| error.to_string())?;
-    // Windows won't overwrite or delete a running .exe, but it does allow renaming it.
-    if let Err(error) = std::fs::rename(exe, &old) {
-        let _ = std::fs::remove_file(&new);
-        return Err(error.to_string());
-    }
-    if let Err(error) = std::fs::rename(&new, exe) {
-        return Err(match std::fs::rename(&old, exe) {
+    let swapped = write_to_disk(&new, &response.body).map_err(|error| error.to_string()).and_then(|()| {
+        // Windows won't overwrite or delete a running .exe, but it does allow renaming it.
+        std::fs::rename(exe, &old).map_err(|error| error.to_string())?;
+        std::fs::rename(&new, exe).map_err(|error| match std::fs::rename(&old, exe) {
             Ok(()) => error.to_string(),
             Err(back) => {
                 format!("{error}, and the running version couldn't be put back ({back}): it is {}", old.display())
             }
-        });
+        })
+    });
+    if swapped.is_err() {
+        let _ = std::fs::remove_file(&new);
     }
-    Ok(())
+    swapped
 }
 
 /// Write `content` to `path` and return only once it is on the disk. A power cut just after the swap could
@@ -379,6 +378,19 @@ mod tests {
         assert!(install(&asset, &exe_path).unwrap_err().contains("doesn't match"));
         assert_eq!(std::fs::read(&exe_path).unwrap(), b"MZ running");
         assert!(!with_suffix(&exe_path, ".old").exists() && !with_suffix(&exe_path, ".new").exists());
+        let _ = std::fs::remove_dir_all(exe_path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_swap_that_fails_leaves_no_download_behind() {
+        let exe_path = installed_exe("swap");
+        // A folder in the way of the old version's new name.
+        std::fs::create_dir(with_suffix(&exe_path, ".old")).unwrap();
+        let mut asset = asset_for(&exe());
+        asset.url = crate::http::tests::serve(exe(), Duration::ZERO);
+        assert!(install(&asset, &exe_path).is_err());
+        assert_eq!(std::fs::read(&exe_path).unwrap(), b"MZ running");
+        assert!(!with_suffix(&exe_path, ".new").exists());
         let _ = std::fs::remove_dir_all(exe_path.parent().unwrap());
     }
 }
