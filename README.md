@@ -91,10 +91,10 @@ so you see at a glance which steps matter this week.
 - The **Apps** tab lists the apps that came with Windows or the PC and that hardly anyone uses, the ones
   worth removing first. **Select recommended** ticks those, **Select all** every app on the tab. Calculator,
   Photos, Notepad and everything Windows needs are never offered.
-- That covers Windows 10 and 11: retired Microsoft apps, Widgets, the games and trials that come with a new
-  PC and what PC makers add to welcome you or register the PC. Their tools for drivers, updates, fans or the
-  battery are never offered. Streaming and social apps such as Netflix or TikTok are offered, but never
-  picked for you.
+- That covers Windows 10 and 11, and what a PC still carries from Windows 8: retired Microsoft apps, Widgets,
+  the games and trials that come with a new PC and what PC makers add to welcome you or register the PC. Their
+  tools for drivers, updates, fans or the battery are never offered. Streaming and social apps such as Netflix
+  or TikTok are offered, but never picked for you.
 - **Remove selected** asks first, then removes the ticked apps for your account only. The Microsoft Store
   has most of them if you want one back. It may no longer have those Microsoft has retired, such as Paint 3D;
   the question names them.
@@ -119,9 +119,11 @@ so you see at a glance which steps matter this week.
   however many are ticked. Services and tasks are turned off and gone from the tab, and **Undo** under Settings >
   Changes turns them on again; Work Folders and SMB Direct are removed, which Windows finishes at the next restart,
   and come back in Windows Features. Printing, search, Wi-Fi and the Xbox services are never offered.
-- Microsoft Edge (where Windows allows it, in the European Economic Area), OneDrive, trial software and
-  what Windows leaves behind, such as PC Health Check, can only be removed in Windows' Settings, so the tab
-  tells you step by step how.
+- Some programs can only be removed in Windows' Settings, so the tab tells you step by step how:
+  - Microsoft Edge (where Windows allows it, in the European Economic Area) and OneDrive
+  - trial software, and what Windows leaves behind, such as PC Health Check
+  - programs their makers gave up, such as Flash Player, Silverlight, QuickTime, Skype and old versions of Java
+  - programs that come along with other downloads and that Malwarebytes lists as unwanted, such as OneLaunch
 - **Ignore** keeps an app: it is no longer offered or counted.
 - **Turned off** and **Ignored** at the end of the tab open with a click. **Turn on** brings back Resume and
   the startup apps, and **Show again** offers an app you ignored once more.

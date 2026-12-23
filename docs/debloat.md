@@ -1,6 +1,6 @@
 # Debloat: research and status
 
-As of 23 November 2026. The app list in `src/apps.rs` was compared with:
+As of 23 December 2026. The app list in `src/apps.rs` was compared with:
 
 - [Win11Debloat](https://github.com/Raphire/Win11Debloat) (`Config/Apps.json`, 162 apps, plus `Features.json` and the reg files)
 - [WinUtil](https://github.com/ChrisTitusTech/winutil) (`config/tweaks.json`)
@@ -12,6 +12,10 @@ As of 23 November 2026. The app list in `src/apps.rs` was compared with:
   - [Policy CSP ApplicationManagement](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-applicationmanagement)
   - [Services in Windows Server](https://learn.microsoft.com/en-us/windows-server/security/windows-services/security-guidelines-for-disabling-system-services-in-windows-server). The page was cut off, so its later rows weren't checked.
 - [file.net](https://www.file.net/process/mcafee-security.exe.html), for the package name of McAfee's Store app
+- [Tron](https://github.com/bmrf/tron), for apps from the time of Windows 8, and
+  [Andrew Taylor's script](https://github.com/andrew-s-taylor/public), for what PC makers install
+- Microsoft's lists of [removed](https://learn.microsoft.com/en-us/windows/whats-new/removed-features) and
+  [deprecated](https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features) features
 
 The installed packages and the services were also checked on a Windows 11 Pro 26H2 PC.
 
@@ -48,7 +52,7 @@ The installed packages and the services were also checked on a Windows 11 Pro 26
 - Samsung Welcome.
 
 **Offered, but never picked for you**
-- Microsoft: Family, Journal, Whiteboard, Windows App and Microsoft 365 Companions.
+- Microsoft: Family, Journal and Windows App.
 - Streaming: Netflix, Prime Video, Disney+, Hulu, Sling TV, Plex and Pandora.
 - Social: TikTok, and every app from `Facebook.` (Facebook, Instagram, Messenger). WhatsApp is published as `5319275A.`, so it isn't affected.
 - Other apps: Amazon, Keeper and Drawboard PDF.
@@ -60,8 +64,31 @@ The installed packages and the services were also checked on a Windows 11 Pro 26
 - Prefixes are now compared regardless of case, because publishers write their names both ways, such as `Facebook.` and `FACEBOOK.`.
 - A test checks that packages with the same name agree on being recommended and on the note. If they didn't, the list wouldn't merge them.
 
-### New in `TRIALS` (step-by-step guide for Settings)
+### Added in December 2026, for PCs nobody has cleaned up in years
 
+**Retired by Microsoft (recommended)**
+- [Whiteboard](https://support.microsoft.com/whiteboard/retirement-standalone-microsoft-whiteboard-apps) and the Microsoft 365 Companions, both retired in late 2026.
+- From Windows 8: Bing Maps, Help + Tips, Movie Moments and Skype WiFi.
+
+**Promotions and PC makers' apps (recommended)**
+- Promotions from the time of Windows 8, such as Music Maker Jam, Crackle and Next Issue, and the games of G5 (`828B5831.`) and Random Salad Games.
+- Booking.com under all its package names, McAfee's advisors for PC makers and Dropbox's promotion.
+- More welcome, registration and shop apps of HP, Dell, Alienware, ASUS, Lenovo and LG.
+
+**Offered, but never picked for you**
+- Word, Excel and PowerPoint Mobile, which [are no longer supported](https://support.microsoft.com/en-GB/office/system-requirements/word-excel-and-powerpoint-mobile-apps-for-windows-are-no-longer-available). Someone may still open documents with them.
+- Microsoft's games other than Solitaire, Microsoft Rewards, Evernote, One Calendar, AccuWeather and Sony's players.
+- Microsoft To Do stays here until it [ends on June 30, 2027](https://support.microsoft.com/en-us/planner/to-do-to-planner).
+
+### `PROGRAMS` (step-by-step guide for Settings)
+
+Desktop programs, found by the start of their name. The name has to go on with a new word, so "Skype for Business" isn't taken for Skype, nor "DriverUpdater" for DriverUpdate.
+
+- Without security updates: [Flash Player](https://helpx.adobe.com/flash-player/kb/uninstall-flash-player-windows.html), [Shockwave Player](https://helpx.adobe.com/enterprise/kb/uninstall-shockwave-player.html), Silverlight, QuickTime, and [Java 7](https://java.com/en/download/help/java_7.html) and older. Java 8 still gets updates.
+- Retired: [Skype](https://support.microsoft.com/en-us/skype/skype-is-retiring-in-may-2025-what-you-need-to-know-2a7d2501-427f-485e-8be0-2068a9f90472), [Windows Essentials](https://support.microsoft.com/en-us/windows/apps/support-for-windows-essentials-apps), [Intel Unison](https://www.dell.com/support/kbdoc/en-us/000337603/intel-unison-end-of-service-announcement?lang=en), Pando Media Booster and toolbars for Internet Explorer.
+- Only needed once: the Windows 10 Update Assistant and the Windows 11 Installation Assistant.
+- On [Malwarebytes' list](https://www.malwarebytes.com/blog/detection/pup) of potentially unwanted programs: OneLaunch, Wave Browser, Web Companion, Segurazo, ByteFence, Reimage, Restoro, MyPC Backup, PC Accelerate Pro, PC Optimizer Pro, DriverUpdate and WinZip Driver Updater.
+- What PC makers add: Lenovo Now, Acer Jumpstart, HP Documentation and similar.
 - CyberLink and WPS Office.
 - Windows PC Health Check, which came with KB5005463 on Windows 10.
 - Teams Machine-Wide Installer, which puts the retired classic Teams back for everyone who signs in.
@@ -182,3 +209,5 @@ Don't turn off **Microsoft Compatibility Appraiser**. Windows Update uses its da
 | Edge Legacy (`Microsoft.MicrosoftEdge`) and the old Cortana (`Microsoft.Windows.Cortana`) | System packages that can't be removed. |
 | Copilot from winget (`XP9CXNGPPJ97XX`) | `Microsoft.Copilot` is already on the list. |
 | `Microsoft.StorePurchaseApp`, `Microsoft.BioEnrollment`, `Microsoft.Appconnector` | Windows needs them. |
+| Adobe AIR, Bonjour | AIR is still kept up to date, by Harman. Printers and iTunes use Bonjour. |
+| SMB1 | Windows 10 and later [remove it by themselves](https://learn.microsoft.com/en-us/windows-server/storage/file-server/troubleshoot/smbv1-not-installed-by-default-in-windows) when it isn't used for 15 days, so where it is still there, an old network drive or scanner probably needs it. |

@@ -40,6 +40,9 @@ const fn app(package: &'static str, name: &'static str, note: &'static str, reco
 }
 
 const RETIRED: &str = "Retired by Microsoft.";
+const TO_DO: &str = "Keep it if you keep lists in it. Microsoft ends it on June 30, 2027.";
+const OFFICE_MOBILE: &str = "Retired. Keep it if you still open documents with it.";
+const PLAY: &str = "Keep it if you play it.";
 
 pub const CATALOG: &[Known] = &[
     // Retired, or almost never used.
@@ -83,6 +86,8 @@ pub const CATALOG: &[Known] = &[
     app("Microsoft.Windows.AIHub", "AI Hub", "", true),
     app("Microsoft.PCManager", "PC Manager", "", true),
     app("Microsoft.MicrosoftPCManager", "PC Manager", "", true),
+    app("Microsoft.Whiteboard", "Whiteboard", "Retired. Your boards stay on the web and in Teams.", true),
+    app("Microsoft.M365Companions", "Microsoft 365 Companions", RETIRED, true),
     app("MicrosoftWindows.Client.WebExperience", "Widgets", "The news and weather board on the taskbar.", true),
     app("Microsoft.StartExperiencesApp", "Widgets", "The news and weather board on the taskbar.", true),
     // Left over from Windows 10.
@@ -93,6 +98,13 @@ pub const CATALOG: &[Known] = &[
     app("Microsoft.WindowsPhone", "Phone Companion", RETIRED, true),
     app("Microsoft.ConnectivityStore", "Microsoft Wi-Fi", RETIRED, true),
     app("Microsoft.WindowsReadingList", "Reading List", RETIRED, true),
+    app("Microsoft.SkypeWiFi", "Skype WiFi", RETIRED, true),
+    app("Microsoft.ForzaHorizon3Demo", "Forza Horizon 3 Demo", "", true),
+    app("Microsoft.ForzaMotorsport7Demo", "Forza Motorsport 7 Demo", "", true),
+    // Left over from Windows 8, on PCs that were upgraded ever since.
+    app("Microsoft.BingMaps", "Maps", RETIRED, true),
+    app("Microsoft.HelpAndTips", "Help + Tips", RETIRED, true),
+    app("Microsoft.MovieMoments", "Movie Moments", RETIRED, true),
     // Trials, promotions and games that come with a new PC.
     app("5A894077.McAfeeSecurity", "McAfee", "Microsoft Defender protects the PC again once it is gone.", true),
     app("7EE7776C.LinkedInforWindows", "LinkedIn", "", true),
@@ -106,7 +118,9 @@ pub const CATALOG: &[Known] = &[
     app("Playtika.CaesarsSlotsFreeCasino", "Caesars Slots", "", true),
     app("ActiproSoftwareLLC.562882FEEB491", "Code Writer", "", true),
     app("46928bounde.EclipseManager", "Eclipse Manager", "", true),
-    app("PricelinePartnerNetwork.Booking.comBigsavingsonhot", "Booking.com", "", true),
+    app("PricelinePartnerNetwork.", "", "", true),
+    app("4AE8B7C2.Booking.comPartnerApp", "Booking.com", "", true),
+    app("4AE8B7C2.Booking.comPartnerEdition", "Booking.com", "", true),
     app("AdobeSystemsIncorporated.AdobePhotoshopExpress", "Photoshop Express", "", true),
     app("2FE3CB00.PicsArt-PhotoStudio", "PicsArt", "", true),
     app("613EBCEA.PolarrPhotoEditorAcademicEdition", "Polarr", "", true),
@@ -124,15 +138,63 @@ pub const CATALOG: &[Known] = &[
     app("9E2F88E3.Twitter", "Twitter", "", true),
     app("6Wunderkinder.Wunderlist", "Wunderlist", "Retired. Microsoft To Do replaced it.", true),
     app("Fitbit.FitbitCoach", "Fitbit Coach", "", true),
+    app("2703103D.McAfeeCentral", "McAfee Central", "", true),
+    app("McAfeeInc.", "", "", true),
+    app("C27EB4BA.DropboxOEM", "Dropbox promotion", "", true),
+    app("828B5831.", "", "", true),
+    app("26720RandomSaladGamesLLC.", "", "", true),
+    app("RandomSaladGamesLLC.", "", "", true),
+    app("Sidia.LiveWallpaper", "Live Wallpaper", "", true),
+    app("41038AXILESOFT.ACGMEDIAPLAYER", "ACG Player", "", true),
+    app("AdobeSystemsIncorporated.AdobeRevel", "Adobe Revel", "", true),
+    app("MAGIX.MusicMakerJam", "Music Maker Jam", "", true),
+    app("CrackleInc.Crackle", "Crackle", "", true),
+    app("ESPNInc.WatchESPN", "WatchESPN", "", true),
+    app("DailymotionSA.", "", "", true),
+    app("FilmOnLiveTVFree.", "", "", true),
+    app("Aol.AOLOn", "AOL On", "", true),
+    app("7digitalLtd.7digitalMusicStore", "7digital Music Store", "", true),
+    app("8tracksradio.8tracksradio", "8tracks radio", "", true),
+    app("ChaChaSearch.ChaChaPushNotification", "ChaCha", "", true),
+    app("EncyclopaediaBritannica.", "", "", true),
+    app("Ebates.EbatesCashBack", "Ebates Cash Back", "", true),
+    app("K-NFBReadingTechnologiesI.BookPlace", "Book Place", "", true),
+    app("NextIssue.NextIssueMagazine", "Next Issue", "", true),
+    app("PublicationsInternational.iCookbookSE", "iCookbook SE", "", true),
+    app("MobilesRepublic.NewsRepublic", "News Republic", "", true),
+    app("Pinterest.PinItButton", "Pin It Button", "", true),
+    app("0D16BB98.Houzz", "Houzz", "", true),
+    app("06DAC6F6.StumbleUpon", "StumbleUpon", "", true),
     // What PC makers add to welcome you, register the PC or sell you something. Their tools for drivers,
     // updates, fans or the battery are never offered.
     app("AD2F1837.HPJumpStarts", "HP JumpStarts", "", true),
+    app("AD2F1837.HPJumpStart", "HP JumpStarts", "", true),
     app("AD2F1837.HPWelcome", "HP Welcome", "", true),
     app("AD2F1837.HPRegistration", "HP Registration", "", true),
     app("AD2F1837.HPConnectedMusic", "HP Connected Music", "", true),
     app("AD2F1837.HPConnectedPhotopoweredbySnapfish", "HP Connected Photo", "", true),
+    app("AD2F1837.GettingStartedwithWindows8", "Getting Started with Windows 8", "", true),
+    app("AD2F1837.SavingsCenterFeaturedOffers", "HP Savings Center", "", true),
+    app("AD2F1837.HPGames", "HP Games", "", true),
+    app("DellInc.PartnerPromo", "Dell Partner Promo", "", true),
+    app("DellInc.DellShop", "Dell Shop", "", true),
+    app("DellInc.DellProductRegistration", "Dell Product Registration", "", true),
+    app("DellInc.DellCustomerConnect", "Dell Customer Connect", "", true),
+    app("DellInc.DellGettingStartedwithWindows8", "Getting Started with Windows 8", "", true),
+    app("DellInc.AlienwareProductRegistration", "Alienware Product Registration", "", true),
+    app("DellInc.AlienwareCustomerConnect", "Alienware Customer Connect", "", true),
+    app("B9ECED6F.ASUSGIFTBOX", "ASUS GIFTBOX", "", true),
+    app("B9ECED6F.ASUSWelcome", "ASUS Welcome", "", true),
+    app("B9ECED6F.ASUSProductRegistrationProgram", "ASUS Product Registration", "", true),
+    app("B9ECED6F.ASUSTutor", "ASUS Tutor", "", true),
+    app("B9ECED6F.ASUSTutorial", "ASUS Tutorial", "", true),
+    app("E0469640.LenovoRecommends", "Lenovo Recommends", "", true),
+    app("E0469640.YogaPicks", "Yoga Picks", "", true),
+    app("GameGeneticsApps.FreeOnlineGamesforLenovo", "Free Online Games for Lenovo", "", true),
     app("AcerIncorporated.AcerRegistration", "Acer Registration", "", true),
     app("SAMSUNGELECTRONICSCO.LTD.SamsungWelcome", "Samsung Welcome", "", true),
+    app("LGElectronics.LGEasyGuide2.0", "LG Easy Guide", "", true),
+    app("AppUp.IntelAppUpCatalogueAppWorldwideEdition", "Intel AppUp", "", true),
     // Useful to some: offered, but never picked for you.
     app("Microsoft.BingWeather", "Weather", "", false),
     app("Microsoft.BingSearch", "Bing Search", "Gives Windows Search its web results.", false),
@@ -140,10 +202,20 @@ pub const CATALOG: &[Known] = &[
     app("Clipchamp.Clipchamp", "Clipchamp", "A video editor.", false),
     app("Microsoft.Copilot", "Copilot", "Microsoft's AI assistant.", false),
     app("Microsoft.OutlookForWindows", "Outlook (new)", "Keep it if you read your mail with it.", false),
-    app("Microsoft.Todos", "Microsoft To Do", "Keep it if you keep lists in it.", false),
-    app("Microsoft.Office.Todo.List", "Microsoft To Do", "Keep it if you keep lists in it.", false),
+    app("Microsoft.Todos", "Microsoft To Do", TO_DO, false),
+    app("Microsoft.Office.Todo.List", "Microsoft To Do", TO_DO, false),
     app("Microsoft.MicrosoftStickyNotes", "Sticky Notes", "Keep it if you keep notes in it.", false),
     app("Microsoft.Office.OneNote", "OneNote for Windows 10", "Retired. Your notes stay in OneDrive.", false),
+    app("Microsoft.Office.Word", "Word Mobile", OFFICE_MOBILE, false),
+    app("Microsoft.Office.Excel", "Excel Mobile", OFFICE_MOBILE, false),
+    app("Microsoft.Office.PowerPoint", "PowerPoint Mobile", OFFICE_MOBILE, false),
+    app("Microsoft.MicrosoftRewards", "Microsoft Rewards", "Keep it if you collect points with it.", false),
+    app("Microsoft.MicrosoftMahjong", "Microsoft Mahjong", PLAY, false),
+    app("Microsoft.MicrosoftSudoku", "Microsoft Sudoku", PLAY, false),
+    app("Microsoft.MicrosoftJigsaw", "Microsoft Jigsaw", PLAY, false),
+    app("Microsoft.MicrosoftTreasureHunt", "Microsoft Treasure Hunt", PLAY, false),
+    app("Microsoft.MicrosoftJackpot", "Microsoft Jackpot", PLAY, false),
+    app("Microsoft.Studios.Wordament", "Wordament", PLAY, false),
     app("Microsoft.WindowsSoundRecorder", "Sound Recorder", "", false),
     app("Microsoft.WindowsAlarms", "Clock", "Alarms, timers and focus sessions.", false),
     app("Microsoft.YourPhone", "Phone Link", "Connects your phone to the PC.", false),
@@ -157,19 +229,17 @@ pub const CATALOG: &[Known] = &[
     app("Microsoft.XboxGameOverlay", "Game Bar", "Records clips and shows performance in games.", false),
     app("Microsoft.XboxSpeechToTextOverlay", "Xbox speech to text", "Captions for voice chat in games.", false),
     app("Microsoft.Edge.GameAssist", "Edge Game Assist", "A browser on top of games.", false),
-    app("MicrosoftCorporationII.MicrosoftFamily", "Family", "Keep it if you look after a child's account.", false),
+    app(
+        "MicrosoftCorporationII.MicrosoftFamily",
+        "Family",
+        "Keep it if you look after a child's account. The Family Safety website does the same.",
+        false,
+    ),
     app("Microsoft.MicrosoftJournal", "Journal", "Keep it if you write in it with a pen.", false),
-    app("Microsoft.Whiteboard", "Whiteboard", "Keep it if you draw on it with others.", false),
     app(
         "MicrosoftCorporationII.Windows365",
         "Windows App",
         "Keep it if you connect to a Cloud PC or a remote PC with it.",
-        false,
-    ),
-    app(
-        "Microsoft.M365Companions",
-        "Microsoft 365 Companions",
-        "Keep it if you use its People, Files or Calendar on the taskbar.",
         false,
     ),
     app("4DF9E0F8.Netflix", "Netflix", "Keep it if you watch with it.", false),
@@ -184,6 +254,18 @@ pub const CATALOG: &[Known] = &[
     app("Amazon.com.Amazon", "Amazon", "Keep it if you shop with it.", false),
     app("KeeperSecurityInc.Keeper", "Keeper", "Keep it if your passwords are in it.", false),
     app("Drawboard.DrawboardPDF", "Drawboard PDF", "Keep it if you mark up PDFs with it.", false),
+    app("Evernote.Evernote", "Evernote", "Keep it if you keep notes in it.", false),
+    app("Evernote.Skitch", "Skitch", "Keep it if you mark up pictures with it.", false),
+    app("64885BlueEdge.OneCalendar", "One Calendar", "Keep it if your appointments are in it.", false),
+    app("AccuWeather.AccuWeatherforWindows8", "AccuWeather", "Keep it if you check the weather with it.", false),
+    app(
+        "AdobeSystemsIncorporated.AdobeCreativeCloudExpress",
+        "Adobe Express",
+        "Keep it if you design pictures with it.",
+        false,
+    ),
+    app("BD9B8345.AlbumbySony", "Album by Sony", "Keep it if you look at your photos with it.", false),
+    app("BD9B8345.MusicbySony", "Music by Sony", "Keep it if you listen with it.", false),
 ];
 
 /// The list's entry for a package, by the package's name.
@@ -1066,19 +1148,88 @@ fn steps(name: &str) -> String {
     OPEN_INSTALLED_APPS.replace("{name}", name)
 }
 
-/// Trial software that PC makers put on new PCs, and what Windows leaves behind, by the start of its name in the
-/// list of installed programs.
-const TRIALS: [(&str, &str); 9] = [
-    ("McAfee", "Microsoft Defender protects the PC again once it is gone."),
-    ("Norton", "Microsoft Defender protects the PC again once it is gone."),
+const DEFENDER_AGAIN: &str = "Microsoft Defender protects the PC again once it is gone.";
+const NO_FIXES: &str = "It gets no more security updates.";
+const OLD_JAVA: &str = "An old version without security updates. Keep it only if an old program needs it.";
+const ONLY_UPGRADES: &str = "It only upgrades Windows. Windows Update does that too.";
+const FOR_INTERNET_EXPLORER: &str = "Only for Internet Explorer, which Microsoft has retired.";
+const ONLY_MANUALS: &str = "Only the manuals, which are on the maker's website too.";
+const UNWANTED: &str = "Malwarebytes lists it as unwanted software.";
+
+/// Desktop programs hardly anyone needs, by the start of their name in the list of installed programs, and why.
+/// The first that fits counts.
+const PROGRAMS: &[(&str, &str)] = &[
+    // Trials and what PC makers add.
+    ("McAfee Security Scan", "It only checks now and then and doesn't protect the PC."),
+    ("WebAdvisor by McAfee", "An add-on for the browser."),
+    ("McAfee", DEFENDER_AGAIN),
+    ("Norton", DEFENDER_AGAIN),
     ("WildTangent", ""),
     ("Dropbox Promotion", ""),
     ("ExpressVPN", "Keep it if you pay for it."),
     ("CyberLink", "Keep it if you bought it or play discs with it."),
     ("WPS Office", "Keep it if you write your documents with it."),
+    ("Adobe Creative Cloud All Apps 2-month membership", "Only an offer."),
+    ("Lenovo Now", ""),
+    ("Lenovo Subscription Marketplace", ""),
+    ("Lenovo User Guide", ONLY_MANUALS),
+    ("Acer Jumpstart", ""),
+    ("Acer Product Registration", ""),
+    ("HP Documentation", ONLY_MANUALS),
+    // What Windows leaves behind.
     ("Windows PC Health Check", "It only checks whether the PC can run Windows 11."),
+    ("Windows 10 Update Assistant", ONLY_UPGRADES),
+    ("Windows 11 Installation Assistant", ONLY_UPGRADES),
     ("Teams Machine-Wide Installer", "It puts the retired classic Teams back for everyone who signs in."),
+    // Retired, some of it years ago.
+    ("Adobe Flash Player", NO_FIXES),
+    ("Adobe Shockwave Player", NO_FIXES),
+    ("Microsoft Silverlight", NO_FIXES),
+    ("QuickTime", NO_FIXES),
+    ("Java 7 Update", OLD_JAVA),
+    ("Java(TM) 7", OLD_JAVA),
+    ("Java(TM) 6", OLD_JAVA),
+    ("Java(TM) SE Runtime Environment 6", OLD_JAVA),
+    ("J2SE Runtime Environment", OLD_JAVA),
+    // Skype for Business and Skype Meetings are something else.
+    ("Skype version", RETIRED),
+    ("Skype\u{2122}", RETIRED),
+    ("Skype Click to Call", RETIRED),
+    ("Windows Live Essentials", "Retired. Keep it if you still use Movie Maker or Photo Gallery."),
+    ("Windows Essentials 2012", "Retired. Keep it if you still use Movie Maker or Photo Gallery."),
+    ("Intel Unison", "Retired by Intel. Phone Link connects a phone too."),
+    ("Pando Media Booster", "It came with online games. Its maker shut down in 2013."),
+    ("Google Toolbar", FOR_INTERNET_EXPLORER),
+    ("Bing Bar", FOR_INTERNET_EXPLORER),
+    ("Yahoo! Toolbar", FOR_INTERNET_EXPLORER),
+    ("Ask Toolbar", FOR_INTERNET_EXPLORER),
+    // Comes along with other downloads.
+    ("OneLaunch", UNWANTED),
+    ("Wave Browser", UNWANTED),
+    ("WaveBrowser", UNWANTED),
+    ("Web Companion", UNWANTED),
+    ("Segurazo", UNWANTED),
+    ("ByteFence", UNWANTED),
+    ("Reimage", UNWANTED),
+    ("Restoro", UNWANTED),
+    ("MyPC Backup", UNWANTED),
+    ("PC Accelerate Pro", UNWANTED),
+    ("PC Optimizer Pro", UNWANTED),
+    ("DriverUpdate", UNWANTED),
+    ("WinZip Driver Updater", UNWANTED),
 ];
+
+/// Why an installed program is hardly needed, if it is one of those. The name has to go on with a new word, so
+/// that a program whose name only begins with the same letters isn't meant.
+fn program_note(name: &str) -> Option<&'static str> {
+    PROGRAMS
+        .iter()
+        .find(|(start, _)| {
+            name.get(..start.len()).is_some_and(|begin| begin.eq_ignore_ascii_case(start))
+                && !name[start.len()..].starts_with(char::is_alphanumeric)
+        })
+        .map(|(_, note)| *note)
+}
 
 fn installed(display_names: &mut Vec<String>, hive: Hive, key: &str) {
     for subkey in system::reg_subkeys(hive, key) {
@@ -1122,7 +1273,8 @@ pub fn installed_families() -> Vec<String> {
     families
 }
 
-/// The apps on the PC that only Settings can remove: Edge where Windows allows it, OneDrive and trials.
+/// The apps on the PC that only Settings can remove: Edge where Windows allows it, OneDrive and the
+/// desktop programs hardly anyone needs.
 pub fn guides() -> Vec<Guide> {
     let mut guides = Vec::new();
     let edge = [(Hive::LocalMachine, UNINSTALL_32), (Hive::LocalMachine, UNINSTALL), (Hive::CurrentUser, UNINSTALL)]
@@ -1150,7 +1302,7 @@ pub fn guides() -> Vec<Guide> {
         });
     }
     for name in installed_names() {
-        if let Some((_, note)) = TRIALS.iter().find(|(start, _)| name.starts_with(start)) {
+        if let Some(note) = program_note(&name) {
             guides.push(Guide { steps: steps(&name), name, note });
         }
     }
@@ -1207,6 +1359,13 @@ mod tests {
             "DolbyLaboratories.DolbyAccess",
             "E046963F.LenovoCompanion",
             "AD2F1837.HPSupportAssistant",
+            "AD2F1837.HPPowerManager",
+            "B9ECED6F.ASUSPCAssistant",
+            "B9ECED6F.ArmouryCrate",
+            "DellInc.DellSupportAssistforPCs",
+            "DellInc.DellCommandUpdate",
+            "Microsoft.Office.Desktop",
+            "Microsoft.Office.Desktop.Word",
             "king.com.",
             "Facebook.",
         ] {
@@ -1242,9 +1401,66 @@ mod tests {
         // A publisher's apps, however it writes its name.
         assert!(known("FACEBOOK.317180B0BB486").is_some_and(|known| !known.recommended && known.name.is_empty()));
         assert!(known("flaregamesgmbh.RoyalRevolt2").is_some_and(|known| known.recommended));
+        assert!(known("PricelinePartnerNetwork.Booking.comUSABigsavingson").is_some_and(|known| known.recommended));
         // Both packages of Widgets go together, as one app that is picked for you.
         for package in ["MicrosoftWindows.Client.WebExperience", "Microsoft.StartExperiencesApp"] {
             assert!(known(package).is_some_and(|known| known.name == "Widgets" && known.recommended), "{package}");
+        }
+    }
+
+    #[test]
+    fn programs_are_found_by_the_start_of_their_name() {
+        for (name, note) in [
+            ("McAfee LiveSafe", DEFENDER_AGAIN),
+            ("McAfee\u{ae} Total Protection", DEFENDER_AGAIN),
+            ("McAfee Security Scan Plus", "It only checks now and then and doesn't protect the PC."),
+            ("Dropbox promotion", ""),
+            ("Adobe Flash Player 32 NPAPI", NO_FIXES),
+            ("QuickTime 7", NO_FIXES),
+            ("Java 7 Update 80 (64-bit)", OLD_JAVA),
+            ("Java(TM) 6 Update 45", OLD_JAVA),
+            ("Skype version 8.150", RETIRED),
+            ("Skype\u{2122} 7.41", RETIRED),
+            ("Google Toolbar for Internet Explorer", FOR_INTERNET_EXPLORER),
+            ("OneLaunch", UNWANTED),
+            ("DriverUpdate", UNWANTED),
+        ] {
+            assert_eq!(program_note(name), Some(note), "{name}");
+        }
+    }
+
+    #[test]
+    fn programs_that_only_sound_alike_are_never_offered() {
+        for name in [
+            "Skype for Business Basic 2016",
+            "Skype Meetings App",
+            "Java 8 Update 431",
+            "Java 17",
+            "Java(TM) SE Development Kit 17",
+            "Adobe Acrobat (64-bit)",
+            "Adobe Creative Cloud",
+            "DriverUpdater",
+            "Windows Essentials Codec Pack",
+            "Windows Live ID Sign-in Assistant",
+            "Lenovo Vantage Service",
+            "HP Support Assistant",
+            "Dropbox",
+            "Java 7",
+            "",
+        ] {
+            assert_eq!(program_note(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_more_exact_program_name_comes_before_the_shorter_one() {
+        // Otherwise the shorter one would always win.
+        for (index, (start, _)) in PROGRAMS.iter().enumerate() {
+            assert!(!start.is_empty());
+            let start = start.to_lowercase();
+            for (earlier, _) in &PROGRAMS[..index] {
+                assert!(!start.starts_with(&earlier.to_lowercase()), "{start} is never reached, because of {earlier}");
+            }
         }
     }
 
@@ -1331,7 +1547,14 @@ mod tests {
     #[test]
     fn apps_microsoft_gave_up_are_known_as_retired() {
         let listed = App::listed;
-        for package in ["Microsoft.MSPaint", "Microsoft.Microsoft3DViewer", "Microsoft.XboxApp", "Microsoft.Wallet"] {
+        for package in [
+            "Microsoft.MSPaint",
+            "Microsoft.Microsoft3DViewer",
+            "Microsoft.XboxApp",
+            "Microsoft.Wallet",
+            "Microsoft.Whiteboard",
+            "Microsoft.Office.Word",
+        ] {
             assert!(listed(package).is_retired(), "{package}");
         }
         assert!(!listed("Microsoft.BingWeather").is_retired());
