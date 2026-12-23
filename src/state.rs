@@ -129,6 +129,8 @@ pub struct State {
     /// The first day of the week the ticks in `done` belong to.
     pub cycle_start: Option<NaiveDate>,
     pub done: BTreeSet<String>,
+    /// The steps unticked by hand this week, which don't tick themselves off again before the next.
+    pub unticked: BTreeSet<String>,
     pub last_completed: Option<Now>,
     pub last_reminded: Option<NaiveDate>,
     /// The default steps this checklist has been given, so a default step the user removed doesn't come back.
@@ -154,6 +156,7 @@ impl Default for State {
             settings: Settings::default(),
             cycle_start: None,
             done: BTreeSet::new(),
+            unticked: BTreeSet::new(),
             last_completed: None,
             last_reminded: None,
             offered_steps,
@@ -202,16 +205,19 @@ impl State {
         }
         self.cycle_start = Some(start);
         self.done.clear();
+        self.unticked.clear();
         true
     }
 
     pub fn set_done(&mut self, step_id: &str, done: bool, now: &Now) {
         if done {
             self.done.insert(step_id.to_owned());
+            self.unticked.remove(step_id);
             self.last_done.insert(step_id.to_owned(), now.date_naive());
         } else {
             // A correction to this week, not a claim that it was never done: last_done stays.
             self.done.remove(step_id);
+            self.unticked.insert(step_id.to_owned());
         }
         if self.is_complete() {
             self.last_completed = Some(*now);
@@ -290,6 +296,7 @@ impl State {
             },
             "cycle_start": date(&self.cycle_start),
             "done": self.done.iter().collect::<Vec<_>>(),
+            "unticked": self.unticked.iter().collect::<Vec<_>>(),
             "last_completed": self
                 .last_completed
                 .map_or(Value::Null, |when| Value::String(when.to_rfc3339_opts(SecondsFormat::Micros, false))),
@@ -379,6 +386,7 @@ impl State {
             settings,
             cycle_start: data.get("cycle_start").and_then(Value::as_str).and_then(parse_date),
             done: strings("done").unwrap_or_default().into_iter().collect(),
+            unticked: strings("unticked").unwrap_or_default().into_iter().collect(),
             last_completed: data.get("last_completed").and_then(Value::as_str).and_then(parse_time),
             last_reminded: data.get("last_reminded").and_then(Value::as_str).and_then(parse_date),
             offered_steps,
@@ -610,6 +618,7 @@ pub mod tests {
         state.settings.setup_tab = true;
         state.roll_over(&at(18, 19, 0));
         state.set_done("a", true, &at(18, 19, 0));
+        state.set_done("b", false, &at(18, 19, 0));
         state.last_reminded = Some(date(2026, 9, 18));
         state.ignored_apps = ["Microsoft.BingWeather".to_owned(), "Microsoft OneDrive".to_owned()].into();
         state.winget_skipped = ["Epic Online Services 4.0.1 → 4.3.1".to_owned()].into();

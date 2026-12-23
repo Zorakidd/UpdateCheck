@@ -1,7 +1,6 @@
 //! The checklist tab: a card for each step, ticked off with a click anywhere on it, that says what the step
 //! has waiting wherever the app can find that out.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::NaiveDate;
@@ -94,16 +93,12 @@ struct DriverLines {
 
 /// The steps to tick off by themselves now: those of `TICKED_WHEN_NOTHING_WAITS` the checklist has, whose lookup
 /// found nothing waiting, and that aren't ticked yet or were unticked by hand this week.
-fn steps_to_tick(
-    state: &State,
-    unticked: &BTreeSet<(Option<NaiveDate>, String)>,
-    status: impl Fn(&str) -> Status,
-) -> Vec<&'static str> {
+fn steps_to_tick(state: &State, status: impl Fn(&str) -> Status) -> Vec<&'static str> {
     TICKED_WHEN_NOTHING_WAITS
         .iter()
         .copied()
         .filter(|id| state.steps.iter().any(|step| step.id == *id))
-        .filter(|id| !state.done.contains(*id) && !unticked.contains(&(state.cycle_start, (*id).to_owned())))
+        .filter(|id| !state.done.contains(*id) && !state.unticked.contains(*id))
         .filter(|id| status(id) == Status::NothingPending)
         .collect()
 }
@@ -111,7 +106,7 @@ fn steps_to_tick(
 impl App {
     /// Ticks off a step whose lookup found nothing waiting, such as Desktop apps when winget has no upgrades.
     pub(super) fn tick_steps_with_nothing_waiting(&mut self) {
-        let ids = steps_to_tick(&self.state, &self.unticked, |id| self.step_status(id));
+        let ids = steps_to_tick(&self.state, |id| self.step_status(id));
         if ids.is_empty() {
             return;
         }
@@ -513,26 +508,25 @@ mod tests {
 
     #[test]
     fn steps_tick_themselves_off_when_their_lookup_finds_nothing() {
-        let mut state = State { cycle_start: NaiveDate::from_ymd_opt(2026, 11, 9), ..State::default() };
-        let mut unticked = BTreeSet::new();
-        assert_eq!(steps_to_tick(&state, &unticked, |_| Status::NothingPending), TICKED_WHEN_NOTHING_WAITS);
+        let mut state = State::default();
+        let now = state::local_now();
+        assert_eq!(steps_to_tick(&state, |_| Status::NothingPending), TICKED_WHEN_NOTHING_WAITS);
         // Only a lookup that found nothing ticks a step, not one that found something waiting or a restart still
         // to make, or that failed or is still running.
         for status in [Status::Pending(2), Status::RestartPending, Status::CheckFailed, Status::Checking] {
-            assert!(steps_to_tick(&state, &unticked, |_| status).is_empty());
+            assert!(steps_to_tick(&state, |_| status).is_empty());
         }
         // From here on, only winget finds nothing.
         let nothing = |id: &str| if id == state::WINGET_STEP { Status::NothingPending } else { Status::Pending(1) };
-        assert_eq!(steps_to_tick(&state, &unticked, nothing), [state::WINGET_STEP]);
+        assert_eq!(steps_to_tick(&state, nothing), [state::WINGET_STEP]);
+        state.set_done(state::WINGET_STEP, true, &now);
+        assert!(steps_to_tick(&state, nothing).is_empty());
         // Unticked by hand, it stays unticked that week, and ticks itself off again the next.
-        unticked.insert((state.cycle_start, state::WINGET_STEP.to_owned()));
-        assert!(steps_to_tick(&state, &unticked, nothing).is_empty());
-        state.cycle_start = NaiveDate::from_ymd_opt(2026, 11, 16);
-        assert_eq!(steps_to_tick(&state, &unticked, nothing), [state::WINGET_STEP]);
-        state.done.insert(state::WINGET_STEP.to_owned());
-        assert!(steps_to_tick(&state, &unticked, nothing).is_empty());
+        state.set_done(state::WINGET_STEP, false, &now);
+        assert!(steps_to_tick(&state, nothing).is_empty());
+        assert!(state.roll_over(&now));
+        assert_eq!(steps_to_tick(&state, nothing), [state::WINGET_STEP]);
         state.steps.retain(|step| step.id != state::WINGET_STEP);
-        state.done.clear();
-        assert!(steps_to_tick(&state, &unticked, nothing).is_empty());
+        assert!(steps_to_tick(&state, nothing).is_empty());
     }
 }
