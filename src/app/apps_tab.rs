@@ -357,6 +357,19 @@ impl App {
             ui.add_space(6.0);
             ignore = ignore.or(self.app_list(ui, &pc, !removing));
         }
+        if !scan.pc_leaving.is_empty() {
+            let names: Vec<&str> = scan.pc_leaving.iter().map(|part| part.name()).collect();
+            let (are, go) = if names.len() == 1 { ("is", "goes") } else { ("are", "go") };
+            ui.add_space(if pc.is_empty() { 18.0 } else { 8.0 });
+            ui::card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let title = format!("{} {are} removed", apps::and_list(&names));
+                ui::text(ui, title, ui::bold(14.0), p.text);
+                ui.add_space(2.0);
+                let text = format!("The last files {go} when you restart the PC. Choose Restart, not Shut down.");
+                ui::text(ui, text, ui::regular(12.0), p.muted);
+            });
+        }
         if !scan.guides.is_empty() {
             ui::section(ui, "Remove in Settings", 18.0);
             ui::text(ui, "Only Settings can remove these. Open it, then follow the steps.", ui::regular(12.0), p.muted);

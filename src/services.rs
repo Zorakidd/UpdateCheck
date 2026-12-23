@@ -11,11 +11,12 @@ use std::time::Duration;
 
 use crate::applog;
 use crate::apps::Outcome;
-use crate::changes::{self, Step};
+use crate::changes::{self, Change, Step};
 use crate::elevated::{self, Ran, quote};
 use crate::machine::{NO_RIGHTS, STILL_RUNNING};
 use crate::sandbox;
 use crate::schedule;
+use crate::state::{self, Now};
 use crate::system::{self, Hive};
 
 /// How a service starts.
@@ -274,9 +275,18 @@ fn is_on(spec: &Spec, pieces: &Pieces) -> Option<bool> {
     (!states.is_empty()).then(|| states.contains(&true))
 }
 
-/// The parts this PC has and whether each is on. Location is left out unless the PC is surely a desktop, as a
+/// How a part is right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    On,
+    Off,
+    /// Removed, but still there until Windows restarts.
+    Leaving,
+}
+
+/// The parts this PC has and how each is. Location is left out unless the PC is surely a desktop, as a
 /// laptop needs it on the way.
-pub fn scan() -> Vec<(Part, bool)> {
+pub fn scan() -> Vec<(Part, State)> {
     let desktop = is_desktop(system::reg_dword(Hive::LocalMachine, BIOS, "EnclosureType"), has_battery());
     let parts: Vec<Part> = Part::all().filter(|part| desktop || !part.spec().desktop_only).collect();
     let paths: Vec<String> =
@@ -291,9 +301,38 @@ pub fn scan() -> Vec<(Part, bool)> {
                 tasks: spec.tasks.iter().map(|_| tasks.next().flatten()).collect(),
                 feature: spec.feature.as_ref().is_some_and(feature_there),
             };
-            is_on(spec, &pieces).map(|on| (part, on))
+            let on = is_on(spec, &pieces)?;
+            let leaving = pieces.feature
+                && removed_since(part.name(), &changes::journal().list().unwrap_or_default(), last_restart());
+            Some((
+                part,
+                if leaving {
+                    State::Leaving
+                } else if on {
+                    State::On
+                } else {
+                    State::Off
+                },
+            ))
         })
         .collect()
+}
+
+/// Whether the feature was removed after the last restart. Windows only deletes its files at the next one.
+fn removed_since(name: &str, changes: &[Change], restart: Now) -> bool {
+    let title = removed_title(name);
+    changes.iter().any(|change| change.title == title && change.at > restart)
+}
+
+fn removed_title(name: &str) -> String {
+    format!("Removed {name}")
+}
+
+/// When Windows last started afresh. Shutting down with fast startup on isn't that, and doesn't count here either.
+fn last_restart() -> Now {
+    // SAFETY: Takes nothing and only returns a number.
+    let running = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    state::local_now() - chrono::Duration::milliseconds(running.cast_signed())
 }
 
 fn service_start(name: &str) -> Option<u32> {
@@ -558,8 +597,11 @@ pub fn turn_off(parts: &[Part]) -> Vec<Outcome> {
         .zip(&plans)
         .map(|(part, plan)| {
             let lasting = plan.feature.map(|_| "Windows Features in Control Panel installs it again.");
-            let title = if plan.feature.is_some() { "Removed" } else { "Turned off" };
-            journal.begin(&format!("{title} {}", part.name()), part.note(), plan.steps(false), lasting)
+            let title = match plan.feature {
+                Some(_) => removed_title(part.name()),
+                None => format!("Turned off {}", part.name()),
+            };
+            journal.begin(&title, part.note(), plan.steps(false), lasting)
         })
         .collect();
     let written = match written {
@@ -725,6 +767,26 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_feature_is_leaving_until_the_restart() {
+        let restart = last_restart();
+        assert!(restart < state::local_now());
+        let change = |title: &str, minutes: i64| Change {
+            id: 1,
+            at: restart + chrono::Duration::minutes(minutes),
+            title: title.to_owned(),
+            detail: String::new(),
+            steps: Vec::new(),
+            lasting: None,
+            undone: None,
+        };
+        let name = part("WorkFolders-Client").name();
+        assert!(removed_since(name, &[change("Removed Work Folders", 5)], restart));
+        // Windows restarted since and it is there: someone installed it again.
+        assert!(!removed_since(name, &[change("Removed Work Folders", -5)], restart));
+        assert!(!removed_since(name, &[change("Removed SMB Direct", 5)], restart));
+    }
+
+    #[test]
     fn the_script_turns_off_only_what_is_there_with_windows_own_programs() {
         let message = Path::new(r"C:\Users\O'Brien\AppData\Local\Temp\UpdateCheck-services-0123456789abcdef.txt");
         let plans: Vec<Plan> = Part::all().map(|part| plan_of(part, false)).collect();
@@ -812,7 +874,7 @@ mod tests {
         let case = system::reg_dword(Hive::LocalMachine, BIOS, "EnclosureType");
         println!("case: {case:?}, battery: {}, desktop: {}", has_battery(), is_desktop(case, has_battery()));
         for (part, on) in scan() {
-            println!("{:<24} {on}", part.key());
+            println!("{:<24} {on:?}", part.key());
         }
     }
 

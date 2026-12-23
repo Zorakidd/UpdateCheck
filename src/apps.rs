@@ -299,6 +299,8 @@ pub struct Scan {
     pub startup_off: Vec<&'static str>,
     /// The services and tasks of the whole PC on the list that are off, likewise.
     pub pc_off: Vec<Part>,
+    /// Those removed that Windows only deletes when it restarts.
+    pub pc_leaving: Vec<Part>,
 }
 
 impl Scan {
@@ -346,6 +348,7 @@ impl Scan {
             resume_off: self.resume_off,
             startup_off: self.startup_off.clone(),
             pc_off: self.pc_off.clone(),
+            pc_leaving: self.pc_leaving.clone(),
         }
     }
 
@@ -431,18 +434,19 @@ pub fn scan() -> Result<Scan, String> {
             None => {}
         }
     }
-    let mut pc_off = Vec::new();
-    for (part, on) in services::scan() {
-        if on {
-            apps.push(App::of_part(part));
-        } else if part.turns_off() {
-            pc_off.push(part);
+    let (mut pc_off, mut pc_leaving) = (Vec::new(), Vec::new());
+    for (part, state) in services::scan() {
+        match state {
+            services::State::On => apps.push(App::of_part(part)),
+            services::State::Off if part.turns_off() => pc_off.push(part),
+            services::State::Off => {}
+            services::State::Leaving => pc_leaving.push(part),
         }
     }
     // Also for Game Bar removed some other way, or installed again from the Store.
     sync_game_bar_links(game_bar);
     sort_and_merge(&mut apps);
-    Ok(Scan { apps, guides: guides(), resume_off, startup_off: startup.turned_off, pc_off })
+    Ok(Scan { apps, guides: guides(), resume_off, startup_off: startup.turned_off, pc_off, pc_leaving })
 }
 
 /// Put the apps in the order the tab lists them, and make one app of the packages that are the same app under
@@ -1351,6 +1355,7 @@ mod tests {
             resume_off: true,
             startup_off: vec!["Steam"],
             pc_off: Part::all().collect(),
+            pc_leaving: Vec::new(),
         };
         let ignored: BTreeSet<String> =
             ["Microsoft.WindowsAlarms", "Microsoft OneDrive", "Microsoft.BingWeather"].map(str::to_owned).into();
