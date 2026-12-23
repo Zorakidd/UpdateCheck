@@ -1,6 +1,6 @@
-//! The window: the weekly checklist with its Apps, Set up and PC info tabs, Settings, the page of connected devices and
-//! the page that resets a USB drive. Everything slow, such as asking Windows Update, runs on a thread of its own, so the window never
-//! waits and draws only when something changed.
+//! The window: the weekly checklist with its Apps, Set up and PC info tabs, Settings, and the pages opened from
+//! them. Everything slow, such as asking Windows Update, runs on a thread of its own, so the window never waits and
+//! draws only when something changed.
 
 mod apps_tab;
 mod changes_page;
@@ -63,6 +63,8 @@ const FRONT_FOR: Duration = Duration::from_millis(1500);
 /// The first start asks about the reminder shortly after the window shows, so the question comes with the
 /// checklist it is about.
 const ASK_AFTER: Duration = Duration::from_millis(400);
+/// How many textures and buffers the window may use at once. It needs fewer than twenty.
+const GPU_BINDINGS: u32 = 4096;
 /// The keys that scroll the page, as in a browser.
 const SCROLL_KEYS: [Key; 4] = [Key::PageDown, Key::PageUp, Key::Home, Key::End];
 
@@ -93,11 +95,14 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool) -> Result<(), St
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     setup.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
     // wgpu's default sets aside memory in blocks of 64 MB in RAM and 128 MB on the GPU, sized for games. A
-    // list of cards needs a few MB, so blocks of 4 and 8 MB save some 60 MB of RAM.
+    // list of cards needs a few MB, so blocks of 4 and 8 MB save some 60 MB of RAM. It also keeps a table with
+    // room for a million textures and buffers, which takes 30 MB before the first one is in it.
     let device = Arc::clone(&setup.device_descriptor);
-    setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
-        memory_hints: wgpu::MemoryHints::MemoryUsage,
-        ..device(adapter)
+    setup.device_descriptor = Arc::new(move |adapter| {
+        let mut device = device(adapter);
+        device.memory_hints = wgpu::MemoryHints::MemoryUsage;
+        device.required_limits.max_non_sampler_bindings = GPU_BINDINGS;
+        device
     });
     // Windows reports every step of dragging the window, and egui draws the window again for each. Waiting for
     // the screen's next refresh before each step held the window back from the mouse; Mailbox shows a frame at

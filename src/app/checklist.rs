@@ -32,8 +32,8 @@ const LOW_SPACE: u64 = 20 * 1024 * 1024 * 1024;
 const ITEMS_SHOWN: usize = 5;
 /// The steps that tick themselves off once their lookup finds nothing waiting. For Windows Update that includes
 /// no restart still to make, for graphics every card's driver known to be up to date, for Microsoft Defender
-/// protection updated within a day, and for Free up space at least `LOW_SPACE` free and little to clean up. The Microsoft Store and
-/// backups have nothing the app can look up.
+/// protection updated within a day, and for Free up space at least `LOW_SPACE` free and nothing left to clean
+/// up. The Microsoft Store and backups have nothing the app can look up.
 const TICKED_WHEN_NOTHING_WAITS: &[&str] = &[
     state::WINDOWS_UPDATE_STEP,
     state::DRIVERS_STEP,
