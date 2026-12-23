@@ -205,8 +205,12 @@ impl State {
         if let Some(current) = self.cycle_start {
             // A week that is still to come began while the clock was wrong. It would hold back every new week until
             // then. A day ahead is only another time zone.
-            if current > now.date_naive() + Duration::days(1) {
+            let tomorrow = now.date_naive() + Duration::days(1);
+            if current > tomorrow {
                 self.completed_weeks.retain(|week| *week <= start);
+                // What was done then would count as done today until that day.
+                self.last_done.retain(|_, day| *day <= tomorrow);
+                self.last_completed = self.last_completed.filter(|when| when.date_naive() <= tomorrow);
             } else if start <= current {
                 return false;
             }
@@ -578,16 +582,21 @@ pub mod tests {
     fn a_week_begun_by_a_wrong_clock_ends_once_the_clock_is_right() {
         let mut state = make_state(0, 10);
         state.completed_weeks = vec![date(2026, 9, 7)];
+        state.last_done.insert("c".to_owned(), date(2026, 9, 8));
         // The clock says 2030, and the whole checklist is ticked off.
-        state.roll_over(&Now::from(FixedOffset::east_opt(0).unwrap().with_ymd_and_hms(2030, 1, 9, 12, 0, 0).unwrap()));
-        state.set_done("a", true, &at(16, 9, 0));
-        state.set_done("b", true, &at(16, 9, 0));
+        let wrong = Now::from(FixedOffset::east_opt(0).unwrap().with_ymd_and_hms(2030, 1, 9, 12, 0, 0).unwrap());
+        state.roll_over(&wrong);
+        state.set_done("a", true, &wrong);
+        state.set_done("b", true, &wrong);
         assert_eq!(state.completed_weeks.len(), 2);
+        assert_eq!(state.last_completed, Some(wrong));
 
         assert!(state.roll_over(&at(16, 9, 0)));
         assert_eq!(state.cycle_start, Some(date(2026, 9, 14)));
         assert!(state.done.is_empty());
         assert_eq!(state.completed_weeks, [date(2026, 9, 7)]);
+        assert_eq!(state.last_done, BTreeMap::from([("c".to_owned(), date(2026, 9, 8))]));
+        assert_eq!(state.last_completed, None);
         assert!(!state.roll_over(&at(16, 9, 0)));
     }
 
