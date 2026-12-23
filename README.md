@@ -81,8 +81,9 @@ so you see at a glance which steps matter this week.
 - The counts are looked up again when you come back to the window after installing something. Desktop
   apps counts again as soon as winget is through, even while its window stays open.
 - winget lists some upgrades that `winget upgrade --all` then skips, such as one whose new version comes
-  with another kind of installer. Whatever is still there once winget is through stays named under Desktop
-  apps but no longer counts, so the step can be ticked off. A newer version counts again.
+  with another kind of installer. Whatever is still there once winget is through without an error stays named
+  under Desktop apps but no longer counts, so the step can be ticked off. A newer version counts again. After an
+  upgrade that failed or was cancelled, everything still there keeps counting.
 
 ### Apps
 

@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -215,7 +216,6 @@ pub fn program_files_dir() -> PathBuf {
 /// \\?\Volume{…} name for VOLUME_NAME_GUID, or with its device for VOLUME_NAME_NT.
 pub fn final_path(file: &std::fs::File, volume: u32) -> io::Result<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
-    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW};
     let mut buffer = vec![0u16; 512];
     loop {
@@ -238,12 +238,53 @@ pub fn final_path(file: &std::fs::File, volume: u32) -> io::Result<PathBuf> {
     }
 }
 
-/// Whether a process is running a program it started, leaving out the host of its console window: for a
-/// console Update Check opened, whether the command typed or given to it is still going.
-pub fn runs_a_program(process_id: u32) -> bool {
-    each_process(|_, parent, name| {
-        parent == process_id && !["conhost.exe", "OpenConsole.exe"].iter().any(|host| same_name(name, host))
-    })
+/// Follows the programs a process starts, leaving out the host of its console window: for a console Update Check
+/// opened, the command given to it or typed into it.
+pub struct Programs {
+    process_id: u32,
+    /// The one running at the last look. It is held open, as its exit code is gone with it otherwise.
+    running: Option<(u32, Option<OwnedHandle>)>,
+    failed: bool,
+}
+
+impl Programs {
+    pub fn of(process_id: u32) -> Programs {
+        Programs { process_id, running: None, failed: false }
+    }
+
+    /// Whether one is running now, and whether one of those seen running ended with an error. One whose exit code
+    /// can't be read counts as an error too.
+    pub fn look(&mut self) -> (bool, bool) {
+        let mut now = None;
+        each_process(|id, parent, name| {
+            let host = || ["conhost.exe", "OpenConsole.exe"].iter().any(|host| same_name(name, host));
+            if parent == self.process_id && !host() {
+                now = Some(id);
+            }
+            now.is_some()
+        });
+        if self.running.as_ref().map(|(id, _)| *id) != now {
+            if let Some((_, process)) = self.running.take() {
+                self.failed |= process.as_ref().and_then(exit_code) != Some(0);
+            }
+            self.running = now.map(|id| (id, open_to_query(id)));
+        }
+        (now.is_some(), self.failed)
+    }
+}
+
+fn open_to_query(process_id: u32) -> Option<OwnedHandle> {
+    // SAFETY: Takes any process id. A null handle is handled below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+    // SAFETY: An open handle nothing else owns, which is closed with what is returned.
+    (!process.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(process) })
+}
+
+/// The code a process ended with, or 259 (STILL_ACTIVE) while it runs.
+fn exit_code(process: &OwnedHandle) -> Option<u32> {
+    let mut code = 0;
+    // SAFETY: The handle is open with the right this needs, and `code` is a local out-parameter.
+    (unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } != 0).then_some(code)
 }
 
 /// The ids of the processes of this session that run a program of the file name `name`, but not those of other
@@ -1209,26 +1250,20 @@ fn process_image(process_id: u32) -> Option<PathBuf> {
 /// MAX_PATH, so there is more room up to the longest path Windows has if that is too little.
 fn process_image_from(process_id: u32, mut room: usize) -> Option<PathBuf> {
     const LONGEST: usize = 32 * 1024;
-    // SAFETY: Takes any process id. A null handle is handled, and an open one is closed once below.
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
-    if process.is_null() {
-        return None;
-    }
-    let image = loop {
+    let process = open_to_query(process_id)?;
+    loop {
         let mut path = vec![0u16; room.clamp(1, LONGEST)];
         let mut length = path.len() as u32;
-        // SAFETY: `process` is open with the right this needs, and `length` is the buffer's size in u16s.
-        if unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length) } != 0 {
+        let handle = process.as_raw_handle();
+        // SAFETY: `handle` is open with the right this needs, and `length` is the buffer's size in u16s.
+        if unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length) } != 0 {
             break Some(PathBuf::from(String::from_utf16_lossy(&path[..length as usize])));
         }
         if last_error() != ERROR_INSUFFICIENT_BUFFER || path.len() >= LONGEST {
             break None;
         }
         room = path.len() * 4;
-    };
-    // SAFETY: `process` was opened above and isn't used after this.
-    unsafe { close_handle(process) };
-    image
+    }
 }
 
 /// Whether a program is this app: this very .exe or another copy or build of it, as they share one lock. A
@@ -1321,22 +1356,46 @@ pub fn window_height(designed: f32) -> f32 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_console_runs_a_program_until_its_command_ends() {
-        let mut console = Command::new(system32("cmd.exe"))
-            .raw_arg(format!(r#"/c "{}" -n 5 127.0.0.1 >nul"#, system32("ping.exe").display()))
+    /// What was seen of a program that runs in an open console for about 2 seconds and ends with `code`: whether it
+    /// ran and whether it failed.
+    fn seen_in_a_console(code: u32) -> (bool, bool) {
+        let (cmd, ping) = (system32("cmd.exe"), system32("ping.exe"));
+        let program = format!(r#""{}" /c "{} -n 3 127.0.0.1 >nul & exit {code}""#, cmd.display(), ping.display());
+        // The console stays open once the program is through, as with /k.
+        let mut console = Command::new(cmd)
+            .raw_arg(format!(r#"/c "{program} & pause >nul""#))
+            .stdin(Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .unwrap();
-        // On a busy machine cmd.exe can take a while to start ping.exe, which then runs for about 4 seconds.
+        let mut programs = Programs::of(console.id());
+        // On a busy machine the console can take a while to start it.
         let started = Instant::now();
-        let mut running = runs_a_program(console.id());
-        while !running && started.elapsed() < Duration::from_secs(4) {
+        let (mut ran, mut failed) = (false, false);
+        while started.elapsed() < Duration::from_secs(20) {
+            let (running, error) = programs.look();
+            failed |= error;
+            if ran && !running {
+                break;
+            }
+            ran |= running;
+            assert!(!running || !failed, "it hasn't ended yet");
             std::thread::sleep(Duration::from_millis(50));
-            running = runs_a_program(console.id());
         }
+        assert!(matches!(console.try_wait(), Ok(None)), "the console is still open");
+        console.kill().unwrap();
         console.wait().unwrap();
-        assert!(running, "cmd.exe ran ping.exe");
+        (ran, failed)
+    }
+
+    #[test]
+    fn a_console_runs_a_program_until_its_command_ends() {
+        assert_eq!(seen_in_a_console(0), (true, false));
+    }
+
+    #[test]
+    fn a_command_that_failed_is_told_from_one_that_worked() {
+        assert_eq!(seen_in_a_console(3), (true, true));
     }
 
     /// A copy of ping under a name of its own, so that nothing else running is touched.

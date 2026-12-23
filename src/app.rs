@@ -384,12 +384,22 @@ enum Action {
     AskTidy(Area, Vec<tidy::Item>, bool),
 }
 
+/// What a console is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seen {
+    open: bool,
+    /// Whether it runs a program.
+    running: bool,
+    /// Whether a program it ran ended with an error, as winget does when an upgrade failed or was cancelled. Those it
+    /// skips are none.
+    failed: bool,
+}
+
 /// A console a step's Open button started, such as the one running `winget upgrade --all`.
 struct Console {
     step: String,
-    /// Whether the console is still open, and whether it runs a program, looked at every second on a thread of
-    /// its own. None until that thread has looked.
-    watch: Watch<Option<(bool, bool)>>,
+    /// Looked at every second on a thread of its own. None until that thread has looked.
+    watch: Watch<Option<Seen>>,
     /// Whether the console has run a program, such as winget, since the step was last looked up again.
     busy: bool,
     rechecked: bool,
@@ -399,7 +409,7 @@ struct Console {
 
 impl Console {
     fn start(ctx: &egui::Context, step: &str, mut process: Child, before: Option<Vec<String>>) -> Console {
-        let id = process.id();
+        let mut programs = system::Programs::of(process.id());
         let mut looked = false;
         let watch = Watch::start(ctx, "console", CONSOLE_POLL, move || {
             // The first look, which the watch makes on the window's thread, is left to its own thread.
@@ -407,7 +417,8 @@ impl Console {
                 return None;
             }
             let open = matches!(process.try_wait(), Ok(None));
-            Some((open, open && system::runs_a_program(id)))
+            let (running, failed) = programs.look();
+            Some(Seen { open, running: open && running, failed })
         });
         Console { step: step.to_owned(), watch, busy: false, rechecked: false, before }
     }
@@ -669,17 +680,17 @@ impl App {
     fn poll_consoles(&mut self) {
         let mut done = Vec::new();
         self.consoles.retain_mut(|console| {
-            let Some(Some((open, runs_a_program))) = console.watch.changed() else { return true };
+            let Some(Some(Seen { open, running, failed })) = console.watch.changed() else { return true };
             // cmd.exe keeps the window open once the command is through, so the step is looked up again as soon
             // as the command ends, such as `winget upgrade --all`, and once more on closing if it hadn't ended.
-            if runs_a_program {
+            if running {
                 console.busy = true;
             } else if console.busy || (!open && !console.rechecked) {
                 console.busy = false;
                 console.rechecked = true;
-                // Only a command that ran to its end, not one whose window was closed on it, shows what it
-                // leaves alone.
-                done.push((console.step.clone(), console.before.take().filter(|_| open)));
+                // Only a command that ran to its end without an error shows what it leaves alone. What failed, was
+                // cancelled or had its window closed on it is still to be done.
+                done.push((console.step.clone(), console.before.take().filter(|_| open && !failed)));
             }
             open
         });
@@ -1674,7 +1685,8 @@ mod tests {
         let console = Console::start(&egui::Context::default(), "step", process, None);
         let mut seen = Vec::new();
         let started = Instant::now();
-        while seen.last() != Some(&(false, false)) && started.elapsed() < Duration::from_secs(15) {
+        let closed = Seen { open: false, running: false, failed: false };
+        while seen.last() != Some(&closed) && started.elapsed() < Duration::from_secs(15) {
             if let Some(Some(state)) = console.watch.changed() {
                 seen.push(state);
             }
@@ -1682,8 +1694,8 @@ mod tests {
         }
         // Open and running ping.exe, then closed. On a busy machine the first look can come before cmd.exe
         // has started ping.exe, so ping.exe runs for about 5 seconds and is seen at a later look.
-        assert!(seen.contains(&(true, true)), "{seen:?}");
-        assert_eq!(seen.last(), Some(&(false, false)), "{seen:?}");
+        assert!(seen.contains(&Seen { open: true, running: true, failed: false }), "{seen:?}");
+        assert_eq!(seen.last(), Some(&closed), "{seen:?}");
     }
 
     #[test]
