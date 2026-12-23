@@ -59,6 +59,8 @@ impl App {
     /// Something the tab shows may have been changed elsewhere, so the next visit looks again.
     pub(super) fn setup_changed(&mut self) {
         self.setup.looked_at = None;
+        // A look under way may have been before the change.
+        self.setup.again = self.setup.looking.is_some();
     }
 
     /// Coming back to the window on the tab looks again, as an app may have been installed in the meantime.
