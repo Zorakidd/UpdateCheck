@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui::{Id, Rect, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 
-use super::{Action, App, Console, Page, Tab, Task, finished};
+use super::{Action, App, Console, Dialog, Page, Tab, Task, finished};
 use crate::setup::{self, Found, Guide, Offer, Setting, Source, Tweak};
 use crate::sound::{Device, Kind};
 use crate::ui::{self, Look};
@@ -45,7 +45,7 @@ struct Made {
 #[derive(Default)]
 struct Clicked {
     set: Option<Tweak>,
-    choose: Option<(Kind, Device, &'static str)>,
+    choose: Option<(Kind, Vec<Device>, &'static str)>,
     toggle: Option<&'static str>,
     open: Option<String>,
 }
@@ -165,7 +165,7 @@ impl App {
                     offer.installed,
                     offer.name,
                     note,
-                    ("Download", Look::Quiet),
+                    (!offer.installed).then_some(("Download", Look::Quiet)),
                     true,
                 ) && let Source::Page(page) = &offer.source
                 {
@@ -182,7 +182,7 @@ impl App {
         let selected = &mut self.setup.selected;
         card_of(ui, apps, |ui, offer| {
             if offer.installed {
-                status_row(ui, Id::unique(("app", offer.key)), true, offer.name, "Installed", NO_BUTTON, false);
+                status_row(ui, Id::unique(("app", offer.key)), true, offer.name, "Installed", None, false);
                 return;
             }
             let mut on = selected.contains(offer.key);
@@ -203,12 +203,10 @@ impl App {
             let made = move || Made { title: tweak.title().to_owned(), ticks: None, result: tweak.set() };
             self.setup.setting = Some(Task::spawn(&self.ctx, "setting", made));
         }
-        if let Some((kind, device, key)) = choose {
-            let made = move || {
-                let result = setup::use_for_all(kind, &device);
-                Made { title: device.name, ticks: Some(key), result }
-            };
-            self.setup.setting = Some(Task::spawn(&self.ctx, "sound device", made));
+        if let Some((kind, devices, key)) = choose {
+            // Starts on the one in use, which is right for most.
+            let picked = devices.iter().position(|device| device.for_sound).unwrap_or(0);
+            self.push_dialog(Dialog::ChooseDevice { kind, devices, key, picked });
         }
         if let Some(target) = open {
             self.actions.push(Action::OpenForStep { target, step: SETUP });
@@ -219,6 +217,15 @@ impl App {
             }
             self.save();
         }
+    }
+
+    /// Makes the device the user picked the default, and ticks off that they did.
+    pub(super) fn use_device(&mut self, kind: Kind, device: Device, key: &'static str) {
+        let made = move || {
+            let result = setup::use_for_all(kind, &device);
+            Made { title: device.name, ticks: Some(key), result }
+        };
+        self.setup.setting = Some(Task::spawn(&self.ctx, "sound device", made));
     }
 
     /// The winget packages of the apps ticked and not installed, by name.
@@ -267,9 +274,6 @@ impl App {
     }
 }
 
-/// For a row that is always done.
-const NO_BUTTON: (&str, Look) = ("", Look::Quiet);
-
 /// A card with a row for each item.
 fn card_of<T>(ui: &mut Ui, items: &[T], mut row: impl FnMut(&mut Ui, &T)) {
     let p = ui::palette(ui.ctx());
@@ -290,63 +294,31 @@ fn setting_row(ui: &mut Ui, setting: &Setting, setup_done: &BTreeSet<String>, en
         Setting::Made(tweak, made) => {
             let id = Id::unique(("tweak", tweak.key()));
             let look = if tweak.only_opens() { Look::Quiet } else { Look::Secondary };
-            if status_row(ui, id, *made, tweak.title(), tweak.note(), (tweak.button(), look), enabled) {
+            let button = (!made).then_some((tweak.button(), look));
+            if status_row(ui, id, *made, tweak.title(), tweak.note(), button, enabled) {
                 clicked.set = Some(*tweak);
             }
         }
         Setting::ByHand(guide) => guide_row(ui, guide, setup_done.contains(guide.key), clicked),
         Setting::Sound(kind, devices) => {
-            let done = setting.is_done(setup_done);
-            sound_row(ui, *kind, devices, setting.key(), done, enabled, clicked);
+            let (key, done) = (setting.key(), setting.is_done(setup_done));
+            let title = match kind {
+                Kind::Speakers => "Headphones or speakers",
+                Kind::Microphones => "Microphone",
+            };
+            let used = setup::used_now(devices);
+            let note = if done || used.is_empty() { used } else { format!("Now {used}") };
+            // With only one there is nothing to choose.
+            let button = match done {
+                _ if devices.len() == 1 => None,
+                true => Some(("Change", Look::Quiet)),
+                false => Some(("Choose", Look::Secondary)),
+            };
+            if status_row(ui, Id::unique(key), done, title, &note, button, enabled) {
+                clicked.choose = Some((*kind, devices.clone(), key));
+            }
         }
     }
-}
-
-/// Asks which device is the main one. Once that is known, the row says which it is, and unticking it asks again.
-fn sound_row(
-    ui: &mut Ui,
-    kind: Kind,
-    devices: &[Device],
-    key: &'static str,
-    done: bool,
-    enabled: bool,
-    clicked: &mut Clicked,
-) {
-    let title = match kind {
-        Kind::Speakers => "Headphones or speakers",
-        Kind::Microphones => "Microphone",
-    };
-    if done {
-        let used = setup::used_now(devices);
-        if devices.len() == 1 {
-            status_row(ui, Id::unique(key), true, title, &used, NO_BUTTON, false);
-            return;
-        }
-        let mut on = true;
-        let (row, change) = ui::check_row_with_button(ui, &mut on, title, &used, Id::unique(key), "Change");
-        if row.clicked() || change.clicked() {
-            clicked.toggle = Some(key);
-        }
-        return;
-    }
-    let note = "Which one is yours? It becomes the default for sound and for calls, which Windows keeps apart.";
-    if ui::check_row(ui, &mut false, title, note).clicked() {
-        clicked.toggle = Some(key);
-    }
-    let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
-    for device in devices {
-        let (all, used) = match (device.for_sound, device.for_calls) {
-            (true, true) => (true, "Used now"),
-            (true, false) => (false, "Used for sound"),
-            (false, true) => (false, "Used for calls"),
-            (false, false) => (false, ""),
-        };
-        if ui::choice_row(ui, Id::unique((key, &device.id)), all, &device.name, used, enabled).clicked() {
-            clicked.choose = Some((kind, device.clone(), key));
-        }
-    }
-    ui.spacing_mut().item_spacing.y = spacing;
-    ui.add_space(4.0);
 }
 
 /// A row ticked off by hand, with a button that opens where it is done.
@@ -374,27 +346,37 @@ fn guide_row(ui: &mut Ui, guide: &Guide, done: bool, clicked: &mut Clicked) {
     }
 }
 
-/// A row with a box that ticks itself, in green, once what it is about is done, and a button at its right end
-/// while it isn't. Returns whether the button was clicked.
+/// What a device is used for now, beside its name.
+pub(super) fn use_text(device: &Device) -> &'static str {
+    match (device.for_sound, device.for_calls) {
+        (true, true) => "Used now",
+        (true, false) => "Used for sound",
+        (false, true) => "Used for calls",
+        (false, false) => "",
+    }
+}
+
+/// A row with a box that ticks itself, in green, once what it is about is done, and at its right end a button, if
+/// there is something to do. Returns whether that was clicked.
 fn status_row(
     ui: &mut Ui,
     id: Id,
     done: bool,
     title: &str,
     note: &str,
-    (button, look): (&str, Look),
+    button: Option<(&str, Look)>,
     enabled: bool,
 ) -> bool {
     let p = ui::palette(ui.ctx());
     let width = ui.available_width();
-    let size = ui::button_size(ui, button, look);
-    let room = if done { 0.0 } else { size.x + 16.0 };
+    let size = button.map(|(label, look)| ui::button_size(ui, label, look));
+    let room = size.map_or(0.0, |size| size.x + 16.0);
     let text_width = (width - ui::CHECK_SIZE - 12.0 - room).max(80.0);
     let painter = ui.painter().clone();
     let title_text = painter.layout(title.to_owned(), ui::regular(13.0), p.text, text_width);
     let note_text = (!note.is_empty()).then(|| painter.layout(note.to_owned(), ui::regular(12.0), p.muted, text_width));
     let texts_height = title_text.size().y + note_text.as_ref().map_or(0.0, |note| note.size().y + 1.0);
-    let height = texts_height.max(ui::CHECK_SIZE).max(if done { 0.0 } else { size.y });
+    let height = texts_height.max(ui::CHECK_SIZE).max(size.map_or(0.0, |size| size.y));
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, false, done, title));
     let top = rect.center().y - texts_height / 2.0;
@@ -408,9 +390,7 @@ fn status_row(
     if let Some(note) = note_text {
         painter.galley(pos2(left, top + title_height + 1.0), note, p.muted);
     }
-    if done {
-        return false;
-    }
+    let (Some((label, look)), Some(size)) = (button, size) else { return false };
     let place = Rect::from_min_size(pos2(rect.right() - size.x, rect.center().y - size.y / 2.0), size);
-    ui::button_at(ui, place, id, button, look, enabled).clicked()
+    ui::button_at(ui, place, id, label, look, enabled).clicked()
 }

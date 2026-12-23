@@ -33,7 +33,7 @@ use crate::pending::{self, PendingChecks, SharedSearch, Status};
 use crate::state::{self, Now, State, Step};
 use crate::tidy::{self, Area};
 use crate::ui::{self, Look};
-use crate::{applog, apps, autostart, changes, system};
+use crate::{applog, apps, autostart, changes, sound, system};
 
 use apps_tab::AppsPage;
 use changes_page::ChangesPage;
@@ -330,6 +330,13 @@ enum Dialog {
         items: Vec<tidy::Item>,
         on: bool,
     },
+    /// Which of the devices is the user's. `key` is ticked off on the Set up tab once they said.
+    ChooseDevice {
+        kind: sound::Kind,
+        devices: Vec<sound::Device>,
+        key: &'static str,
+        picked: usize,
+    },
 }
 
 /// What a dialog says and the buttons it has, from left to right.
@@ -342,6 +349,8 @@ struct DialogText {
     focus: usize,
     /// Under headings, what is said before something is done.
     points: Vec<tidy::Point>,
+    /// What there is to pick from: each with its name, a note, and whether it is picked.
+    choices: Vec<(String, &'static str, bool)>,
 }
 
 /// A change the page asked for while it was drawn, made once it is drawn.
@@ -1057,6 +1066,11 @@ impl App {
                     self.start_tidying(area, items, on);
                 }
             }
+            Dialog::ChooseDevice { kind, mut devices, key, picked } => {
+                if answer == Some(0) && picked < devices.len() {
+                    self.use_device(kind, devices.swap_remove(picked), key);
+                }
+            }
         }
     }
 
@@ -1239,6 +1253,7 @@ impl App {
         let frame = ui::card(p).inner_margin(Margin::same(24)).shadow(shadow);
         // As high as the window has room for, beside the title, the buttons and some of the page behind.
         let room = (ctx.content_rect().height() - 240.0).max(200.0);
+        let mut picks = None;
         let modal = egui::Modal::new(Id::unique("dialog")).frame(frame).show(ctx, |ui| {
             ui.set_width(380.0);
             ui::text(ui, &text.title, ui::bold(16.0), p.text);
@@ -1255,6 +1270,14 @@ impl App {
                     ui::text(ui, &point.label, ui::bold(12.0), color);
                     ui.add_space(1.0);
                     ui::text(ui, &point.text, ui::regular(13.0), p.text);
+                }
+                if !text.choices.is_empty() {
+                    ui.add_space(12.0);
+                }
+                for (index, (name, note, chosen)) in text.choices.iter().enumerate() {
+                    if ui::choice_row(ui, Id::unique(("choice", index)), *chosen, name, note).clicked() {
+                        picks = Some(index);
+                    }
                 }
             });
             ui.add_space(20.0);
@@ -1273,6 +1296,9 @@ impl App {
             });
             answer
         });
+        if let (Some(index), Some(Dialog::ChooseDevice { picked, .. })) = (picks, self.dialogs.front_mut()) {
+            *picked = index;
+        }
         let answer = match modal.inner {
             Some(index) => Some(index),
             None if modal.should_close() => None,
@@ -1548,6 +1574,24 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                     ("Cancel".to_owned(), Look::Secondary),
                 ],
                 focus: usize::from(lasting),
+                ..Default::default()
+            }
+        }
+        Dialog::ChooseDevice { kind, devices, picked, .. } => {
+            let (title, what) = match kind {
+                sound::Kind::Speakers => {
+                    ("Which headphones or speakers do you use?", "plays sound and calls through it")
+                }
+                sound::Kind::Microphones => ("Which microphone do you use?", "records with it, in calls too"),
+            };
+            let choice = |(index, device): (usize, &sound::Device)| {
+                (device.name.clone(), setup_tab::use_text(device), index == *picked)
+            };
+            DialogText {
+                title: title.to_owned(),
+                body: format!("Windows {what}. Undo is under Settings\u{a0}>\u{a0}Changes."),
+                buttons: vec![("Use this one".to_owned(), Look::Primary), ("Cancel".to_owned(), Look::Secondary)],
+                choices: devices.iter().enumerate().map(choice).collect(),
                 ..Default::default()
             }
         }
@@ -1860,6 +1904,27 @@ mod tests {
         assert_eq!(text.buttons[text.focus].0, "Cancel");
         let text = dialog_text(&Dialog::RemoveApps(Vec::new()), &settings);
         assert_eq!(text.buttons[text.focus].0, "Cancel");
+    }
+
+    #[test]
+    fn a_device_is_only_used_once_confirmed() {
+        let device = |name: &str, used| sound::Device {
+            id: format!("{{{name}}}"),
+            name: name.to_owned(),
+            for_sound: used,
+            for_calls: false,
+        };
+        let devices = vec![device("Monitor", false), device("Headset", true)];
+        let asked = |picked| Dialog::ChooseDevice {
+            kind: sound::Kind::Speakers,
+            devices: devices.clone(),
+            key: "main-speakers",
+            picked,
+        };
+        let text = dialog_text(&asked(0), &state::Settings::default());
+        assert_eq!(text.buttons[0].0, "Use this one");
+        // What is used now stays marked as that, whichever is picked.
+        assert_eq!(text.choices, [("Monitor".to_owned(), "", true), ("Headset".to_owned(), "Used for sound", false)]);
     }
 
     #[test]

@@ -154,8 +154,8 @@ rest you tick off yourself.
   for every account; the arrows are fully gone after you sign in again. With Delivery Optimization off, updates
   come only from Microsoft, and your PC sends none on to others.
   Windows keeps one device for sound and another for calls, as in Discord or Teams, which is why a call can
-  end up on the wrong one. Pick yours from the list and it becomes both. Tick the box instead to leave them as
-  they are, such as with a mixer that has a channel for each.
+  end up on the wrong one. **Choose** lists your devices, and **Use this one** makes the one you picked both.
+  Nothing changes before that. With a mixer that has a channel for each, leave them as they are.
 - **Apps**: Discord, Firefox in your Windows language, Spotify, Steam and Ubisoft Connect, plus Razer Synapse
   or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install
   selected** has winget install them one after another in a window of its own.

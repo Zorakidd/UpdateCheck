@@ -417,22 +417,21 @@ fn paint_check_row(
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// One of several to pick, in line with the texts of the check row above it, its circle filled if it is the one now.
-/// A note stands at its right end.
-pub fn choice_row(ui: &mut Ui, id: Id, chosen: bool, text: &str, note: &str, enabled: bool) -> Response {
-    const HEIGHT: f32 = 28.0;
+/// One of several to pick, its circle filled if it is the one picked. A note stands at its right end.
+pub fn choice_row(ui: &mut Ui, id: Id, chosen: bool, text: &str, note: &str) -> Response {
+    const HEIGHT: f32 = 34.0;
     const PADDING: f32 = 8.0;
     const CIRCLE: f32 = 7.0;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-    let rect = rect.with_min_x(rect.left() + CHECK_SIZE + 12.0 - PADDING);
-    let enabled = enabled && ui.is_enabled();
-    let response = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
-    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, chosen, text));
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), chosen, text));
     if ui.is_rect_visible(rect) {
         let p = palette(ui.ctx());
-        let hot = enabled && (response.hovered() || response.is_pointer_button_down_on());
+        let hot = response.hovered() || response.is_pointer_button_down_on();
         let painter = ui.painter();
-        if hot {
+        if chosen {
+            painter.rect_filled(rect, CornerRadius::same(8), p.accent_tint);
+        } else if hot {
             painter.rect_filled(rect, CornerRadius::same(8), p.subtle);
         }
         let circle = pos2(rect.left() + PADDING + CIRCLE, rect.center().y);
@@ -449,16 +448,18 @@ pub fn choice_row(ui: &mut Ui, id: Id, chosen: bool, text: &str, note: &str, ena
         }
         let left = circle.x + CIRCLE + 10.0;
         focus_ring(ui, rect, &response, 8);
-        let note = painter.layout_no_wrap(note.to_owned(), regular(12.0), p.muted);
+        // The muted color is too faint on the tint.
+        let note_color = if chosen { p.text } else { p.muted };
+        let note = painter.layout_no_wrap(note.to_owned(), regular(12.0), note_color);
         let room = rect.right() - PADDING - left - if note.is_empty() { 0.0 } else { note.size().x + 16.0 };
         let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), regular(13.0), p.text);
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         let name = painter.layout_job(job);
         let at = |galley: &egui::Galley, x: f32| pos2(x, rect.center().y - galley.size().y / 2.0);
         painter.galley(at(&name, left), name, p.text);
-        painter.galley(at(&note, rect.right() - PADDING - note.size().x), note, p.muted);
+        painter.galley(at(&note, rect.right() - PADDING - note.size().x), note, note_color);
     }
-    finish(response, enabled)
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// An on/off switch. `label` is what a screen reader says.
