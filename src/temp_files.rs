@@ -1,6 +1,6 @@
 //! The temporary files Free up space offers to delete: those in the account's temp folder that nothing has
-//! changed or opened for a day. Files an app still holds open can't be deleted and are left, and so are links,
-//! which may lead out of the folder.
+//! changed for a day, or opened, where Windows keeps track of that. Files an app still holds open can't be deleted
+//! and are left, and so are links, which may lead out of the folder.
 
 use std::fs::{self, File};
 use std::io;

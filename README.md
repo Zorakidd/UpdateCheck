@@ -72,7 +72,7 @@ so you see at a glance which steps matter this week.
   for a restart to finish installing them. Driver updates include firmware, which on many brand PCs means
   the BIOS. If Windows gives no clear answer, a step says nothing rather than guess.
 - **Free up space** says how much room is left on the drive Windows is on, and stands out below 20 GB, about
-  what Windows needs to install a new version of itself. **Clean up** deletes the temporary files nothing has used
+  what Windows needs to install a new version of itself. **Clean up** deletes the temporary files that haven't changed
   for a day, crash reports and VS Code's extension downloads older than a week, and what Spotify kept from playing.
   It lists all of it and asks first. Songs you downloaded in Spotify stay, and so do files an app still has open and
   the graphics that games prepare to start faster.
@@ -269,7 +269,7 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   installed twice). The logs are kept to about 1 MB and 256 KB, with the previous log beside each as `.log.1`. A
   checklist or list of changes that is damaged is kept beside the new one as `.bak`.
 - **Free up space.** Deletes for good, after a question, and only in these folders: what nothing has created, changed
-  or opened in the account's temp folder for a day, what hasn't changed for a week in `%LOCALAPPDATA%\CrashDumps`,
+  or, where Windows keeps track of that, opened in the account's temp folder for a day, what hasn't changed for a week in `%LOCALAPPDATA%\CrashDumps`,
   `%APPDATA%\Code\Crashpad\reports` and `%APPDATA%\Code\CachedExtensionVSIXs`, and, while Spotify is closed, its
   `Data` folder in `%LOCALAPPDATA%\Spotify` or in the Store app's `LocalCache\Spotify`. It doesn't follow links out of
   these folders, and leaves files alone that a program has open. The shader caches of games and graphics drivers are

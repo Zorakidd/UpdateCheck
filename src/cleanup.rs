@@ -324,7 +324,7 @@ fn temp_item(size: u64) -> Item {
         "What programs and installers left in your account's Temp folder.",
         size,
         Preview {
-            happens: "Deletes the temporary files nothing has used for a day. Files a program still has open stay."
+            happens: "Deletes the temporary files that haven't changed for a day. Files a program still has open stay."
                 .to_owned(),
             gain: "Programs make new ones when they need them.".to_owned(),
             ..deleted_for_good()
