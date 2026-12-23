@@ -482,7 +482,7 @@ impl App {
         let (title, text) = if removing {
             ("Removing apps\u{2026}".to_owned(), "Keep the window open until it is done.")
         } else if count == 0 {
-            ("Nothing selected".to_owned(), "Tick the apps you don't use. Only your account loses them.")
+            ("Nothing selected".to_owned(), "Tick what you don't use.")
         } else {
             let title = if count == 1 { "1 app selected".to_owned() } else { format!("{count} apps selected") };
             let pc = chosen.iter().filter(|app| app.part().is_some()).count();
