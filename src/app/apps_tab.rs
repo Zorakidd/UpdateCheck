@@ -505,8 +505,7 @@ impl App {
             let text = match count {
                 _ if pc == count => "For the whole PC, so Windows asks once for administrator rights.",
                 _ if pc > 0 => "Some are for the whole PC, so Windows asks once for administrator rights.",
-                1 if chosen[0].turns_off() => "Only your account is affected.",
-                _ => "Only your account loses them, and the Microsoft Store has them if you want one back.",
+                _ => "Only your account is affected. You are asked first, and told how to get it back.",
             };
             (title, text)
         };

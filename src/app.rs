@@ -1550,16 +1550,31 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                     false => format!("\u{2022} {}", app.name),
                 })
                 .collect();
-            let removed = apps.iter().filter(|app| app.is_package()).count();
+            let (retired, others): (Vec<_>, Vec<_>) =
+                apps.iter().filter(|app| app.is_package()).partition(|app| app.is_retired());
             let mut notes = Vec::new();
-            if removed > 0 {
-                let again = match (removed, removed == count) {
-                    (1, true) => "it",
-                    (_, true) => "them",
-                    (1, false) => "the removed app",
-                    _ => "the removed apps",
+            if !others.is_empty() {
+                let them = if others.len() == 1 { "it" } else { "them" };
+                let which = if retired.is_empty() { "removed" } else { "other" };
+                let again = match others.len() {
+                    all if all == count => them.to_owned(),
+                    1 => format!("the {which} app"),
+                    _ => format!("the {which} apps"),
                 };
-                notes.push(format!("You can install {again} again from the Microsoft Store at any time."));
+                notes.push(format!(
+                    "You can install {again} again from the Microsoft Store for as long as it offers {them}."
+                ));
+            }
+            if !retired.is_empty() {
+                let names: Vec<&str> = retired.iter().map(|app| app.name.as_str()).collect();
+                let (is, them) = if names.len() == 1 { ("is", "it") } else { ("are", "them") };
+                notes.insert(
+                    0,
+                    format!(
+                        "{} {is} retired, so you may not get {them} back: the Microsoft Store may no longer have {them}.",
+                        apps::and_list(&names)
+                    ),
+                );
             }
             if switches.contains(&apps::Switch::Ads) {
                 notes.push("Windows ads are turned off for your account only.".to_owned());
@@ -1812,6 +1827,26 @@ mod tests {
         assert_eq!(text.buttons[text.focus].0, "Cancel");
         let text = dialog_text(&Dialog::RemoveApps(Vec::new()), &settings);
         assert_eq!(text.buttons[text.focus].0, "Cancel");
+    }
+
+    #[test]
+    fn removing_apps_says_which_may_not_come_back() {
+        let settings = state::Settings::default();
+        let notes = |packages: &[&str]| {
+            let apps = packages.iter().map(|package| apps::App::listed(package)).collect();
+            let body = dialog_text(&Dialog::RemoveApps(apps), &settings).body;
+            body.split_once("\n\n").unwrap().1.to_owned()
+        };
+        let (weather, paint, cortana) = ("Microsoft.BingWeather", "Microsoft.MSPaint", "Microsoft.549981C3F5F10");
+        let store = |what: &str, them: &str| {
+            format!("You can install {what} again from the Microsoft Store for as long as it offers {them}.")
+        };
+        assert_eq!(notes(&[weather]), store("it", "it"));
+        assert_eq!(notes(&[weather, "Clipchamp.Clipchamp"]), store("them", "them"));
+        let gone = "Paint 3D is retired, so you may not get it back: the Microsoft Store may no longer have it.";
+        assert_eq!(notes(&[paint]), gone);
+        assert_eq!(notes(&[weather, paint]), format!("{gone} {}", store("the other app", "it")));
+        assert!(notes(&[paint, cortana]).starts_with("Paint 3D and Cortana are retired, so you may not get them back"));
     }
 
     #[test]

@@ -28,7 +28,8 @@ pub struct Known {
     pub package: &'static str,
     /// The app's name, or empty to use the name the package gives itself.
     pub name: &'static str,
-    /// Why someone might keep it; empty if hardly anyone does.
+    /// Why someone might keep it; empty if hardly anyone does. It starts with "Retired" for an app Microsoft gave up,
+    /// which the Microsoft Store may no longer have.
     pub note: &'static str,
     /// Whether "Select recommended" picks it: apps Microsoft has retired, trials, games and promotions.
     pub recommended: bool,
@@ -42,18 +43,18 @@ const RETIRED: &str = "Retired by Microsoft.";
 
 pub const CATALOG: &[Known] = &[
     // Retired, or almost never used.
-    app("Microsoft.3DBuilder", "3D Builder", "", true),
-    app("Microsoft.Microsoft3DViewer", "3D Viewer", "", true),
-    app("Microsoft.Print3D", "Print 3D", "", true),
-    app("Microsoft.MSPaint", "Paint 3D", "Not the normal Paint, which stays.", true),
+    app("Microsoft.3DBuilder", "3D Builder", RETIRED, true),
+    app("Microsoft.Microsoft3DViewer", "3D Viewer", RETIRED, true),
+    app("Microsoft.Print3D", "Print 3D", RETIRED, true),
+    app("Microsoft.MSPaint", "Paint 3D", "Retired. It isn't the normal Paint, which stays.", true),
     app("Microsoft.549981C3F5F10", "Cortana", RETIRED, true),
     app("Microsoft.BingNews", "Microsoft News", "", true),
     app("Microsoft.News", "Microsoft News", "", true),
     app("Microsoft.BingFinance", "MSN Money", "", true),
     app("Microsoft.BingSports", "MSN Sports", "", true),
-    app("Microsoft.BingTravel", "MSN Travel", "", true),
-    app("Microsoft.BingFoodAndDrink", "MSN Food & Drink", "", true),
-    app("Microsoft.BingHealthAndFitness", "MSN Health & Fitness", "", true),
+    app("Microsoft.BingTravel", "MSN Travel", RETIRED, true),
+    app("Microsoft.BingFoodAndDrink", "MSN Food & Drink", RETIRED, true),
+    app("Microsoft.BingHealthAndFitness", "MSN Health & Fitness", RETIRED, true),
     app("Microsoft.Getstarted", "Tips", "", true),
     app("Microsoft.MicrosoftOfficeHub", "Microsoft 365 (Office)", "Only a launcher. Installed Office apps stay.", true),
     app("Microsoft.MicrosoftSolitaireCollection", "Solitaire Collection", "", true),
@@ -239,6 +240,20 @@ impl App {
         }
     }
 
+    /// The entry for an installed app of the catalog.
+    #[cfg(test)]
+    pub fn listed(package: &str) -> App {
+        let known = known(package).unwrap();
+        App {
+            name: known.name.to_owned(),
+            note: known.note.to_owned(),
+            recommended: known.recommended,
+            package: package.to_owned(),
+            merged: Vec::new(),
+            removal: Removal::Packages(Vec::new()),
+        }
+    }
+
     /// Whether the app is turned off rather than removed.
     pub fn turns_off(&self) -> bool {
         match self.removal {
@@ -264,9 +279,14 @@ impl App {
         }
     }
 
-    /// Whether it is an app's packages, which the Microsoft Store has again.
+    /// Whether it is an app's packages, which are uninstalled.
     pub fn is_package(&self) -> bool {
         matches!(self.removal, Removal::Packages(_))
+    }
+
+    /// Whether Microsoft gave the app up, so that the Microsoft Store may no longer have it.
+    pub fn is_retired(&self) -> bool {
+        self.is_package() && self.note.starts_with("Retired")
     }
 
     /// Its package and those merged into it, any of which Ignore may have set it aside under.
@@ -847,7 +867,7 @@ pub fn remove(manager: &PackageManager, app: &App) -> Outcome {
         if !removed {
             return Outcome::NotRemoved(reason);
         }
-        note_removed(&format!("part of {}", app.name));
+        Uninstalled::default().add(&changes::journal(), &format!("part of {}", app.name));
         return Outcome::NotRemoved(format!("Part of it was removed. {reason}"));
     }
     if is_game_bar(&app.package) {
@@ -856,50 +876,63 @@ pub fn remove(manager: &PackageManager, app: &App) -> Outcome {
     if removed { Outcome::Removed } else { Outcome::AlreadyGone }
 }
 
-/// Writes down what was uninstalled, such as "Weather".
-fn note_removed(what: &str) {
-    changes::journal().note(
-        &format!("Removed {what}"),
-        "Uninstalled for your account, with what was saved in it.",
-        "Install it again from the Microsoft Store. What was saved only in it is gone.",
-    );
+/// The apps uninstalled in one go, which are one change. It is written down with the first and grows with each, so
+/// that what is gone is on the list even if Update Check ends before the last one.
+#[derive(Default)]
+struct Uninstalled {
+    names: Vec<String>,
+    entry: Option<u64>,
 }
 
-/// Remove the apps one after another, telling `progress` which one is next, and add what happened to the log.
+impl Uninstalled {
+    fn add(&mut self, journal: &changes::Journal, name: &str) {
+        self.names.push(name.to_owned());
+        let title = format!("Removed {}", and_list(&self.names));
+        if let Some(entry) = self.entry {
+            return journal.retitle(entry, &title);
+        }
+        let written = journal.begin(
+            &title,
+            "Uninstalled for your account, with what was saved there.",
+            Vec::new(),
+            Some("What the Microsoft Store still offers can be installed again from there. What was saved only here is gone."),
+        );
+        match written {
+            Ok(entry) => self.entry = Some(entry),
+            Err(error) => applog::warning("changes", format!("Couldn't write down {title:?}: {error}")),
+        }
+    }
+}
+
+/// Remove the apps one after another, telling `progress` which one is next, and add what happened to the log each time.
 /// The parts of the whole PC all go at the first of them, so Windows asks for administrator rights only once.
 pub fn remove_all(apps: &[App], progress: impl Fn(usize)) -> Vec<Outcome> {
     let manager = PackageManager::new()
         .map_err(|error| format!("Windows couldn't start removing apps. (error 0x{:08X})", error.code().0 as u32));
     let parts: Vec<Part> = apps.iter().filter_map(App::part).collect();
     let mut pc: Option<std::vec::IntoIter<Outcome>> = None;
-    let outcomes: Vec<Outcome> = apps
-        .iter()
-        .enumerate()
-        .map(|(index, app)| {
-            progress(index);
-            match (&manager, &app.removal) {
-                // Parts of Windows are turned off without the package manager.
-                (_, Removal::TurnOff { switch, startup }) => turn_off(*switch, startup),
-                (_, Removal::Pc(_)) => pc
-                    .get_or_insert_with(|| services::turn_off(&parts).into_iter())
-                    .next()
-                    .unwrap_or_else(|| Outcome::NotRemoved("Windows stopped before it got to it.".to_owned())),
-                (Ok(manager), Removal::Packages(_)) => remove(manager, app),
-                (Err(reason), Removal::Packages(_)) => Outcome::NotRemoved(reason.clone()),
-            }
-        })
-        .collect();
-    let removed: Vec<&str> = apps
-        .iter()
-        .zip(&outcomes)
-        .filter(|(app, outcome)| matches!(app.removal, Removal::Packages(_)) && **outcome == Outcome::Removed)
-        .map(|(app, _)| app.name.as_str())
-        .collect();
-    if !removed.is_empty() {
-        note_removed(&and_list(&removed));
+    let mut uninstalled = Uninstalled::default();
+    let mut outcomes = Vec::new();
+    start_log(&log_heading(chrono::Local::now().naive_local(), apps.len()));
+    for (index, app) in apps.iter().enumerate() {
+        progress(index);
+        let outcome = match (&manager, &app.removal) {
+            // Parts of Windows are turned off without the package manager.
+            (_, Removal::TurnOff { switch, startup }) => turn_off(*switch, startup),
+            (_, Removal::Pc(_)) => pc
+                .get_or_insert_with(|| services::turn_off(&parts).into_iter())
+                .next()
+                .unwrap_or_else(|| Outcome::NotRemoved("Windows stopped before it got to it.".to_owned())),
+            (Ok(manager), Removal::Packages(_)) => remove(manager, app),
+            (Err(reason), Removal::Packages(_)) => Outcome::NotRemoved(reason.clone()),
+        };
+        if app.is_package() && outcome == Outcome::Removed {
+            uninstalled.add(&changes::journal(), &app.name);
+        }
+        write_log(&log_line(app, &outcome));
+        outcomes.push(outcome);
     }
-    let now = chrono::Local::now().naive_local();
-    write_log(&log_text(now, apps, &outcomes));
+    write_log(&log_count(&outcomes));
     outcomes
 }
 
@@ -943,30 +976,36 @@ pub fn log_path() -> PathBuf {
 
 const LOG_LIMIT: u64 = 256 * 1024;
 
-/// One removal, as the log keeps it: a heading, a line per app and a count.
-pub fn log_text(when: NaiveDateTime, apps: &[App], outcomes: &[Outcome]) -> String {
-    let mut text = format!(
-        "=== {} · removing {} ===\n",
-        when.format("%Y-%m-%d %H:%M"),
-        if apps.len() == 1 { "1 app".to_owned() } else { format!("{} apps", apps.len()) }
-    );
-    let mut removed = 0;
-    for (app, outcome) in apps.iter().zip(outcomes) {
-        let (label, reason) = match outcome {
-            Outcome::Removed => ("Removed", String::new()),
-            Outcome::AlreadyGone => ("Already gone", String::new()),
-            Outcome::TurnedOff => ("Turned off", String::new()),
-            Outcome::RemovedAtRestart => ("At restart", String::new()),
-            Outcome::NotRemoved(reason) => ("Not removed", format!(": {reason}")),
-        };
-        if !matches!(outcome, Outcome::NotRemoved(_)) {
-            removed += 1;
-        }
-        text.push_str(&format!("{label:<13}{} ({}){reason}\n", app.name, app.package));
+// The log keeps a heading for each removal, a line per app and a count.
+
+fn log_heading(when: NaiveDateTime, apps: usize) -> String {
+    let apps = if apps == 1 { "1 app".to_owned() } else { format!("{apps} apps") };
+    format!("=== {} · removing {apps} ===\n", when.format("%Y-%m-%d %H:%M"))
+}
+
+fn log_line(app: &App, outcome: &Outcome) -> String {
+    let (label, reason) = match outcome {
+        Outcome::Removed => ("Removed", String::new()),
+        Outcome::AlreadyGone => ("Already gone", String::new()),
+        Outcome::TurnedOff => ("Turned off", String::new()),
+        Outcome::RemovedAtRestart => ("At restart", String::new()),
+        Outcome::NotRemoved(reason) => ("Not removed", format!(": {reason}")),
+    };
+    format!("{label:<13}{} ({}){reason}\n", app.name, app.package)
+}
+
+fn log_count(outcomes: &[Outcome]) -> String {
+    let failed = outcomes.iter().filter(|outcome| matches!(outcome, Outcome::NotRemoved(_))).count();
+    format!("{} removed, {failed} not removed\n\n", outcomes.len() - failed)
+}
+
+/// Writes the heading, in a new file once the old one is long.
+fn start_log(heading: &str) {
+    let path = log_path();
+    if !cfg!(test) && std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > LOG_LIMIT) {
+        let _ = std::fs::rename(&path, path.with_file_name("removed-apps.log.1"));
     }
-    let failed = outcomes.len() - removed;
-    text.push_str(&format!("{removed} removed, {failed} not removed\n\n"));
-    text
+    write_log(heading);
 }
 
 fn write_log(text: &str) {
@@ -976,9 +1015,6 @@ fn write_log(text: &str) {
     let path = log_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
-    }
-    if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > LOG_LIMIT) {
-        let _ = std::fs::rename(&path, path.with_file_name("removed-apps.log.1"));
     }
     let written = std::fs::OpenOptions::new()
         .create(true)
@@ -1265,14 +1301,40 @@ mod tests {
         ];
         let outcomes =
             [Outcome::Removed, Outcome::AlreadyGone, Outcome::NotRemoved(reason(PACKAGES_IN_USE, HRESULT(0), ""))];
+        let lines: String = apps.iter().zip(&outcomes).map(|(app, outcome)| log_line(app, outcome)).collect();
         assert_eq!(
-            log_text(when, &apps, &outcomes),
+            log_heading(when, apps.len()) + &lines + &log_count(&outcomes),
             "=== 2026-11-08 10:21 · removing 3 apps ===\n\
              Removed      Microsoft News (Microsoft.BingNews)\n\
              Already gone Tips (Microsoft.Getstarted)\n\
              Not removed  Solitaire Collection (Microsoft.MicrosoftSolitaireCollection): It is open. Close it and try again. (error 0x80073D02)\n\
              2 removed, 1 not removed\n\n"
         );
+    }
+
+    #[test]
+    fn each_app_is_written_down_as_soon_as_it_is_gone() {
+        let journal = changes::Journal(crate::state::tests::temp_dir("apps-uninstalled").join("changes.json"));
+        let mut uninstalled = Uninstalled::default();
+        for (name, title) in [
+            ("Weather", "Removed Weather"),
+            ("Clock", "Removed Weather and Clock"),
+            ("Tips", "Removed Weather, Clock and Tips"),
+        ] {
+            uninstalled.add(&journal, name);
+            let changes = journal.list().unwrap();
+            assert_eq!(changes.len(), 1, "one change for all of them");
+            assert_eq!(changes[0].title, title);
+        }
+    }
+
+    #[test]
+    fn apps_microsoft_gave_up_are_known_as_retired() {
+        let listed = App::listed;
+        for package in ["Microsoft.MSPaint", "Microsoft.Microsoft3DViewer", "Microsoft.XboxApp", "Microsoft.Wallet"] {
+            assert!(listed(package).is_retired(), "{package}");
+        }
+        assert!(!listed("Microsoft.BingWeather").is_retired());
     }
 
     #[test]

@@ -95,7 +95,8 @@ so you see at a glance which steps matter this week.
   battery are never offered. Streaming and social apps such as Netflix or TikTok are offered, but never
   picked for you.
 - **Remove selected** asks first, then removes the ticked apps for your account only. The Microsoft Store
-  has every one of them if you want one back.
+  has most of them if you want one back. It may no longer have those Microsoft has retired, such as Paint 3D;
+  the question names them.
 - **Windows ads** is part of Windows, so ticking it turns off instead, for your account only: ads, tips and
   suggested apps in Start, Settings and File Explorer, and the games Windows quietly installs, so the removed
   ones don't come back, as well as personalized ads in apps, your language list for websites and results from
