@@ -5,9 +5,9 @@
 use std::collections::HashMap;
 
 use eframe::egui;
-use egui::{CornerRadius, Id, Rect, Sense, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use egui::{Color32, CornerRadius, Id, Rect, Sense, StrokeKind, Ui, UiBuilder, pos2, vec2};
 
-use super::{Action, App, Dialog, Page, Task, button_row, finished};
+use super::{Action, App, Dialog, Page, Task, finished};
 use crate::tidy::{self, Area, Control, Group, Item};
 use crate::ui::{self, Look};
 use crate::{applog, cleanup, system};
@@ -165,28 +165,58 @@ impl App {
         }
     }
 
-    /// The Apps tab's way to what Windows notes down.
+    /// The Apps tab's way to what Windows notes down: a small button, and beside it what there is to do.
     pub(super) fn privacy_row(&mut self, ui: &mut Ui) {
         let area = Area::Privacy;
         let text = match self.found_in(area) {
-            None => "Looking\u{2026}".to_owned(),
+            None => String::new(),
             Some(Ok(items)) => tidy::privacy_line(items),
             Some(Err(_)) => "Couldn't look at it.".to_owned(),
         };
-        ui::card(ui::palette(ui.ctx())).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let id = Id::unique(("tidy", area));
-            if button_row(ui, id, area.title(), &text, "Open", Look::Secondary, true).clicked() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            if ui::button(ui, area.title(), Look::Secondary).clicked() {
                 self.actions.push(Action::Page(Page::Tidy(area)));
             }
+            ui::text(ui, text, ui::regular(12.0), ui::palette(ui.ctx()).muted);
         });
+    }
+
+    /// The top of an area's page. Privacy has the button for all that is recommended there, which stays when there
+    /// is nothing left for it to do, so nobody looks for it in vain.
+    pub(super) fn area_header(&mut self, ui: &mut Ui, area: Area) {
+        const LABEL: &str = "Turn off recommended";
+        self.sub_header(ui, area.title());
+        if area != Area::Privacy {
+            return;
+        }
+        let title = ui.min_rect();
+        let size = ui::button_size(ui, LABEL, Look::Primary);
+        // On the title's line, which is the last one so far.
+        let line = ui.painter().layout_no_wrap(area.title().to_owned(), ui::bold(26.0), Color32::WHITE).size().y;
+        let place = pos2(ui.max_rect().right() - size.x, title.bottom() - (line + size.y) / 2.0);
+        let items = self.recommended_in(area);
+        let enabled = !items.is_empty() && !self.tidying();
+        let id = Id::unique(("tidy-all", area));
+        if ui::button_at(ui, Rect::from_min_size(place, size), id, LABEL, Look::Primary, enabled).clicked() {
+            self.actions.push(Action::AskTidy(area, items, false));
+        }
+    }
+
+    /// What is still on in the area and recommended to turn off.
+    fn recommended_in(&self, area: Area) -> Vec<Item> {
+        let Some(Ok(items)) = self.found_in(area) else { return Vec::new() };
+        items.iter().filter(|item| item.recommended()).cloned().collect()
     }
 
     pub(super) fn area_page(&mut self, ui: &mut Ui, area: Area) {
         let p = ui::palette(ui.ctx());
         ui::text(ui, area.intro(), ui::regular(13.0), p.muted);
         ui.add_space(14.0);
-        if let Some(text) = self.tidied(area) {
+        let nothing_left =
+            area == Area::Privacy && matches!(self.found_in(area), Some(Ok(_))) && self.recommended_in(area).is_empty();
+        let done = self.tidied(area).or(nothing_left.then_some("Everything recommended is turned off."));
+        if let Some(text) = done {
             ui::text(ui, text, ui::bold(13.0), p.success_text);
             ui.add_space(12.0);
         }
@@ -203,21 +233,6 @@ impl App {
         };
         let enabled = self.tidy.running.is_none();
         let mut ask = None;
-        let together: Vec<Item> = items.iter().filter(|item| item.recommended()).cloned().collect();
-        if together.len() > 1 {
-            ui::card(p).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let title = format!("{} best turned off", together.len());
-                let button = if self.tidying_in(area) { "Turning off\u{2026}" } else { "Turn off all" };
-                let id = Id::unique(("tidy-all", area));
-                if button_row(ui, id, &title, "Together, or one by one below.", button, Look::Primary, enabled)
-                    .clicked()
-                {
-                    ask = Some((together, false));
-                }
-            });
-            ui.add_space(12.0);
-        }
         if items.is_empty() {
             ui::text(ui, "There is nothing here.", ui::regular(13.0), p.muted);
         }

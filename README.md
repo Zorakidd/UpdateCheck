@@ -127,8 +127,9 @@ so you see at a glance which steps matter this week.
 - **Ignore** keeps an app: it is no longer offered or counted.
 - **Turned off** and **Ignored** at the end of the tab open with a click. **Turn on** brings back Resume and
   the startup apps, and **Show again** offers an app you ignored once more.
-- **Privacy** opens a page with what Windows notes down about you or shows you unasked. What suits almost everyone
-  can be turned off in one go; the rest is your choice, with what speaks for and against it.
+- **Privacy** opens a page with what Windows notes down about you or shows you unasked. **Turn off
+  recommended** at the top turns off in one go what suits almost everyone; the rest is your choice, with what speaks
+  for and against it.
 - Nothing happens on the first click. A question says in plain words what happens, what it brings, what you lose
   and the way back, and marks in red what can't be undone. Virus protection, the firewall itself, security updates
   and drivers are never offered to be turned off.

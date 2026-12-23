@@ -1072,7 +1072,7 @@ impl App {
                 Page::Usb => self.sub_header(ui, "Reset a USB drive"),
                 Page::Devices => self.sub_header(ui, "Connected devices"),
                 Page::Changes => self.sub_header(ui, "Changes"),
-                Page::Tidy(area) => self.sub_header(ui, area.title()),
+                Page::Tidy(area) => self.area_header(ui, area),
             }
         });
     }

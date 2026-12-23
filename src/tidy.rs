@@ -84,7 +84,7 @@ impl Group {
 
     pub fn title(self) -> &'static str {
         match self {
-            Group::Off => "Best turned off",
+            Group::Off => "Recommended to turn off",
             Group::Choice => "Your choice",
             Group::Keep => "Better left on",
         }
@@ -143,8 +143,7 @@ pub fn look(area: Area) -> Result<Vec<Item>, String> {
 pub fn privacy_line(items: &[Item]) -> String {
     match items.iter().filter(|item| item.recommended()).count() {
         0 => "What Windows notes down about you or shows you unasked.".to_owned(),
-        1 => "1 thing is best turned off.".to_owned(),
-        recommended => format!("{recommended} things are best turned off."),
+        recommended => format!("{recommended} recommended to turn off."),
     }
 }
 
