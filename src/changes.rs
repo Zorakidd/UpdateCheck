@@ -220,39 +220,63 @@ pub fn journal() -> Journal {
     Journal(state::data_file().with_file_name("changes.json"))
 }
 
+/// What the file holds, oldest first.
+#[derive(Default)]
+struct Saved {
+    changes: Vec<Change>,
+    /// Entries another version wrote in a way this one can't read. They are not shown or guessed at, but stay in the
+    /// file, as they may be the only way back for that version.
+    unread: Vec<Value>,
+}
+
+fn id_of(entry: &Value) -> u64 {
+    entry.get("id").and_then(Value::as_u64).unwrap_or(0)
+}
+
+impl Saved {
+    fn next_id(&self) -> u64 {
+        let ids = self.changes.iter().map(|change| change.id).chain(self.unread.iter().map(id_of));
+        ids.max().unwrap_or(0).saturating_add(1)
+    }
+}
+
 impl Journal {
-    fn read(&self) -> io::Result<Vec<Change>> {
+    fn read(&self) -> io::Result<Saved> {
         let bytes = match std::fs::read(&self.0) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Saved::default()),
             Err(error) => return Err(error),
         };
-        let saved: Option<Map<String, Value>> = serde_json::from_slice(&bytes).ok();
-        let changes = saved.as_ref().and_then(|saved| saved.get("changes")).and_then(Value::as_array);
-        match changes {
-            // One a newer version wrote in a way this one can't read is left out, not guessed at.
-            Some(changes) => Ok(changes.iter().filter_map(Change::from_json).collect()),
-            None => {
-                // Damaged. It is kept beside the new one, for whoever can read more from it.
-                std::fs::rename(&self.0, self.0.with_extension("json.bak"))?;
-                Ok(Vec::new())
+        let file: Option<Map<String, Value>> = serde_json::from_slice(&bytes).ok();
+        let Some(Value::Array(entries)) = file.and_then(|mut file| file.remove("changes")) else {
+            // Damaged. It is kept beside the new one, for whoever can read more from it.
+            std::fs::rename(&self.0, self.0.with_extension("json.bak"))?;
+            return Ok(Saved::default());
+        };
+        let mut saved = Saved::default();
+        for entry in entries {
+            match Change::from_json(&entry) {
+                Some(change) => saved.changes.push(change),
+                None => saved.unread.push(entry),
             }
         }
+        Ok(saved)
     }
 
-    fn write(&self, mut changes: Vec<Change>) -> io::Result<()> {
+    fn write(&self, Saved { mut changes, unread }: Saved) -> io::Result<()> {
         while changes.len() > KEPT {
             let spent = changes.iter().position(|change| change.steps.is_empty() || change.undone.is_some());
             changes.remove(spent.unwrap_or(0));
         }
-        let changes: Vec<Value> = changes.iter().map(Change::to_json).collect();
-        state::save_json(&json!({ "changes": changes }), &self.0)
+        let mut entries: Vec<Value> = changes.iter().map(Change::to_json).chain(unread).collect();
+        entries.sort_by_key(id_of);
+        state::save_json(&json!({ "changes": entries }), &self.0)
     }
 
     /// The changes, newest first.
     pub fn list(&self) -> io::Result<Vec<Change>> {
         let _hold = hold();
-        let mut changes = self.read()?;
+        let mut changes = self.read()?.changes;
         changes.reverse();
         Ok(changes)
     }
@@ -260,10 +284,10 @@ impl Journal {
     /// Writes a change down before it is made, and returns its id.
     pub fn begin(&self, title: &str, detail: &str, steps: Vec<Step>, lasting: Option<&str>) -> io::Result<u64> {
         let _hold = hold();
-        let mut changes = self.read()?;
+        let mut saved = self.read()?;
         let at = state::local_now();
-        let id = changes.iter().map(|change| change.id + 1).max().unwrap_or(1);
-        changes.push(Change {
+        let id = saved.next_id();
+        saved.changes.push(Change {
             id,
             at,
             title: title.to_owned(),
@@ -272,7 +296,7 @@ impl Journal {
             lasting: lasting.map(str::to_owned),
             undone: None,
         });
-        self.write(changes)?;
+        self.write(saved)?;
         Ok(id)
     }
 
@@ -296,9 +320,9 @@ impl Journal {
 
     fn update(&self, change: impl FnOnce(&mut Vec<Change>)) {
         let _hold = hold();
-        let updated = self.read().and_then(|mut changes| {
-            change(&mut changes);
-            self.write(changes)
+        let updated = self.read().and_then(|mut saved| {
+            change(&mut saved.changes);
+            self.write(saved)
         });
         if let Err(error) = updated {
             applog::warning("changes", format!("Couldn't write the list of changes: {error}"));
@@ -428,7 +452,7 @@ impl Journal {
 }
 
 /// What is there now instead of what the steps were to bring about, without the places that hold what they held
-/// before. A step can end halfway, as when Windows makes the hibernation file but not in the size asked for.
+/// before. A place can also hold something else by now, set by Windows or another program in the meantime.
 fn what_changed(steps: &[Step]) -> Vec<Step> {
     let changed = |step: &Step| match step {
         // Removed or not, there is nothing between.
@@ -578,7 +602,7 @@ mod tests {
         assert!(!error.contains("undo"), "{error}");
         assert_eq!(journal.list().unwrap().len(), 1, "nothing changed, nothing to undo");
 
-        // Neither what it was nor what it was to be, as with a hibernation file that came out small.
+        // Neither what it was nor what it was to be, as when another program set it in the meantime.
         system::create_reg_dword(Hive::CurrentUser, &key.0, "A", 3).unwrap();
         let was = Some(RegData::dword(1));
         assert_eq!(what_changed(&[step(&key.0, was.clone(), 2)]), [step(&key.0, was, 3)]);
@@ -662,8 +686,32 @@ mod tests {
         };
         let mut changes = vec![change(1, vec![step.clone()]), change(2, Vec::new())];
         changes.extend((3..=KEPT as u64 + 1).map(|id| change(id, vec![step.clone()])));
-        journal.write(changes).unwrap();
-        let kept: Vec<u64> = journal.read().unwrap().iter().map(|change| change.id).collect();
+        journal.write(Saved { changes, unread: Vec::new() }).unwrap();
+        let kept: Vec<u64> = journal.read().unwrap().changes.iter().map(|change| change.id).collect();
         assert_eq!((kept.len(), kept[0], kept[1]), (KEPT, 1, 3));
+    }
+
+    #[test]
+    fn what_another_version_wrote_stays_in_the_file() {
+        let dir = temp_dir("changes-unread");
+        let journal = journal_in(&dir);
+        let first = journal.begin("One", "", Vec::new(), None).unwrap();
+        let newer = json!({
+            "id": first + 1,
+            "at": "2026-01-02T03:04:05+01:00",
+            "title": "Turned off something new",
+            "steps": [{ "something new": 1, "before": true, "after": false }],
+        });
+        let mut file: Value = serde_json::from_slice(&std::fs::read(&journal.0).unwrap()).unwrap();
+        file["changes"].as_array_mut().unwrap().push(newer.clone());
+        std::fs::write(&journal.0, file.to_string()).unwrap();
+
+        assert_eq!(journal.list().unwrap().len(), 1, "it isn't shown");
+        // Its id isn't given away again, and writing the list doesn't lose it.
+        assert_eq!(journal.begin("Three", "", Vec::new(), None).unwrap(), first + 2);
+        journal.forget(first);
+        let file: Value = serde_json::from_slice(&std::fs::read(&journal.0).unwrap()).unwrap();
+        assert_eq!(file["changes"][0], newer);
+        assert_eq!(file["changes"][1]["title"], "Three");
     }
 }
