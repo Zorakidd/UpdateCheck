@@ -829,7 +829,7 @@ pub fn remove(manager: &PackageManager, app: &App) -> Outcome {
             }
         }
     }
-    let mut removed = false;
+    let (mut removed, mut failed) = (false, None);
     for full_name in &full_names {
         match remove_package(manager, full_name) {
             Ok(()) => removed = true,
@@ -839,14 +839,30 @@ pub fn remove(manager: &PackageManager, app: &App) -> Outcome {
                     "apps",
                     format!("Couldn't remove {full_name}: 0x{:08X} {}", code.0 as u32, text.trim()),
                 );
-                return Outcome::NotRemoved(reason(code, extended, &text));
+                failed.get_or_insert_with(|| reason(code, extended, &text));
             }
         }
+    }
+    if let Some(reason) = failed {
+        if !removed {
+            return Outcome::NotRemoved(reason);
+        }
+        note_removed(&format!("part of {}", app.name));
+        return Outcome::NotRemoved(format!("Part of it was removed. {reason}"));
     }
     if is_game_bar(&app.package) {
         sync_game_bar_links(false);
     }
     if removed { Outcome::Removed } else { Outcome::AlreadyGone }
+}
+
+/// Writes down what was uninstalled, such as "Weather".
+fn note_removed(what: &str) {
+    changes::journal().note(
+        &format!("Removed {what}"),
+        "Uninstalled for your account, with what was saved in it.",
+        "Install it again from the Microsoft Store. What was saved only in it is gone.",
+    );
 }
 
 /// Remove the apps one after another, telling `progress` which one is next, and add what happened to the log.
@@ -880,11 +896,7 @@ pub fn remove_all(apps: &[App], progress: impl Fn(usize)) -> Vec<Outcome> {
         .map(|(app, _)| app.name.as_str())
         .collect();
     if !removed.is_empty() {
-        changes::journal().note(
-            &format!("Removed {}", and_list(&removed)),
-            "Uninstalled for your account, with what was saved in it.",
-            "Install it again from the Microsoft Store. What was saved only in it is gone.",
-        );
+        note_removed(&and_list(&removed));
     }
     let now = chrono::Local::now().naive_local();
     write_log(&log_text(now, apps, &outcomes));
