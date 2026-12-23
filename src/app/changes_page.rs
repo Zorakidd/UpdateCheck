@@ -6,6 +6,7 @@ use egui::{Id, Margin, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2}
 
 use super::{Action, App, Page, Task, finished};
 use crate::changes::{self, Change, Step, Undo};
+use crate::tidy::Area;
 use crate::ui::{self, Look};
 use crate::{applog, firewall, state};
 
@@ -82,6 +83,8 @@ impl App {
             self.changes.loading = None;
             self.load_changes();
             self.setup_changed();
+            // The checklist counts the firewall rules, and the Apps tab what Windows notes down.
+            self.look_again([Area::Firewall, Area::Privacy]);
             // The Apps tab says what is turned off.
             if self.apps_shown() {
                 self.start_scan();

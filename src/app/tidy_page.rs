@@ -53,6 +53,19 @@ impl App {
         }
     }
 
+    /// Looks again at those areas that were looked at before, as something else changed what is there.
+    pub(super) fn look_again(&mut self, areas: impl IntoIterator<Item = Area>) {
+        for area in areas {
+            // What was done there may be undone by now.
+            self.tidy.result.take_if(|(done, _)| *done == area);
+            if self.looked_at(area) {
+                // A look under way may have been before the change.
+                self.tidy.looking.remove(&area);
+                self.look_at(area);
+            }
+        }
+    }
+
     /// What was found for the checklist's own steps is out of date, and what programs had open may be free by now.
     pub(super) fn forget_what_the_steps_found(&mut self) {
         self.tidy.found.remove(&Area::Space);
