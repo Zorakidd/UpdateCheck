@@ -18,6 +18,9 @@ use crate::applog;
 /// change to or from daylight saving time doesn't move it.
 pub type Now = DateTime<FixedOffset>;
 
+/// The app was written after this day, so a clock that says an earlier one is wrong.
+const WRITTEN: NaiveDate = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+
 pub fn local_now() -> Now {
     Local::now().fixed_offset()
 }
@@ -171,6 +174,12 @@ impl Default for State {
     }
 }
 
+/// Whether a day that was written down is still to come, so the clock was wrong then or is now. A day ahead is only
+/// another time zone.
+fn is_to_come(day: NaiveDate, today: NaiveDate) -> bool {
+    day > today + Duration::days(1)
+}
+
 impl State {
     #[cfg(test)]
     pub fn with_steps(steps: Vec<Step>, settings: Settings) -> Self {
@@ -203,14 +212,13 @@ impl State {
     pub fn roll_over(&mut self, now: &Now) -> bool {
         let start = self.current_cycle_start(now);
         if let Some(current) = self.cycle_start {
-            // A week that is still to come began while the clock was wrong. It would hold back every new week until
-            // then. A day ahead is only another time zone.
-            let tomorrow = now.date_naive() + Duration::days(1);
-            if current > tomorrow {
-                self.completed_weeks.retain(|week| *week <= start);
-                // What was done then would count as done today until that day.
-                self.last_done.retain(|_, day| *day <= tomorrow);
-                self.last_completed = self.last_completed.filter(|when| when.date_naive() <= tomorrow);
+            if is_to_come(current, now.date_naive()) {
+                // The clock is wrong, as it can be after a flat battery until Windows has asked for the time.
+                if now.date_naive() < WRITTEN {
+                    return false;
+                }
+                // That week began while it was wrong, and would hold back every new one until then.
+                self.completed_weeks.retain(|week| *week != current);
             } else if start <= current {
                 return false;
             }
@@ -240,9 +248,19 @@ impl State {
                 let excess = self.completed_weeks.len().saturating_sub(WEEKS_KEPT);
                 self.completed_weeks.drain(..excess);
             }
-        } else if self.cycle_start.is_some() && self.completed_weeks.last() == self.cycle_start.as_ref() {
-            self.completed_weeks.pop();
+        } else if let Some(start) = self.cycle_start {
+            self.completed_weeks.retain(|week| *week != start);
         }
+    }
+
+    /// The day the step was last done.
+    pub fn done_on(&self, step_id: &str, today: NaiveDate) -> Option<NaiveDate> {
+        self.last_done.get(step_id).copied().filter(|day| !is_to_come(*day, today))
+    }
+
+    /// The day the whole checklist was last done.
+    pub fn completed_on(&self, today: NaiveDate) -> Option<NaiveDate> {
+        self.last_completed.map(|when| when.date_naive()).filter(|day| !is_to_come(*day, today))
     }
 
     /// How many weeks in a row were finished, counting this one once it is. Weeks are matched by the days
@@ -580,24 +598,38 @@ pub mod tests {
 
     #[test]
     fn a_week_begun_by_a_wrong_clock_ends_once_the_clock_is_right() {
+        let clock = |year| utc().with_ymd_and_hms(year, 1, 9, 12, 0, 0).unwrap();
+        let (wrong, right) = (clock(2040), clock(2030));
+        let today = right.date_naive();
         let mut state = make_state(0, 10);
-        state.completed_weeks = vec![date(2026, 9, 7)];
-        state.last_done.insert("c".to_owned(), date(2026, 9, 8));
-        // The clock says 2030, and the whole checklist is ticked off.
-        let wrong = Now::from(FixedOffset::east_opt(0).unwrap().with_ymd_and_hms(2030, 1, 9, 12, 0, 0).unwrap());
+        state.completed_weeks = vec![date(2029, 12, 31)];
+        state.last_done.insert("c".to_owned(), date(2030, 1, 1));
+        // The clock says 2040, and the whole checklist is ticked off.
         state.roll_over(&wrong);
         state.set_done("a", true, &wrong);
         state.set_done("b", true, &wrong);
         assert_eq!(state.completed_weeks.len(), 2);
-        assert_eq!(state.last_completed, Some(wrong));
 
-        assert!(state.roll_over(&at(16, 9, 0)));
-        assert_eq!(state.cycle_start, Some(date(2026, 9, 14)));
+        assert!(state.roll_over(&right));
+        assert_eq!(state.cycle_start, Some(date(2030, 1, 7)));
         assert!(state.done.is_empty());
-        assert_eq!(state.completed_weeks, [date(2026, 9, 7)]);
-        assert_eq!(state.last_done, BTreeMap::from([("c".to_owned(), date(2026, 9, 8))]));
-        assert_eq!(state.last_completed, None);
-        assert!(!state.roll_over(&at(16, 9, 0)));
+        assert_eq!(state.completed_weeks, [date(2029, 12, 31)]);
+        assert_eq!((state.done_on("a", today), state.completed_on(today)), (None, None));
+        assert_eq!(state.done_on("c", today), Some(date(2030, 1, 1)));
+        assert!(!state.roll_over(&right));
+    }
+
+    #[test]
+    fn a_clock_that_is_behind_costs_nothing() {
+        let mut state = make_state(0, 10);
+        state.roll_over(&at(16, 9, 0));
+        state.set_done("a", true, &at(16, 9, 0));
+        state.set_done("b", true, &at(16, 9, 0));
+        let before = state.clone();
+        assert!(!state.roll_over(&utc().with_ymd_and_hms(2020, 1, 1, 0, 5, 0).unwrap()));
+        assert_eq!(state, before);
+        assert!(!state.roll_over(&at(16, 9, 30)));
+        assert_eq!((state.is_complete(), state.streak(&at(16, 9, 30))), (true, 1));
     }
 
     #[test]

@@ -331,8 +331,8 @@ impl App {
                 None => parts.push(("checking\u{2026}".to_owned(), Tone::Plain)),
             }
         }
-        if let Some(date) = self.state.last_done.get(id) {
-            parts.push((format!("last done {}", ui::ago(*date, today)), Tone::Plain));
+        if let Some(date) = self.state.done_on(id, today) {
+            parts.push((format!("last done {}", ui::ago(date, today)), Tone::Plain));
         }
         parts
     }
@@ -361,8 +361,8 @@ impl App {
         if !step.detail.trim().is_empty() {
             lines.push(painter.layout(step.detail.trim().to_owned(), ui::regular(12.0), p.muted, full));
         }
-        if let Some(date) = self.state.last_done.get(&step.id) {
-            let text = format!("Last done {}", ui::ago(*date, today));
+        if let Some(date) = self.state.done_on(&step.id, today) {
+            let text = format!("Last done {}", ui::ago(date, today));
             lines.push(painter.layout(text, ui::regular(12.0), p.muted, full));
         }
         if cards.is_empty() {

@@ -1107,7 +1107,7 @@ impl App {
         let p = ui::palette(ui.ctx());
         let painter = ui.painter().clone();
         let today = state::local_now().date_naive();
-        let last = self.state.last_completed.map_or("Never".to_owned(), |when| ui::on(when.date_naive(), today));
+        let last = self.state.completed_on(today).map_or("Never".to_owned(), |day| ui::on(day, today));
         let last_label = painter.layout_no_wrap("Last full check".to_owned(), ui::regular(12.0), p.muted);
         let last_value = painter.layout_no_wrap(last, ui::bold(13.0), p.text);
         let width = ui.available_width();
