@@ -144,6 +144,17 @@ pub fn same_disk(a: &Disk, b: &Disk) -> bool {
     a.number == b.number && a.size == b.size && a.model == b.model && a.bus == b.bus && a.serial == b.serial
 }
 
+/// Whether both listings hold the same volumes, whatever files are on them. A card reader keeps its number, name and
+/// serial number when the card in it is swapped for another of the same size, which only this tells apart.
+pub fn same_volumes(a: &Disk, b: &Disk) -> bool {
+    let serials = |disk: &Disk| {
+        let mut serials: Vec<Option<u32>> = disk.volumes.iter().map(|volume| volume.serial).collect();
+        serials.sort_unstable();
+        serials
+    };
+    serials(a) == serials(b)
+}
+
 /// How much is stored on the drive, as far as Windows can read it.
 pub fn used(disk: &Disk) -> u64 {
     disk.volumes.iter().filter_map(|volume| volume.space).map(|(free, total)| total.saturating_sub(free)).sum()
@@ -255,7 +266,7 @@ pub fn reset(picked: &Disk, file_system: FileSystem, label: &str) -> Result<Rese
     let Some(protected) = protected() else {
         return Err(format!("{UNSURE}. {NOTHING_CHANGED}"));
     };
-    let still_there = hardware::disks().into_iter().find(|disk| same_disk(disk, picked));
+    let still_there = hardware::disks().into_iter().find(|disk| same_disk(disk, picked) && same_volumes(disk, picked));
     let Some(disk) = still_there.filter(|disk| is_candidate(disk, &protected)) else {
         return Err(format!("The drive isn't there anymore, or it changed. {NOTHING_CHANGED}"));
     };
@@ -264,11 +275,12 @@ pub fn reset(picked: &Disk, file_system: FileSystem, label: &str) -> Result<Rese
     }
     applog::info("usb", format!("Resetting disk {} ({}) as {}", disk.number, describe(&disk), file_system.name()));
     let make = |message_path: &Path| script(&disk, file_system, label, &protected.letters, message_path);
-    let (code, message) = match elevated::run("usb", Duration::from_secs(600), make) {
+    // However long it takes: a drive half set up can't be reset again, and unplugging it ends the script too.
+    let (code, message) = match elevated::run("usb", Duration::MAX, make) {
         Ok(Ran::Done(code, message)) => (code, message),
         Ok(Ran::Cancelled) => return Ok(ResetOutcome::Cancelled),
         Ok(Ran::TimedOut) => {
-            return Err("Resetting is taking unusually long. Leave the drive plugged in until its light stops \
+            return Err("Windows doesn't say whether the drive is done. Leave it plugged in until its light stops \
                         blinking, then look for it in File Explorer."
                 .to_owned());
         }
@@ -323,6 +335,7 @@ mod tests {
                 paths: vec![format!("{letter}\\")],
                 label: "My stick!".to_owned(),
                 file_system: "FAT32".to_owned(),
+                serial: Some(0x1234_ABCD),
                 space: Some((40_000_000_000, 61_000_000_000)),
             }],
         }
@@ -436,6 +449,31 @@ mod tests {
         assert!(same_disk(&stick("E:"), &later));
         let other = Disk { serial: "4C530002".to_owned(), ..stick("E:") };
         assert!(!same_disk(&stick("E:"), &other));
+        assert!(same_volumes(&stick("E:"), &later));
+    }
+
+    #[test]
+    fn another_card_of_the_same_size_in_the_reader_is_noticed() {
+        let mut other = stick("E:");
+        other.volumes[0].serial = Some(0x5678_ABCD);
+        assert!(same_disk(&stick("E:"), &other) && !same_volumes(&stick("E:"), &other));
+        // One Windows can't read, or without any volume.
+        other.volumes[0].serial = None;
+        assert!(!same_volumes(&stick("E:"), &other));
+        other.volumes.clear();
+        assert!(!same_volumes(&stick("E:"), &other) && same_volumes(&other, &other));
+    }
+
+    /// The longest names Windows allows for an account, with a serial number as long as they get.
+    #[test]
+    fn the_script_stays_short_enough_for_the_command_line() {
+        let disk = Disk { number: 63, serial: "0123456789ABCDEF".repeat(2), size: 1_999_999_999_999, ..stick("E:") };
+        let letters = ["C:".to_owned(), "D:".to_owned(), "E:".to_owned()];
+        let message =
+            Path::new(r"C:\Users\Twenty letters long1\AppData\Local\Temp\UpdateCheck-usb-0123456789abcdef.txt");
+        let label = "An NTFS label of 32 letters here";
+        let text = script(&disk, FileSystem::Ntfs, label, &letters, message);
+        assert!(text.len() <= elevated::LONGEST_SCRIPT, "{} characters", text.len());
     }
 
     #[test]

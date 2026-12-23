@@ -1073,6 +1073,7 @@ mod tests {
             paths: if path.is_empty() { Vec::new() } else { vec![path.to_owned()] },
             label: label.to_owned(),
             file_system: "NTFS".to_owned(),
+            serial: None,
             space,
         };
         let disks = [

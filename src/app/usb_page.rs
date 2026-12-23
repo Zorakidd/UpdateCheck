@@ -2,7 +2,7 @@
 //! then confirm twice that what is on it may go. Only drives that can be reset are offered, and the reset looks
 //! the drive up again before it erases anything.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{
@@ -11,13 +11,16 @@ use egui::{
 
 use super::checklist::capitalized;
 use super::{Action, App, Page, Task, Watch, finished};
-use crate::hardware::Disk;
+use crate::hardware::{self, Disk};
 use crate::ui::{self, Look};
 use crate::usb::{self, FileSystem, ResetOutcome};
 use crate::{applog, system};
 
 /// How often the page looks whether a drive was plugged in or out.
 const POLL: Duration = Duration::from_secs(1);
+/// How long a reset may take before the page says it is unusual. It is a matter of seconds for a drive that works.
+const TOO_LONG: Duration = Duration::from_secs(600);
+const COULD_NOT: &str = "Couldn't reset the drive";
 /// What has to be typed before a drive is erased.
 const CONFIRM_WORD: &str = "ERASE";
 /// Where a drive's text begins, right of its round button.
@@ -28,8 +31,8 @@ pub(super) struct UsbPage {
     /// Why no drive is offered, when that isn't for want of one plugged in.
     unsure: Option<String>,
     loading: Option<Task<Result<Vec<Disk>, String>>>,
-    /// Whether a drive was plugged in or out, while the page is open: see `drive_signal`.
-    watch: Option<Watch<(u32, u32)>>,
+    /// Whether a drive was plugged in or out, while the page is open: see `drive_reader`.
+    watch: Option<Watch<(u32, u32, u32)>>,
     picked: Option<Disk>,
     file_system: FileSystem,
     name: String,
@@ -37,7 +40,11 @@ pub(super) struct UsbPage {
     copied: bool,
     typed: String,
     reset: Option<Task<Result<ResetOutcome, String>>>,
+    /// When the reset was started.
+    since: Instant,
     result: Option<Result<ResetOutcome, String>>,
+    /// Whether the page has shown the result, which then goes away with the next visit.
+    seen: bool,
 }
 
 impl UsbPage {
@@ -53,7 +60,9 @@ impl UsbPage {
             copied: false,
             typed: String::new(),
             reset: None,
+            since: Instant::now(),
             result: None,
+            seen: false,
         }
     }
 
@@ -67,11 +76,64 @@ impl UsbPage {
         self.copied = false;
         self.typed.clear();
     }
+
+    /// Takes over what is plugged in now. What was picked stays picked if it is still there, but is to be confirmed
+    /// again if it holds something else than before, as with another card in the same reader.
+    fn listed(&mut self, drives: Vec<Disk>) {
+        if let Some(picked) = &self.picked {
+            match drives.iter().find(|disk| usb::same_disk(picked, disk)) {
+                Some(disk) => {
+                    if !usb::same_volumes(picked, disk) {
+                        self.unconfirm();
+                    }
+                    // Its files may have changed, which the page says.
+                    self.picked = Some(disk.clone());
+                }
+                None => self.pick(None),
+            }
+        }
+        self.drives = Some(drives);
+    }
 }
 
-/// Changes when a drive is plugged in or out, cheaply enough to ask every second: the drive letters in use,
-/// and the length of the list of disks Windows has, which also covers a drive without a letter, as a broken
-/// stick often is. Neither touches a disk, so neither wakes a sleeping hard drive.
+/// Reads what changes when a drive is plugged in or out or a card goes into a reader, cheaply enough for every
+/// second: `drive_signal`, and how often a card was changed. The first call leaves out the cards, as the window
+/// waits for it, and a broken stick can take seconds to answer.
+fn drive_reader() -> impl FnMut() -> (u32, u32, u32) {
+    let mut first = true;
+    let mut cards = None;
+    let mut changes = 0;
+    move || {
+        let (letters, disks) = drive_signal();
+        if !std::mem::take(&mut first) {
+            let now = card_signal(letters);
+            if cards.as_ref().is_some_and(|before| *before != now) {
+                changes += 1;
+            }
+            cards = Some(now);
+        }
+        (letters, disks, changes)
+    }
+}
+
+/// For each drive that takes cards, or is a stick, how often Windows saw what is in it change; None while it is
+/// empty. Only such drives are asked, as a hard drive could wake up from it.
+fn card_signal(letters: u32) -> Vec<(char, Option<u32>)> {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows_sys::Win32::System::WindowsProgramming::DRIVE_REMOVABLE;
+    ('A'..='Z')
+        .enumerate()
+        .filter(|(index, _)| letters & (1 << index) != 0)
+        .map(|(_, letter)| letter)
+        // SAFETY: The path ends with a zero and lives through the call.
+        .filter(|letter| unsafe { GetDriveTypeW(system::wide(format!("{letter}:\\")).as_ptr()) } == DRIVE_REMOVABLE)
+        .map(|letter| (letter, hardware::media_changes(letter)))
+        .collect()
+}
+
+/// Changes when a drive is plugged in or out: the drive letters in use, and the length of the list of disks Windows
+/// has, which also covers a drive without a letter, as a broken stick often is. Neither touches a disk, so neither
+/// wakes a sleeping hard drive.
 fn drive_signal() -> (u32, u32) {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
         CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW, CR_SUCCESS,
@@ -112,13 +174,14 @@ fn erase_text(disk: &Disk) -> String {
 
 impl App {
     pub(super) fn usb_visited(&mut self) {
-        if self.usb.reset.is_none() {
+        // One that came while another page was open is still to be shown.
+        if self.usb.reset.is_none() && self.usb.seen {
             self.usb.result = None;
         }
         // Coming back is a new start: the drive may hold new files since, so it is confirmed again.
         self.usb.unconfirm();
         // Started before the drives are listed, so nothing plugged in meanwhile is missed.
-        self.usb.watch = Some(Watch::start(&self.ctx, "usb-watch", POLL, drive_signal));
+        self.usb.watch = Some(Watch::start(&self.ctx, "usb-watch", POLL, drive_reader()));
         self.load_drives();
     }
 
@@ -155,8 +218,10 @@ impl App {
         }
     }
 
+    /// Whether a drive is being reset that is worth waiting for. One that takes far too long may never end, and the
+    /// window can then be closed.
     pub(super) fn resetting_drive(&self) -> bool {
-        self.usb.reset.is_some()
+        self.usb.reset.is_some() && self.usb.since.elapsed() < TOO_LONG
     }
 
     pub(super) fn collect_usb(&mut self) {
@@ -167,15 +232,7 @@ impl App {
             });
             let page = &mut self.usb;
             page.unsure = drives.as_ref().err().cloned();
-            let drives = drives.unwrap_or_default();
-            let still = page.picked.as_ref().and_then(|picked| drives.iter().find(|disk| usb::same_disk(picked, disk)));
-            match still {
-                // Its files may have changed, which the page says.
-                Some(disk) => page.picked = Some(disk.clone()),
-                None if page.picked.is_some() => page.pick(None),
-                None => {}
-            }
-            page.drives = Some(drives);
+            page.listed(drives.unwrap_or_default());
         }
         if let Some(result) = finished(&mut self.usb.reset) {
             let result = result.unwrap_or_else(|| {
@@ -188,7 +245,13 @@ impl App {
                 page.name.clear();
             }
             page.pick(None);
+            page.seen = false;
+            // Nobody would look for a failure on a page they left.
+            let failure = result.as_ref().err().filter(|_| self.page != Page::Usb).cloned();
             page.result = Some(result);
+            if let Some(failure) = failure {
+                self.message(COULD_NOT, &failure);
+            }
             self.load_drives();
         }
     }
@@ -200,12 +263,20 @@ impl App {
         ui::text(ui, intro, ui::regular(13.0), p.muted);
         ui.add_space(14.0);
         if self.usb.reset.is_some() {
+            let left = TOO_LONG.saturating_sub(self.usb.since.elapsed());
+            if !left.is_zero() {
+                ui.ctx().request_repaint_after(left);
+            }
             ui::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui::text(ui, "Resetting the drive\u{2026}", ui::bold(15.0), p.text);
                 ui.add_space(2.0);
-                let text =
-                    "Windows asks for administrator permission first. Don't unplug the drive until this is done.";
+                let text = if left.is_zero() {
+                    "This is taking unusually long. If the drive has a light, wait until it stops blinking. Then unplug \
+                     the drive, plug it in again and reset it once more."
+                } else {
+                    "Windows asks for administrator permission first. Don't unplug the drive until this is done."
+                };
                 ui::text(ui, text, ui::regular(12.0), p.muted);
             });
             return;
@@ -220,6 +291,7 @@ impl App {
     fn usb_result(&mut self, ui: &mut Ui) {
         let p = ui::palette(ui.ctx());
         let Some(result) = &self.usb.result else { return };
+        self.usb.seen = true;
         let mut open = None;
         ui::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -250,7 +322,7 @@ impl App {
                     "Windows didn't get administrator rights, which resetting a drive needs.".to_owned(),
                     p.text,
                 ),
-                Err(error) => ("Couldn't reset the drive", error.clone(), p.danger),
+                Err(error) => (COULD_NOT, error.clone(), p.danger),
             };
             ui::text(ui, title, ui::bold(14.0), color);
             ui.add_space(2.0);
@@ -364,6 +436,7 @@ impl App {
             let label = label_for(&self.usb.name, disk, file_system);
             let disk = disk.clone();
             self.usb.result = None;
+            self.usb.since = Instant::now();
             self.usb.reset = Some(Task::spawn(&self.ctx, "usb reset", move || usb::reset(&disk, file_system, &label)));
         }
     }
@@ -424,9 +497,44 @@ mod tests {
                 paths: vec!["E:\\".to_owned()],
                 label: "Photos".to_owned(),
                 file_system: "exFAT".to_owned(),
+                serial: Some(1),
                 space: Some((51_530_000_000, 61_530_000_000)),
             }],
         }
+    }
+
+    #[test]
+    fn another_card_in_the_reader_is_to_be_confirmed_again() {
+        let confirmed = || {
+            let mut page = UsbPage::new();
+            page.pick(Some(stick()));
+            page.copied = true;
+            page.typed = CONFIRM_WORD.to_owned();
+            page
+        };
+        let mut page = confirmed();
+        let mut later = stick();
+        later.volumes[0].space = Some((1_000, 61_530_000_000));
+        page.listed(vec![later.clone()]);
+        assert!(page.copied && page.typed == CONFIRM_WORD && page.picked == Some(later));
+
+        let mut other = stick();
+        other.volumes[0].serial = Some(2);
+        page.listed(vec![other.clone()]);
+        assert!(!page.copied && page.typed.is_empty() && page.picked == Some(other));
+
+        let mut page = confirmed();
+        page.listed(Vec::new());
+        assert!(!page.copied && page.typed.is_empty() && page.picked.is_none());
+    }
+
+    #[test]
+    fn looking_for_changed_cards_changes_nothing_itself() {
+        let mut read = drive_reader();
+        let first = read();
+        // Others may plug something in while this runs, but hardly three times in a row.
+        assert!((0..3).any(|_| read() == first && read() == first));
+        assert_eq!(card_signal(0), []);
     }
 
     #[test]

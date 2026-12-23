@@ -423,6 +423,8 @@ pub struct Volume {
     pub paths: Vec<String>,
     pub label: String,
     pub file_system: String,
+    /// The number it was given when it was formatted, if Windows can read the volume.
+    pub serial: Option<u32>,
     /// Free and total bytes, if Windows can read the volume.
     pub space: Option<(u64, u64)>,
 }
@@ -692,19 +694,29 @@ fn volume_paths(name: &[u16], room: usize) -> Vec<String> {
     Vec::new()
 }
 
+/// How often Windows saw the card or disk in this drive change, or None if nothing is in it. Asked without reading
+/// anything from it.
+pub fn media_changes(letter: char) -> Option<u32> {
+    use windows_sys::Win32::System::Ioctl::IOCTL_STORAGE_CHECK_VERIFY2;
+    let mut count = [0u8; 4];
+    let returned = control(&open_device(&format!(r"\\.\{letter}:"))?, IOCTL_STORAGE_CHECK_VERIFY2, &[], &mut count)?;
+    Some(if returned == count.len() { u32::from_le_bytes(count) } else { 0 })
+}
+
 fn volume(path: &str) -> Volume {
     let path_text = wide(path);
     let paths = volume_paths(&path_text, 1024);
     let mut label = [0u16; 261];
     let mut file_system = [0u16; 261];
-    // SAFETY: The name ends with a zero, both buffers are as long as the lengths passed in UTF-16 units, and the
-    // fields not wanted are null, which is allowed.
+    let mut serial = 0u32;
+    // SAFETY: The name ends with a zero, both buffers are as long as the lengths passed in UTF-16 units, the serial
+    // number is a local u32, and the fields not wanted are null, which is allowed.
     let read = unsafe {
         GetVolumeInformationW(
             path_text.as_ptr(),
             label.as_mut_ptr(),
             label.len() as u32,
-            null_mut(),
+            &mut serial,
             null_mut(),
             null_mut(),
             file_system.as_mut_ptr(),
@@ -715,6 +727,7 @@ fn volume(path: &str) -> Volume {
         paths,
         label: if read { from_wide(&label) } else { String::new() },
         file_system: if read { from_wide(&file_system) } else { String::new() },
+        serial: read.then_some(serial),
         space: if read { system::disk_space(path) } else { None },
     }
 }
