@@ -44,6 +44,8 @@ pub const VERSION: &str = env!("UPDATE_CHECK_VERSION");
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const POLICY_KEY: &str = r"SOFTWARE\Policies\UpdateCheck";
 const INSTANCE_MUTEX: &str = r"Local\UpdateCheck.SingleInstance";
+/// A copy in a sandbox runs beside the real one.
+const SANDBOX_MUTEX: &str = r"Local\UpdateCheck.Sandbox";
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
@@ -1203,7 +1205,7 @@ impl Drop for InstanceLock {
 
 /// The lock that keeps a second copy of the app from opening, or None if another copy holds it.
 pub fn claim_single_instance() -> Option<InstanceLock> {
-    claim(INSTANCE_MUTEX)
+    claim(if crate::sandbox::on() { SANDBOX_MUTEX } else { INSTANCE_MUTEX })
 }
 
 fn claim(name: &str) -> Option<InstanceLock> {
