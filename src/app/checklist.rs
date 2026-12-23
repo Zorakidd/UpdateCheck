@@ -134,9 +134,11 @@ impl App {
             }
             state::STORAGE_STEP => match &self.storage {
                 Some((_, free, _)) if *free < LOW_SPACE => Status::Pending(1),
-                Some(_) if self.found_in(Area::Space).is_some() && !self.tidying_in(Area::Space) => {
-                    found(self.to_clean_up(Area::Space).is_empty())
-                }
+                Some(_) if !self.tidying_in(Area::Space) => match self.found_in(Area::Space) {
+                    Some(Ok(_)) => found(self.to_clean_up(Area::Space).is_empty()),
+                    Some(Err(_)) => Status::CheckFailed,
+                    None => Status::Checking,
+                },
                 _ => Status::Checking,
             },
             state::APPS_STEP => match self.apps_meta() {
