@@ -291,7 +291,7 @@ fn separator(ui: &mut Ui) {
 fn item_row(ui: &mut Ui, item: &Item, enabled: bool) -> bool {
     const OPEN: &str = "Open";
     let size = match item.control {
-        Control::Open(_) => ui::button_size(ui, OPEN, Look::Secondary),
+        Control::Open(_) => ui::button_size(ui, OPEN, Look::Quiet),
         _ => vec2(40.0, 22.0),
     };
     let p = ui::palette(ui.ctx());
@@ -321,7 +321,7 @@ fn item_row(ui: &mut Ui, item: &Item, enabled: bool) -> bool {
     match item.control {
         Control::Open(_) => {
             let id = Id::unique(("tidy-open", &item.id));
-            ui::button_at(ui, place, id, OPEN, Look::Secondary, enabled).clicked()
+            ui::button_at(ui, place, id, OPEN, Look::Quiet, enabled).clicked()
         }
         Control::Switch(on) => {
             let mut child = ui.new_child(UiBuilder::new().max_rect(place).id_salt(("tidy-switch", &item.id)));

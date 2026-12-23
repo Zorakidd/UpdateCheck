@@ -243,9 +243,9 @@ impl App {
     fn step_row(&mut self, ui: &mut Ui, index: usize, count: usize, step: &Step) {
         let p = ui::palette(ui.ctx());
         let width = ui.available_width();
-        let arrow = vec2(30.0, 30.0);
-        let remove = ui::button_size(ui, "Remove", Look::Secondary);
-        let buttons = arrow.x * 2.0 + remove.x + 12.0;
+        let remove = ui::button_size(ui, "Remove", Look::Quiet);
+        let arrow = vec2(remove.y, remove.y);
+        let buttons = arrow.x * 2.0 + remove.x + 4.0;
         let text_width = (width - buttons - 16.0).max(80.0);
         let painter = ui.painter().clone();
         let title = painter.layout(step.title.clone(), ui::bold(14.0), p.text, text_width);
@@ -269,18 +269,18 @@ impl App {
         let middle = rect.center().y;
         let place = Rect::from_min_size(pos2(x, middle - remove.y / 2.0), remove);
         let id = ui.scope_id().with(("step", &step.id));
-        if ui::button_at(ui, place, id.with("remove"), "Remove", Look::Secondary, true).clicked() {
+        if ui::button_at(ui, place, id.with("remove"), "Remove", Look::Quiet, true).clicked() {
             self.actions.push(Action::RemoveStep(index));
         }
-        x -= 6.0 + arrow.x;
+        x -= 2.0 + arrow.x;
         let down = Rect::from_min_size(pos2(x, middle - arrow.y / 2.0), arrow);
-        let response = ui::button_at(ui, down, id.with("down"), "\u{2193}", Look::Secondary, index + 1 < count);
+        let response = ui::button_at(ui, down, id.with("down"), "\u{2193}", Look::Quiet, index + 1 < count);
         if response.on_hover_text("Move down").clicked() {
             self.actions.push(Action::MoveStep { from: index, to: index + 1 });
         }
-        x -= 6.0 + arrow.x;
+        x -= 2.0 + arrow.x;
         let up = Rect::from_min_size(pos2(x, middle - arrow.y / 2.0), arrow);
-        let response = ui::button_at(ui, up, id.with("up"), "\u{2191}", Look::Secondary, index > 0);
+        let response = ui::button_at(ui, up, id.with("up"), "\u{2191}", Look::Quiet, index > 0);
         if response.on_hover_text("Move up").clicked() {
             self.actions.push(Action::MoveStep { from: index, to: index - 1 });
         }
@@ -467,7 +467,7 @@ impl App {
                 "Reset a USB drive",
                 text,
                 "Open",
-                Look::Secondary,
+                Look::Quiet,
                 true,
             )
             .clicked();
@@ -476,7 +476,7 @@ impl App {
             ui.add_space(8.0);
             let text = "What Update Check changed on this PC, and a way to undo it.";
             let id = Id::unique(("settings", "changes"));
-            changes = super::button_row(ui, id, "Changes", text, "Open", Look::Secondary, true).clicked();
+            changes = super::button_row(ui, id, "Changes", text, "Open", Look::Quiet, true).clicked();
         });
         if check_files && !self.settings.tool_running() {
             self.settings.files_text = None;

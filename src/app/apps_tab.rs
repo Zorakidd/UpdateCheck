@@ -296,8 +296,8 @@ impl App {
                 ui.add_space(12.0);
                 ui.separator();
                 ui.add_space(8.0);
-                open_log = super::button_row(ui, Id::unique("open-log"), result, "", "Open log", Look::Secondary, true)
-                    .clicked();
+                open_log =
+                    super::button_row(ui, Id::unique("open-log"), result, "", "Open log", Look::Quiet, true).clicked();
             }
         });
 
@@ -382,7 +382,7 @@ impl App {
                     ui.horizontal(|ui| {
                         open_settings |= ui::button(ui, "Open Settings", Look::Secondary).clicked();
                         ui.add_space(4.0);
-                        if ui::button(ui, "Ignore", Look::Secondary).on_hover_text(IGNORE_HINT).clicked() {
+                        if ui::button(ui, "Ignore", Look::Quiet).on_hover_text(IGNORE_HINT).clicked() {
                             ignore = Some(guide.name.clone());
                         }
                     });
@@ -528,7 +528,7 @@ impl App {
 /// The head of a list that is folded until it is asked for.
 fn fold(ui: &mut Ui, id: &str, title: &str, text: &str, shown: &mut bool) {
     let button = if *shown { "Fold up" } else { "Show" };
-    if super::button_row(ui, Id::unique(("fold", id)), title, text, button, Look::Secondary, true).clicked() {
+    if super::button_row(ui, Id::unique(("fold", id)), title, text, button, Look::Quiet, true).clicked() {
         *shown = !*shown;
     }
 }
@@ -536,7 +536,7 @@ fn fold(ui: &mut Ui, id: &str, title: &str, text: &str, shown: &mut bool) {
 /// An app set aside with Ignore, and the button that offers it again. Returns whether the button was clicked.
 fn ignored_row(ui: &mut Ui, id: Id, name: &str) -> bool {
     let p = ui::palette(ui.ctx());
-    let size = ui::button_size(ui, "Show again", Look::Secondary);
+    let size = ui::button_size(ui, "Show again", Look::Quiet);
     let width = ui.available_width();
     let galley = ui.painter().layout(name.to_owned(), ui::regular(13.0), p.text, (width - size.x - 16.0).max(80.0));
     let (rect, response) = ui.allocate_exact_size(vec2(width, galley.size().y.max(size.y)), Sense::hover());
@@ -544,6 +544,6 @@ fn ignored_row(ui: &mut Ui, id: Id, name: &str) -> bool {
     let text_top = rect.center().y - galley.size().y / 2.0;
     ui.painter().galley(pos2(rect.left(), text_top), galley, p.text);
     let place = Rect::from_min_size(pos2(rect.right() - size.x, rect.center().y - size.y / 2.0), size);
-    let button = ui::button_at(ui, place, id, "Show again", Look::Secondary, true);
+    let button = ui::button_at(ui, place, id, "Show again", Look::Quiet, true);
     button.on_hover_text(format!("Offers {name} again, and counts it")).clicked()
 }

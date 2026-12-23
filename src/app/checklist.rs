@@ -20,11 +20,11 @@ use crate::ui::{self, Look, Palette};
 use crate::{cleanup, system};
 
 /// Where a card's text begins, right of its check box.
-const LEFT: f32 = 50.0;
+const LEFT: f32 = 46.0;
 /// The room above and below a card's text.
-const PAD: f32 = 14.0;
-/// The room between two cards.
-const GAP: f32 = 10.0;
+const PAD: f32 = 12.0;
+/// The room between two cards, beside the one any two items have.
+const GAP: f32 = 2.0;
 /// Less free space than this on the system drive is worth freeing some up.
 const LOW_SPACE: u64 = 20 * 1024 * 1024 * 1024;
 /// How many of the upgrades waiting a card names before it only counts the rest.
@@ -209,7 +209,13 @@ impl App {
                 presses.push(("Clean up", Press::CleanUp(area, items)));
             }
         }
-        let sizes: Vec<Vec2> = presses.iter().map(|(text, _)| ui::button_size(ui, text, Look::Secondary)).collect();
+        // The button that deals with what waits stands out: Clean up, or else Open.
+        let meta = self.meta(step, today);
+        let waits = meta.iter().any(|(_, tone)| *tone == Tone::ToDo);
+        let first = presses.iter().position(|(_, press)| matches!(press, Press::CleanUp(..))).unwrap_or(0);
+        let looks: Vec<Look> = (0..presses.len()).map(|index| look(waits && index == first)).collect();
+        let sizes: Vec<Vec2> =
+            presses.iter().zip(&looks).map(|((text, _), look)| ui::button_size(ui, text, *look)).collect();
         let buttons = if sizes.is_empty() { 0.0 } else { 8.0 + sizes.iter().map(|size| size.x + 8.0).sum::<f32>() };
         let text_width = (width - LEFT - 16.0 - buttons).max(80.0);
         let painter = ui.painter().clone();
@@ -219,7 +225,6 @@ impl App {
         if !step.detail.trim().is_empty() {
             lines.push(painter.layout(step.detail.trim().to_owned(), ui::regular(12.0), p.muted, text_width));
         }
-        let meta = self.meta(step, today);
         if !meta.is_empty() {
             lines.push(painter.layout_job(meta_job(meta, p, text_width)));
         }
@@ -282,11 +287,11 @@ impl App {
             y += line_height;
         }
         let mut right = rect.right() - 16.0;
-        for ((text, press), size) in presses.into_iter().zip(sizes) {
+        for (((text, press), size), look) in presses.into_iter().zip(sizes).zip(looks) {
             let place = Rect::from_min_size(pos2(right - size.x, rect.center().y - size.y / 2.0), size);
             right = place.left() - 8.0;
             let id = ui.scope_id().with((text, &step.id));
-            if ui::button_at(ui, place, id, text, Look::Secondary, true).clicked() {
+            if ui::button_at(ui, place, id, text, look, true).clicked() {
                 self.actions.push(match press {
                     Press::Open => Action::OpenStep(step.id.clone()),
                     Press::CleanUp(area, items) => Action::AskTidy(area, items, false),
@@ -460,8 +465,9 @@ impl App {
     }
 }
 
-fn look(urgent: bool) -> Look {
-    if urgent { Look::Primary } else { Look::Secondary }
+/// How a card's button looks, `waits` being whether it deals with something waiting.
+fn look(waits: bool) -> Look {
+    if waits { Look::Next } else { Look::Quiet }
 }
 
 /// The height of a title's first line, which the check box is centered on.

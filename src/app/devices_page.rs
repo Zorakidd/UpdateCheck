@@ -218,7 +218,7 @@ fn device_row(ui: &mut Ui, device: &Device, place: usize, copied: bool) -> bool 
     let width = ui.available_width();
     let painter = ui.painter().clone();
     // As wide as its longer label, so it doesn't change size when it says it copied.
-    let button = ui::button_size(ui, "Copied", Look::Secondary);
+    let button = ui::button_size(ui, "Copied", Look::Quiet);
     let connection = device
         .connection
         .map(|connection| painter.layout_no_wrap(connection.name().to_owned(), ui::regular(12.0), p.muted));
@@ -251,6 +251,6 @@ fn device_row(ui: &mut Ui, device: &Device, place: usize, copied: bool) -> bool 
     }
     let id = ui.scope_id().with(("copy-device", place));
     let label = if copied { "Copied" } else { "Copy" };
-    let copy = ui::button_at(ui, button_rect, id, label, Look::Secondary, true);
+    let copy = ui::button_at(ui, button_rect, id, label, Look::Quiet, true);
     copy.on_hover_text(format!("Copies \u{201c}{}\u{201d}", devices::line(device))).clicked()
 }

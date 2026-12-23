@@ -1081,11 +1081,11 @@ impl App {
         let p = ui::palette(ui.ctx());
         let now = state::local_now();
         let width = ui.available_width();
-        let size = ui::button_size(ui, "Settings", Look::Secondary);
+        let size = ui::button_size(ui, "Settings", Look::Quiet);
         let top = ui.cursor().min;
-        // Settings sits at the top right, beside the small heading and the headline.
-        let button = Rect::from_min_size(pos2(top.x + width - size.x, top.y), size);
-        if ui::button_at(ui, button, Id::unique("open-settings"), "Settings", Look::Secondary, true).clicked() {
+        // Settings sits at the top right, beside the small heading and the headline, its text in line with the edge.
+        let button = Rect::from_min_size(pos2(top.x + width - size.x + ui::BUTTON_PAD, top.y - 6.0), size);
+        if ui::button_at(ui, button, Id::unique("open-settings"), "Settings", Look::Quiet, true).clicked() {
             self.actions.push(Action::Page(Page::Settings));
         }
         let complete = self.state.is_complete();
@@ -1120,10 +1120,15 @@ impl App {
 
     fn sub_header(&mut self, ui: &mut Ui, title: &str) {
         let p = ui::palette(ui.ctx());
-        if ui::button(ui, "\u{2190} Back", Look::Secondary).clicked() {
+        const LABEL: &str = "\u{2190} Back";
+        let size = ui::button_size(ui, LABEL, Look::Quiet);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        // Its text in line with the title below.
+        let place = rect.translate(vec2(-ui::BUTTON_PAD, 0.0));
+        if ui::button_at(ui, place, Id::unique("back"), LABEL, Look::Quiet, true).clicked() {
             self.actions.push(Action::Back);
         }
-        ui.add_space(10.0);
+        ui.add_space(6.0);
         ui::text(ui, title, ui::bold(26.0), p.text);
     }
 

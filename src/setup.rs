@@ -140,6 +140,11 @@ impl Tweak {
         }
     }
 
+    /// Whether its button only opens where the user does the rest.
+    pub fn only_opens(self) -> bool {
+        self == Tweak::UblockOrigin
+    }
+
     /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name. None for the shortcut arrows and
     /// Delivery Optimization, which are the PC's, for Night light, whose value is more than a number, and for the apps,
     /// which keep their settings in files of their own.

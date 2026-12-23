@@ -165,7 +165,7 @@ impl App {
                     offer.installed,
                     offer.name,
                     note,
-                    "Download",
+                    ("Download", Look::Quiet),
                     true,
                 ) && let Source::Page(page) = &offer.source
                 {
@@ -182,7 +182,7 @@ impl App {
         let selected = &mut self.setup.selected;
         card_of(ui, apps, |ui, offer| {
             if offer.installed {
-                status_row(ui, Id::unique(("app", offer.key)), true, offer.name, "Installed", "", false);
+                status_row(ui, Id::unique(("app", offer.key)), true, offer.name, "Installed", NO_BUTTON, false);
                 return;
             }
             let mut on = selected.contains(offer.key);
@@ -267,6 +267,9 @@ impl App {
     }
 }
 
+/// For a row that is always done.
+const NO_BUTTON: (&str, Look) = ("", Look::Quiet);
+
 /// A card with a row for each item.
 fn card_of<T>(ui: &mut Ui, items: &[T], mut row: impl FnMut(&mut Ui, &T)) {
     let p = ui::palette(ui.ctx());
@@ -286,7 +289,8 @@ fn setting_row(ui: &mut Ui, setting: &Setting, setup_done: &BTreeSet<String>, en
     match setting {
         Setting::Made(tweak, made) => {
             let id = Id::unique(("tweak", tweak.key()));
-            if status_row(ui, id, *made, tweak.title(), tweak.note(), tweak.button(), enabled) {
+            let look = if tweak.only_opens() { Look::Quiet } else { Look::Secondary };
+            if status_row(ui, id, *made, tweak.title(), tweak.note(), (tweak.button(), look), enabled) {
                 clicked.set = Some(*tweak);
             }
         }
@@ -315,7 +319,7 @@ fn sound_row(
     if done {
         let used = setup::used_now(devices);
         if devices.len() == 1 {
-            status_row(ui, Id::unique(key), true, title, &used, "", false);
+            status_row(ui, Id::unique(key), true, title, &used, NO_BUTTON, false);
             return;
         }
         let mut on = true;
@@ -372,10 +376,18 @@ fn guide_row(ui: &mut Ui, guide: &Guide, done: bool, clicked: &mut Clicked) {
 
 /// A row with a box that ticks itself, in green, once what it is about is done, and a button at its right end
 /// while it isn't. Returns whether the button was clicked.
-fn status_row(ui: &mut Ui, id: Id, done: bool, title: &str, note: &str, button: &str, enabled: bool) -> bool {
+fn status_row(
+    ui: &mut Ui,
+    id: Id,
+    done: bool,
+    title: &str,
+    note: &str,
+    (button, look): (&str, Look),
+    enabled: bool,
+) -> bool {
     let p = ui::palette(ui.ctx());
     let width = ui.available_width();
-    let size = ui::button_size(ui, button, Look::Secondary);
+    let size = ui::button_size(ui, button, look);
     let room = if done { 0.0 } else { size.x + 16.0 };
     let text_width = (width - ui::CHECK_SIZE - 12.0 - room).max(80.0);
     let painter = ui.painter().clone();
@@ -400,5 +412,5 @@ fn status_row(ui: &mut Ui, id: Id, done: bool, title: &str, note: &str, button: 
         return false;
     }
     let place = Rect::from_min_size(pos2(rect.right() - size.x, rect.center().y - size.y / 2.0), size);
-    ui::button_at(ui, place, id, button, Look::Secondary, enabled).clicked()
+    ui::button_at(ui, place, id, button, look, enabled).clicked()
 }

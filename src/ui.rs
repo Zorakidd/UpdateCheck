@@ -25,6 +25,9 @@ pub struct Palette {
     pub accent: Color32,
     pub accent_hover: Color32,
     pub accent_soft: Color32,
+    /// Behind a button that stands out in a list, and its text.
+    pub accent_tint: Color32,
+    pub accent_text: Color32,
     pub success: Color32,
     /// Darker than `success` in light mode, so small text keeps enough contrast on white.
     pub success_text: Color32,
@@ -50,6 +53,8 @@ pub const LIGHT: Palette = Palette {
     accent: hex(0x2563EB),
     accent_hover: hex(0x1D4ED8),
     accent_soft: hex(0xBFDBFE),
+    accent_tint: hex(0xDBEAFE),
+    accent_text: hex(0x1D4ED8),
     success: hex(0x16A34A),
     success_text: hex(0x15803D),
     subtle: hex(0xE5E7EB),
@@ -70,6 +75,8 @@ pub const DARK: Palette = Palette {
     accent: hex(0x3B82F6),
     accent_hover: hex(0x2563EB),
     accent_soft: hex(0x1E3A8A),
+    accent_tint: hex(0x1D3461),
+    accent_text: hex(0xBFDBFE),
     success: hex(0x22C55E),
     success_text: hex(0x22C55E),
     subtle: hex(0x262A31),
@@ -217,22 +224,31 @@ pub fn text(ui: &mut Ui, text: impl Into<String>, font: FontId, color: Color32) 
 pub enum Look {
     /// What the page is for, in the accent color.
     Primary,
+    /// The one in a list that has something waiting.
+    Next,
+    /// Does something itself.
     Secondary,
+    /// Only opens, copies or sets something aside: no more than its text until the pointer is on it.
+    Quiet,
     /// Something that can't be undone, in red.
     Danger,
 }
 
+/// The room left and right of a button's text.
+pub const BUTTON_PAD: f32 = 12.0;
+const BUTTON_HEIGHT: f32 = 28.0;
+
 fn button_font(look: Look) -> FontId {
     match look {
-        Look::Secondary => regular(13.0),
-        Look::Primary | Look::Danger => bold(13.0),
+        Look::Secondary | Look::Quiet => regular(13.0),
+        Look::Primary | Look::Next | Look::Danger => bold(13.0),
     }
 }
 
 /// How big a button with this text is.
 pub fn button_size(ui: &Ui, text: &str, look: Look) -> Vec2 {
     let width = ui.painter().layout_no_wrap(text.to_owned(), button_font(look), Color32::WHITE).size().x;
-    vec2((width + 28.0).max(64.0), if look == Look::Secondary { 30.0 } else { 34.0 })
+    vec2(width + 2.0 * BUTTON_PAD, BUTTON_HEIGHT)
 }
 
 pub fn button(ui: &mut Ui, text: &str, look: Look) -> Response {
@@ -268,13 +284,21 @@ fn paint_button(ui: &Ui, rect: Rect, response: &Response, text: &str, look: Look
     let hot = enabled && (response.hovered() || response.is_pointer_button_down_on());
     let (fill, color) = match look {
         Look::Primary => (if hot { p.accent_hover } else { p.accent }, Color32::WHITE),
-        Look::Danger => (if hot { p.danger_hover } else { p.danger }, Color32::WHITE),
+        Look::Next => (if hot { p.accent_soft } else { p.accent_tint }, p.accent_text),
         Look::Secondary => (if hot { p.subtle_hover } else { p.subtle }, p.text),
+        Look::Quiet if hot => (p.subtle, p.text),
+        Look::Quiet => (Color32::TRANSPARENT, p.muted),
+        Look::Danger => (if hot { p.danger_hover } else { p.danger }, Color32::WHITE),
     };
-    let (fill, color) = if enabled { (fill, color) } else { (fill.gamma_multiply(0.5), color.gamma_multiply(0.5)) };
+    let (fill, color) = match look {
+        _ if enabled => (fill, color),
+        // A paler blue or red would still look like the thing to press.
+        Look::Primary | Look::Danger => (p.subtle, p.muted),
+        _ => (fill.gamma_multiply(0.5), color.gamma_multiply(0.5)),
+    };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(8), fill);
-    focus_ring(ui, rect, response, 8);
+    painter.rect_filled(rect, CornerRadius::same(6), fill);
+    focus_ring(ui, rect, response, 6);
     let galley = painter.layout_no_wrap(text.to_owned(), button_font(look), color);
     painter.galley(rect.center() - galley.size() / 2.0, galley, color);
 }
@@ -294,22 +318,22 @@ pub fn focus_ring(ui: &Ui, rect: Rect, response: &Response, radius: u8) {
 
 // --- Check boxes, switches and choices ----------------------------------------------------------------------
 
-pub const CHECK_SIZE: f32 = 22.0;
+pub const CHECK_SIZE: f32 = 18.0;
 
 /// The box itself, in `fill` when ticked.
 pub fn paint_check(ui: &Ui, rect: Rect, checked: bool, hovered: bool, fill: Color32) {
     let p = palette(ui.ctx());
     let painter = ui.painter();
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(5);
     if checked {
         painter.rect_filled(rect, radius, fill);
         let at = |x: f32, y: f32| pos2(rect.left() + rect.width() * x, rect.top() + rect.height() * y);
-        painter.line(vec![at(0.27, 0.52), at(0.43, 0.68), at(0.74, 0.34)], PathStroke::new(2.2, Color32::WHITE));
+        painter.line(vec![at(0.27, 0.52), at(0.43, 0.68), at(0.74, 0.34)], PathStroke::new(1.8, Color32::WHITE));
     } else {
         painter.rect_stroke(
-            rect.shrink(1.0),
+            rect.shrink(0.5),
             radius,
-            Stroke::new(2.0, if hovered { p.text } else { p.muted }),
+            Stroke::new(1.25, if hovered { p.text } else { p.muted }),
             StrokeKind::Inside,
         );
     }
@@ -334,7 +358,7 @@ pub fn check_row_with_button(
     id: Id,
     button: &str,
 ) -> (Response, Response) {
-    let size = button_size(ui, button, Look::Secondary);
+    let size = button_size(ui, button, Look::Quiet);
     let width = ui.available_width();
     let (title, note) = check_texts(ui, text, note, width - size.x - 16.0);
     let texts_height = check_texts_height(&title, note.as_ref());
@@ -344,7 +368,7 @@ pub fn check_row_with_button(
     let top = rect.center().y - texts_height / 2.0;
     let response = paint_check_row(ui, row, top, response, checked, text, title, note);
     let place = Rect::from_min_size(pos2(rect.right() - size.x, rect.center().y - size.y / 2.0), size);
-    (response, button_at(ui, place, id, button, Look::Secondary, true))
+    (response, button_at(ui, place, id, button, Look::Quiet, true))
 }
 
 /// A check row's text and note, laid out beside the box in a row `width` wide.
@@ -462,32 +486,32 @@ pub fn switch(ui: &mut Ui, on: bool, label: &str) -> Response {
 /// A row of choices of which one is picked, such as the tabs. Returns the one clicked, if it isn't picked yet.
 pub fn segmented(ui: &mut Ui, id: Id, options: &[&str], picked: usize) -> Option<usize> {
     let p = palette(ui.ctx());
-    let height = 34.0;
+    let height = 28.0;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, CornerRadius::same(9), p.subtle);
+    painter.rect_filled(rect, CornerRadius::same(8), p.subtle);
     // Measured in bold, so nothing moves when another one is picked.
     let texts: Vec<f32> = options
         .iter()
         .map(|option| painter.layout_no_wrap((*option).to_owned(), bold(13.0), p.text).size().x)
         .collect();
     let mut clicked = None;
-    let mut left = rect.left() + 3.0;
-    for (index, (option, width)) in options.iter().zip(segment_widths(&texts, rect.width() - 6.0)).enumerate() {
-        let segment = Rect::from_min_size(pos2(left, rect.top() + 3.0), vec2(width, height - 6.0));
+    let mut left = rect.left() + 2.0;
+    for (index, (option, width)) in options.iter().zip(segment_widths(&texts, rect.width() - 4.0)).enumerate() {
+        let segment = Rect::from_min_size(pos2(left, rect.top() + 2.0), vec2(width, height - 4.0));
         left += width;
         let response = ui.interact(segment, id.with(index), Sense::click());
         response.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), index == picked, option));
         let chosen = index == picked;
         if chosen {
-            painter.rect_filled(segment, CornerRadius::same(7), p.selected);
-            painter.rect_stroke(segment, CornerRadius::same(7), Stroke::new(1.0, p.border), StrokeKind::Inside);
+            painter.rect_filled(segment, CornerRadius::same(6), p.selected);
+            painter.rect_stroke(segment, CornerRadius::same(6), Stroke::new(1.0, p.border), StrokeKind::Inside);
         } else if response.hovered() {
-            painter.rect_filled(segment, CornerRadius::same(7), p.subtle_hover);
+            painter.rect_filled(segment, CornerRadius::same(6), p.subtle_hover);
         }
         let font = if chosen { bold(13.0) } else { regular(13.0) };
         painter.text(segment.center(), Align2::CENTER_CENTER, option, font, if chosen { p.text } else { p.muted });
-        focus_ring(ui, segment, &response, 7);
+        focus_ring(ui, segment, &response, 6);
         if response.clicked() && !chosen {
             clicked = Some(index);
         }
@@ -514,13 +538,13 @@ fn segment_widths(texts: &[f32], width: f32) -> Vec<f32> {
 /// A thin bar that fills up, as far as `fraction`.
 pub fn progress(ui: &mut Ui, id: Id, fraction: f32, color: Color32) {
     let p = palette(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
     let shown = ui.ctx().animate_value_with_time(id, fraction.clamp(0.0, 1.0), 0.25);
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(4), p.subtle);
+    painter.rect_filled(rect, CornerRadius::same(2), p.subtle);
     if shown > 0.0 {
         let filled = Rect::from_min_size(rect.min, vec2((rect.width() * shown).max(8.0), rect.height()));
-        painter.rect_filled(filled, CornerRadius::same(4), color);
+        painter.rect_filled(filled, CornerRadius::same(2), color);
     }
 }
 
@@ -610,6 +634,9 @@ mod tests {
                 assert!(contrast(p.muted, background) >= 4.5, "{:?} on {:?}", p.muted, background);
             }
             assert!(contrast(p.success_text, p.card) >= 4.5);
+            for behind in [p.accent_tint, p.accent_soft] {
+                assert!(contrast(p.accent_text, behind) >= 4.5);
+            }
             assert!(contrast(Color32::WHITE, p.accent) >= 3.0);
             assert!(contrast(Color32::WHITE, p.danger) >= 3.0);
         }
