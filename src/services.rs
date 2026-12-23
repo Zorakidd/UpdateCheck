@@ -15,6 +15,7 @@ use crate::apps::Outcome;
 use crate::changes::{self, Change, Step};
 use crate::elevated::{self, Ran, quote};
 use crate::machine::{NO_RIGHTS, STILL_RUNNING};
+use crate::programs;
 use crate::sandbox;
 use crate::state::{self, Now};
 use crate::system::{self, Hive};
@@ -505,8 +506,9 @@ fn outcome(code: Option<i64>, feature: bool) -> Outcome {
     }
 }
 
-/// What happened to each plan, from what the script said.
-fn outcomes(plans: &[Plan], ran: Result<Ran, String>) -> Vec<Outcome> {
+/// What happened to each plan, from what the script said. `dism` is whether DISM still runs now that the script has
+/// ended: something may have stopped only the script, and DISM goes on removing the feature it was at.
+fn outcomes(plans: &[Plan], ran: Result<Ran, String>, dism: bool) -> Vec<Outcome> {
     let failed = |reason: String| plans.iter().map(|_| Outcome::NotRemoved(reason.clone())).collect();
     let message = match ran {
         Ok(Ran::Done(_, message)) => message,
@@ -515,16 +517,26 @@ fn outcomes(plans: &[Plan], ran: Result<Ran, String>) -> Vec<Outcome> {
         Err(error) => return failed(format!("Windows couldn't start: {error}")),
     };
     let codes = codes(&message);
+    let code = |plan: &Plan| codes.iter().find(|(key, _)| *key == plan.key).map(|(_, code)| *code);
+    let ended_at = plans.iter().position(|plan| !plan.is_empty() && code(plan).is_none());
     plans
         .iter()
-        .map(|plan| {
-            if plan.is_empty() {
-                return Outcome::AlreadyGone;
-            }
-            let code = codes.iter().find(|(key, _)| *key == plan.key).map(|(_, code)| *code);
-            outcome(code, plan.feature.is_some())
+        .enumerate()
+        .map(|(index, plan)| match plan.feature {
+            _ if plan.is_empty() => Outcome::AlreadyGone,
+            Some(_) if dism && ended_at == Some(index) => Outcome::NotRemoved(STILL_RUNNING.to_owned()),
+            feature => outcome(code(plan), feature.is_some()),
         })
         .collect()
+}
+
+fn dism_runs() -> bool {
+    programs::running().iter().any(|name| name.eq_ignore_ascii_case("dism.exe"))
+}
+
+/// The title of a part once `done` of its `all` steps are made.
+fn turned_off_title(name: &str, done: usize, all: usize) -> String {
+    format!("Turned off {}{name}", if done < all { "part of " } else { "" })
 }
 
 /// Turns the parts off, or removes them, in one script as administrator, and says what happened to each.
@@ -545,7 +557,7 @@ pub fn turn_off(parts: &[Part]) -> Vec<Outcome> {
         let title = match plan.feature {
             // It is only called removed once DISM says so, as that is what `removed_since` goes by.
             Some(_) => format!("Removing {}", part.name()),
-            None => format!("Turned off {}", part.name()),
+            None => turned_off_title(part.name(), 1, 1),
         };
         match journal.begin(&title, part.note(), plan.steps(), lasting) {
             Ok(id) => written.push(Some(id)),
@@ -559,24 +571,23 @@ pub fn turn_off(parts: &[Part]) -> Vec<Outcome> {
     }
     applog::info("services", format!("Turning off {}", keys.join(", ")));
     // DISM can take minutes for a feature.
-    let outcomes = outcomes(&plans, run(&plans, Duration::from_secs(600)));
-    for ((part, outcome), id) in parts.iter().zip(&outcomes).zip(written) {
+    let ran = run(&plans, Duration::from_secs(600));
+    let outcomes = outcomes(&plans, ran, dism_runs());
+    for (((part, plan), outcome), id) in parts.iter().zip(&plans).zip(&outcomes).zip(written) {
         let Some(id) = id else { continue };
-        // One still at work, or one that did half of it, stays on the list: undoing looks at what is there.
-        let nothing_done = match outcome {
-            Outcome::AlreadyGone => true,
-            Outcome::Removed | Outcome::RemovedAtRestart => {
-                journal.retitle(id, &removed_title(part.name()));
-                false
-            }
+        match outcome {
+            Outcome::Removed | Outcome::RemovedAtRestart => journal.retitle(id, &removed_title(part.name())),
             Outcome::NotRemoved(reason) => {
                 applog::warning("services", format!("Couldn't turn off {}: {reason}", part.key()));
-                reason != STILL_RUNNING
+                // One Windows is still working on may yet be made.
+                if reason != STILL_RUNNING {
+                    let steps = plan.steps();
+                    journal.keep_what_changed(id, &steps, |done| {
+                        (turned_off_title(part.name(), done.len(), steps.len()), part.note().to_owned())
+                    });
+                }
             }
-            Outcome::TurnedOff => false,
-        };
-        if nothing_done && !journal.stands(id) {
-            journal.forget(id);
+            Outcome::TurnedOff | Outcome::AlreadyGone => {}
         }
     }
     outcomes
@@ -763,7 +774,7 @@ mod tests {
         let gone = Plan { key: "WSAIFabricSvc", services: Vec::new(), tasks: Vec::new(), feature: None };
         let plans: Vec<Plan> = plans.into_iter().chain([gone]).collect();
         let message = "\u{feff}DiagTrack 0\r\nPcaSvc 5\nWorkFolders-Client 3010\nSmbDirect -2146498548\nlfsvc 1072\n";
-        let said = outcomes(&plans, Ok(Ran::Done(0, message.to_owned())));
+        let said = outcomes(&plans, Ok(Ran::Done(0, message.to_owned())), false);
         assert_eq!(
             said,
             [
@@ -776,10 +787,34 @@ mod tests {
                 Outcome::AlreadyGone,
             ]
         );
-        let cancelled = outcomes(&plans[..2], Ok(Ran::Cancelled));
+        let cancelled = outcomes(&plans[..2], Ok(Ran::Cancelled), false);
         assert_eq!(cancelled, [Outcome::NotRemoved(NO_RIGHTS.to_owned()), Outcome::NotRemoved(NO_RIGHTS.to_owned())]);
         assert_eq!(code_text(-2146498548), "0x800F080C");
         assert_eq!(code_text(3010), "3010");
+    }
+
+    #[test]
+    fn a_feature_dism_still_removes_isnt_called_untouched() {
+        let plan = |key, feature| Plan {
+            key,
+            services: if feature { Vec::new() } else { vec![("A", Start::Auto, Start::Disabled)] },
+            tasks: Vec::new(),
+            feature: feature.then_some(key),
+        };
+        let ended = |plans: &[Plan], dism| outcomes(plans, Ok(Ran::Done(1, "one 0\n".to_owned())), dism);
+        let working = Outcome::NotRemoved(STILL_RUNNING.to_owned());
+        let never = Outcome::NotRemoved("Windows stopped before it got to it.".to_owned());
+        let plans = [plan("one", true), plan("two", true), plan("three", true)];
+        assert_eq!(ended(&plans, true), [Outcome::Removed, working, never.clone()]);
+        assert_eq!(ended(&plans, false), [Outcome::Removed, never.clone(), never.clone()]);
+        // It ended at a service, so DISM is at work for something else.
+        assert_eq!(ended(&[plan("two", false), plan("three", true)], true), [never.clone(), never]);
+    }
+
+    #[test]
+    fn a_part_that_is_half_off_says_so() {
+        assert_eq!(turned_off_title("Maps", 2, 2), "Turned off Maps");
+        assert_eq!(turned_off_title("Maps", 1, 2), "Turned off part of Maps");
     }
 
     /// Reads what this PC has, without changing anything: `cargo test read_this_pc -- --ignored --nocapture`.

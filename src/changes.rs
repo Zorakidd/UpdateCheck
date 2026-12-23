@@ -205,6 +205,7 @@ impl Step {
 
 impl Change {
     /// Whether it can be undone, as `undo_states` says of several.
+    #[cfg(test)]
     pub fn undo_state(&self) -> Undo {
         undo_states(std::slice::from_ref(self)).pop().unwrap_or(Undo::Never)
     }
@@ -314,8 +315,6 @@ impl Journal {
         };
         // One kept earlier may be the only way back for what was on it.
         let kept = (1..).map(kept).find(|path| !path.exists()).unwrap_or_else(|| kept(1));
-        std::fs::rename(&self.0, &kept)?;
-        applog::warning("changes", format!("The list of changes was damaged. It is kept as {}", kept.display()));
         let name = kept.file_name().unwrap_or_default().to_string_lossy();
         let note = Change {
             id: 1,
@@ -327,7 +326,13 @@ impl Journal {
             undone: None,
         };
         let saved = Saved { changes: vec![note], unread: Vec::new() };
-        self.write(saved.clone())?;
+        // The damaged one stays in its place until the new one is there. Without either, nothing would seem to have
+        // been changed.
+        if let Err(error) = std::fs::copy(&self.0, &kept).and_then(|_| self.write(saved.clone())) {
+            let _ = std::fs::remove_file(&kept);
+            return Err(error);
+        }
+        applog::warning("changes", format!("The list of changes was damaged. It is kept as {}", kept.display()));
         Ok(saved)
     }
 
@@ -370,10 +375,21 @@ impl Journal {
         Ok(id)
     }
 
-    /// Whether anything the change was to do is there now.
-    pub fn stands(&self, id: u64) -> bool {
-        let change = self.list().ok().and_then(|changes| changes.into_iter().find(|change| change.id == id));
-        change.is_some_and(|change| change.undo_state() == Undo::Possible)
+    /// Cuts a change that only half worked down to what it did, with the title and detail `says` has for that. One
+    /// that did nothing is taken off the list. Returns whether any of it is left.
+    pub fn keep_what_changed(&self, id: u64, steps: &[Step], says: impl Fn(&[Step]) -> (String, String)) -> bool {
+        let changed = what_changed(steps);
+        if changed.is_empty() {
+            self.forget(id);
+            return false;
+        }
+        self.update(|changes| {
+            if let Some(change) = changes.iter_mut().find(|change| change.id == id) {
+                (change.title, change.detail) = says(&changed);
+                change.steps = changed;
+            }
+        });
+        true
     }
 
     /// Takes a change off the list that wasn't made after all.
@@ -476,17 +492,9 @@ impl Journal {
         if error == machine::STILL_RUNNING {
             return Err(error);
         }
-        let changed = what_changed(&steps);
-        if changed.is_empty() {
-            self.forget(id);
+        if !self.keep_what_changed(id, &steps, says) {
             return Err(error);
         }
-        self.update(|changes| {
-            if let Some(change) = changes.iter_mut().find(|change| change.id == id) {
-                (change.title, change.detail) = says(&changed);
-                change.steps = changed;
-            }
-        });
         Err(format!("{error} What did change is under Settings > Changes, where you can undo it."))
     }
 
@@ -753,6 +761,24 @@ mod tests {
         assert_eq!(journal.begin("Next", "", Vec::new(), None).unwrap(), 2);
         journal.retitle(2, "Done");
         assert_eq!(journal.list().unwrap()[0].title, "Done");
+    }
+
+    #[test]
+    fn a_damaged_list_stays_until_there_is_a_new_one() {
+        let dir = temp_dir("changes-damaged");
+        let journal = journal_in(&dir);
+        std::fs::write(&journal.0, "{").unwrap();
+        // A folder where the new list is written first, so that it can't be.
+        let in_the_way = dir.join("changes.json.tmp");
+        std::fs::create_dir(&in_the_way).unwrap();
+        for _ in 0..2 {
+            assert!(journal.list().is_err());
+            assert_eq!(std::fs::read_to_string(&journal.0).unwrap(), "{");
+            assert!(!dir.join("changes.json.bak").exists());
+        }
+        std::fs::remove_dir(&in_the_way).unwrap();
+        assert_eq!(journal.list().unwrap()[0].title, "Started a new list");
+        assert_eq!(std::fs::read_to_string(dir.join("changes.json.bak")).unwrap(), "{");
     }
 
     #[test]
