@@ -10,7 +10,7 @@ use egui::{CornerRadius, Id, Rect, Sense, StrokeKind, Ui, UiBuilder, pos2, vec2}
 use super::{Action, App, Dialog, Page, Task, button_row, finished};
 use crate::tidy::{self, Area, Control, Group, Item};
 use crate::ui::{self, Look};
-use crate::{applog, system};
+use crate::{applog, cleanup, system};
 
 /// Less than this isn't worth cleaning up from the checklist.
 const WORTH_CLEANING: u64 = 100 << 20;
@@ -25,8 +25,8 @@ pub(super) struct TidyPage {
     result: Option<(Area, String)>,
     /// What cleaning up had to leave, as programs had it open, which isn't offered again.
     left: u64,
-    /// Whether the next look at the space says what is left.
-    cleaned: bool,
+    /// The items just cleaned up, of which the next look at the space says what is left.
+    cleaned: Option<Vec<String>>,
 }
 
 impl App {
@@ -38,6 +38,12 @@ impl App {
     pub(super) fn tidy_focus_gained(&mut self) {
         if let Page::Tidy(area) = self.page {
             self.look_at(area);
+        }
+        // Coming back after closing the program its cache was waiting for.
+        if let Some(Ok(items)) = self.tidy.found.get(&Area::Space)
+            && items.iter().any(cleanup::no_longer_waits)
+        {
+            self.look_at(Area::Space);
         }
     }
 
@@ -95,6 +101,9 @@ impl App {
     pub(super) fn start_tidying(&mut self, area: Area, items: Vec<Item>, on: bool) {
         if self.tidy.running.is_none() {
             self.tidy.result = None;
+            if area == Area::Space {
+                self.tidy.cleaned = Some(items.iter().map(|item| item.id.clone()).collect());
+            }
             let task = Task::spawn(&self.ctx, "tidy-up", move || tidy::run(area, &items, on));
             self.tidy.running = Some((area, task));
         }
@@ -108,8 +117,11 @@ impl App {
                 Some(found) => {
                     let found = found.unwrap_or_else(|| Err("Looking at it stopped unexpectedly.".to_owned()));
                     match &found {
-                        Ok(items) if area == Area::Space && std::mem::take(&mut self.tidy.cleaned) => {
-                            self.tidy.left = total(items);
+                        // One while it is still being cleaned up says nothing yet.
+                        Ok(items) if area == Area::Space && !self.tidying_in(area) => {
+                            if let Some(cleaned) = self.tidy.cleaned.take() {
+                                self.tidy.left = left_of(&cleaned, items);
+                            }
                         }
                         Ok(_) => {}
                         Err(error) => applog::warning("tidy", format!("Couldn't look at {area:?}: {error}")),
@@ -132,7 +144,6 @@ impl App {
                 }
                 if area == Area::Space {
                     self.storage = system::system_drive_space();
-                    self.tidy.cleaned = true;
                 }
                 // A look under way may have been before the change.
                 self.tidy.looking.remove(&area);
@@ -235,6 +246,12 @@ pub(super) fn total(items: &[Item]) -> u64 {
     items.iter().map(Item::size).sum()
 }
 
+/// The room still taken by what was cleaned up. What only became free to go meanwhile, as when its program was closed,
+/// isn't left over: it was never tried.
+fn left_of(cleaned: &[String], items: &[Item]) -> u64 {
+    items.iter().filter(|item| cleaned.contains(&item.id)).map(Item::size).sum()
+}
+
 /// A line between two rows of a card.
 fn separator(ui: &mut Ui) {
     let p = ui::palette(ui.ctx());
@@ -310,5 +327,28 @@ pub(super) fn question(area: Area, items: &[Item], on: bool) -> (String, String)
         (Area::Firewall, _) => (format!("Remove the firewall rules of {} programs?", items.len()), "Remove".to_owned()),
         (_, [one]) => (format!("Turn {word} \u{201c}{}\u{201d}?", one.name), format!("Turn {word}")),
         _ => (format!("Turn {word} {} things?", items.len()), format!("Turn {word}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tidy::Preview;
+
+    #[test]
+    fn what_became_free_to_go_meanwhile_is_not_left_over() {
+        let item = |id: &str, size: u64| Item {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            about: String::new(),
+            fact: String::new(),
+            control: Control::Clean(size),
+            group: Group::Off,
+            preview: Preview::default(),
+        };
+        // Spotify was open when the rest was cleaned up, and closed before the next look.
+        let found = [item("temp", 40 << 20), item("spotify", 2 << 30), item("crash-reports", 0)];
+        let cleaned = ["temp".to_owned(), "crash-reports".to_owned()];
+        assert_eq!(left_of(&cleaned, &found), 40 << 20);
     }
 }

@@ -49,12 +49,9 @@ struct Roots {
 impl Roots {
     fn here() -> Roots {
         match sandbox::folder() {
-            Some(folder) => Roots {
-                running: sandbox::pretended("running").into_iter().collect(),
-                ..Roots::below(&folder.join("AppData"))
-            },
+            Some(folder) => Roots { running: running(), ..Roots::below(&folder.join("AppData")) },
             None => Roots {
-                running: programs::running().into_iter().map(|name| name.to_lowercase()).collect(),
+                running: running(),
                 local: system::known_folder(&FOLDERID_LocalAppData),
                 roaming: system::known_folder(&FOLDERID_RoamingAppData),
                 profile: system::known_folder(&FOLDERID_Profile),
@@ -87,6 +84,14 @@ impl Roots {
         let base = base.as_ref()?;
         // Joining nothing would end the path with a backslash.
         Some(if path.is_empty() { base.clone() } else { base.join(path) })
+    }
+}
+
+/// The files of the programs running now, by their names in lower case.
+fn running() -> Vec<String> {
+    match sandbox::on() {
+        true => sandbox::pretended("running").into_iter().collect(),
+        false => programs::running().into_iter().map(|name| name.to_lowercase()).collect(),
     }
 }
 
@@ -337,6 +342,18 @@ pub fn items() -> Vec<Item> {
     items
 }
 
+/// Whether an item had to wait for a program that is closed by now, so that it can be cleaned up as well.
+pub fn no_longer_waits(item: &Item) -> bool {
+    waited_for(item).is_some_and(|file| !running().iter().any(|running| running == file))
+}
+
+/// The file of the program the item says to close first.
+fn waited_for(item: &Item) -> Option<&'static str> {
+    let waits = item.control == Control::Fixed && !item.fact.is_empty();
+    let place = PLACES.iter().find(|place| waits && place.id == item.id)?;
+    place.unless_open.map(|(_, file)| file)
+}
+
 /// Cleans the items up and says what that brought.
 pub fn run(items: &[Item]) -> Result<String, String> {
     let roots = Roots::here();
@@ -552,12 +569,14 @@ mod tests {
         let open = spotify.item(&roots, size);
         assert!(!open.on(), "nothing to press while it is open");
         assert_eq!(open.fact, "Spotify's cache takes 4 MB. Close Spotify to clean that up too.");
+        assert_eq!(waited_for(&open), Some("spotify.exe"));
+        assert_eq!(waited_for(&spotify.item(&roots, 0)), None, "nothing in it to wait for");
         assert_eq!(clean(&journal, &roots, std::slice::from_ref(&open)), Tally::default(), "opened since the question");
         assert!(cached.iter().all(|path| path.exists()));
 
         roots.running.clear();
         let closed = spotify.item(&roots, size);
-        assert!(closed.recommended());
+        assert!(closed.recommended() && waited_for(&closed).is_none());
         assert_eq!(clean(&journal, &roots, &[closed]).deleted, 4 << 20);
         assert!(cached.iter().all(|path| !path.exists()));
         assert!(kept.iter().all(|path| path.exists()));
