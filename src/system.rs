@@ -678,7 +678,6 @@ fn write_string(key: &Key, value: &str, data: &str) -> io::Result<()> {
 }
 
 /// Sets a DWORD, and creates the key first if it doesn't exist yet.
-#[cfg(test)]
 pub fn create_reg_dword(hive: Hive, key: &str, value: &str, data: u32) -> io::Result<()> {
     create_reg_data(hive, key, value, &RegData::dword(data))
 }

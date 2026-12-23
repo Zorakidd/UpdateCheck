@@ -67,9 +67,9 @@ impl Tweak {
             Tweak::SearchLabel => "An icon with its label instead of the wide box.",
             Tweak::TaskView => "Off the taskbar. Windows key+Tab does the same.",
             Tweak::Steam => {
-                "Doesn't start with Windows. Remote Play and Broadcasting off, and the library in Low bandwidth and \
-                 Low performance mode without community content, for every account signed in here. Steam closes for \
-                 a moment if it's open."
+                "Doesn't start with Windows. Remote Play, Broadcasting, smooth scrolling and news about games off, and \
+                 the library in Low bandwidth and Low performance mode without community content, for every account \
+                 signed in here. Downloads keep their full speed. Steam closes for a moment if it's open."
             }
         }
     }

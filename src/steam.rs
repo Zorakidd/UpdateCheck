@@ -1,7 +1,11 @@
 //! The Steam settings that Steam keeps on the PC rather than with the account, so that every new PC, and every
 //! account new to one, starts with Steam's defaults: whether it starts with Windows, which is the sign-in entry
-//! in `Run`, and Remote Play, Broadcasting and the library's modes, in a file in each account's folder. Steam
-//! writes that file again when it closes, so it is changed while Steam is closed.
+//! in `Run`, smooth scrolling, which is in Steam's own registry key, and Remote Play, Broadcasting, the library's
+//! modes and the news about games, in a file in each account's folder. Steam writes that file again when it closes,
+//! so it is changed while Steam is closed.
+//!
+//! Drawing web views and decoding videos on the graphics card stay on: without them the processor does that work.
+//! Nothing here touches downloads.
 
 use std::io;
 use std::ops::Range;
@@ -19,7 +23,7 @@ const ROOT: &str = "UserLocalConfigStore";
 const CLOSING: Duration = Duration::from_secs(60);
 
 /// Each setting by where it is in the block, and the value Steam writes for it.
-const SETTINGS: [(&[&str], &str); 5] = [
+const SETTINGS: [(&[&str], &str); 6] = [
     // Broadcasting: disabled.
     (&["Broadcast", "Permissions"], "0"),
     // Remote Play: off.
@@ -28,23 +32,30 @@ const SETTINGS: [(&[&str], &str); 5] = [
     (&["LibraryLowBandwidthMode"], "1"),
     (&["LibraryLowPerfMode"], "1"),
     (&["LibraryDisableCommunityContent"], "1"),
+    // Interface: no windows about new and upcoming releases.
+    (&["news", "NotifyAvailableGames"], "0"),
 ];
+/// Interface: smooth scrolling in web views, which is on unless this is 0.
+const SMOOTH_SCROLLING: &str = "SmoothScrollWebViews";
 
-/// Where Steam is, and where Windows keeps the sign-in entries, under HKEY_CURRENT_USER. The tests use places of
-/// their own.
+/// Where Steam is, and where it keeps its settings and Windows the sign-in entries, under HKEY_CURRENT_USER. The
+/// tests use places of their own.
 struct Places {
     steam: Option<PathBuf>,
+    settings: String,
     run: String,
     approved: String,
 }
 
 fn windows() -> Places {
+    let settings = r"Software\Valve\Steam".to_owned();
     // Steam writes its folder with forward slashes, such as c:/program files (x86)/steam.
-    let steam = system::reg_string(Hive::CurrentUser, r"Software\Valve\Steam", "SteamPath")
+    let steam = system::reg_string(Hive::CurrentUser, &settings, "SteamPath")
         .map(|path| PathBuf::from(path.replace('/', r"\")))
         .filter(|folder| folder.is_dir());
     Places {
         steam,
+        settings,
         run: r"Software\Microsoft\Windows\CurrentVersion\Run".to_owned(),
         approved: r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run".to_owned(),
     }
@@ -78,10 +89,15 @@ fn startup_entries(places: &Places) -> Vec<(String, bool)> {
         .collect()
 }
 
+fn scrolls_plainly(places: &Places) -> bool {
+    system::reg_dword(Hive::CurrentUser, &places.settings, SMOOTH_SCROLLING) == Some(0)
+}
+
 fn is_set_in(places: &Places) -> bool {
     let Some(steam) = &places.steam else { return false };
     let files = account_files(steam);
     !files.is_empty()
+        && scrolls_plainly(places)
         && files.iter().all(|file| std::fs::read(file).is_ok_and(|text| has_settings(&text)))
         && startup_entries(places).iter().all(|(_, on)| !on)
 }
@@ -100,6 +116,12 @@ fn set_in(places: &Places) -> Result<Option<String>, String> {
         match write_settings(file) {
             Ok(written) => changed |= written,
             Err(error) => failed.push(format!("Couldn't change {}: {error}", file.display())),
+        }
+    }
+    if !scrolls_plainly(places) {
+        match system::create_reg_dword(Hive::CurrentUser, &places.settings, SMOOTH_SCROLLING, 0) {
+            Ok(()) => changed = true,
+            Err(error) => failed.push(format!("Couldn't turn off smooth scrolling: {error}")),
         }
     }
     for (value, _) in startup_entries(places) {
@@ -354,7 +376,8 @@ mod tests {
         \t\"streaming_v2\"\n\t{\n\t\t\"EnableStreaming\"\t\t\"0\"\n\t}\n\
         \t\"WebStorage\"\n\t{\n\t\t\"Tabs\"\t\t\"{\\\"open\\\":\\\"}\\\\\\\"}\"\n\t}\n\
         \t\"CloudKeyCRC\"\t\t\"-430431370\"\n\t\"LibraryLowBandwidthMode\"\t\t\"1\"\n\
-        \t\"LibraryLowPerfMode\"\t\t\"1\"\n\t\"LibraryDisableCommunityContent\"\t\t\"1\"\n}\n";
+        \t\"LibraryLowPerfMode\"\t\t\"1\"\n\t\"LibraryDisableCommunityContent\"\t\t\"1\"\n\
+        \t\"news\"\n\t{\n\t\t\"NotifyAvailableGames\"\t\t\"0\"\n\t}\n}\n";
 
     /// Reads this PC's Steam files and shows the lines a change would make, without writing anything.
     #[test]
@@ -362,6 +385,7 @@ mod tests {
     fn look_at_this_pcs_steam() {
         let places = windows();
         println!("steam: {:?}, set: {}", places.steam, is_set_in(&places));
+        println!("smooth scrolling off: {}", scrolls_plainly(&places));
         println!("starts with Windows: {:?}", startup_entries(&places));
         for file in account_files(places.steam.as_deref().unwrap_or(Path::new(""))) {
             let text = std::fs::read(&file).unwrap();
@@ -398,7 +422,8 @@ mod tests {
             \t\"Broadcast\"\r\n\t{\r\n\t\t\"Permissions\"\t\t\"0\"\r\n\t}\r\n\
             \t\"streaming_v2\"\r\n\t{\r\n\t\t\"EnableStreaming\"\t\t\"0\"\r\n\t}\r\n\
             \t\"LibraryLowBandwidthMode\"\t\t\"1\"\r\n\t\"LibraryLowPerfMode\"\t\t\"1\"\r\n\
-            \t\"LibraryDisableCommunityContent\"\t\t\"1\"\r\n}\r\n";
+            \t\"LibraryDisableCommunityContent\"\t\t\"1\"\r\n\
+            \t\"news\"\r\n\t{\r\n\t\t\"NotifyAvailableGames\"\t\t\"0\"\r\n\t}\r\n}\r\n";
         assert_eq!(changed, expected);
         // Keys are read in either case, and a block on one line gets its lines after the brace.
         let text = "// Steam\n\"userlocalconfigstore\" { \"broadcast\" { \"permissions\" \"1\" } }";
@@ -431,8 +456,12 @@ mod tests {
         let key = system::TestKey::new("steam");
         let root = &*key;
         let steam = std::env::temp_dir().join(format!("update-check-test-steam-{}", crate::state::new_id()));
-        let places =
-            Places { steam: Some(steam.clone()), run: format!(r"{root}\Run"), approved: format!(r"{root}\Approved") };
+        let places = Places {
+            steam: Some(steam.clone()),
+            settings: format!(r"{root}\Steam"),
+            run: format!(r"{root}\Run"),
+            approved: format!(r"{root}\Approved"),
+        };
         assert!(!is_set_in(&places));
         assert_eq!(
             set_in(&places),
@@ -464,6 +493,13 @@ mod tests {
         assert_eq!(system::reg_string(USER, &places.run, "Steam"), None);
         assert_eq!(system::reg_binary(USER, &places.approved, "Steam"), None);
         assert!(system::reg_string(USER, &places.run, "Discord").is_some());
+        assert_eq!(system::reg_dword(USER, &places.settings, SMOOTH_SCROLLING), Some(0));
+
+        // Smooth scrolling turned on again in Steam, or never turned off, is told from the rest.
+        system::create_reg_dword(USER, &places.settings, SMOOTH_SCROLLING, 1).unwrap();
+        assert!(!is_set_in(&places));
+        assert_eq!(set_in(&places), Ok(None));
+        assert!(is_set_in(&places));
 
         // An entry turned off in Task Manager doesn't start Steam either.
         system::create_reg_string(USER, &places.run, "Steam", STEAM_ENTRY).unwrap();
@@ -485,6 +521,6 @@ mod tests {
 
         std::fs::remove_dir_all(&steam).unwrap();
         system::delete_reg_tree(USER, root).unwrap();
-        assert!(!is_set_in(&Places { steam: None, run: places.run, approved: places.approved }));
+        assert!(!is_set_in(&Places { steam: None, ..places }));
     }
 }

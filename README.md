@@ -155,10 +155,11 @@ rest you tick off yourself.
   selected** has winget install them one after another in a window of its own.
 - **App settings**: what to set in the Microsoft Store, and in AMD Software, Firefox and NVIDIA App once they
   are installed. Steam's **Change** makes its settings itself, as Steam writes them, for every account
-  signed in on the PC: it no longer starts with Windows, Remote Play and Broadcasting are off, and the
-  library uses Low bandwidth mode and Low performance mode without community content. Steam keeps these
-  settings on the PC rather than with your account, so a new PC starts with its defaults. If Steam is open,
-  it closes first and opens again afterwards.
+  signed in on the PC: it no longer starts with Windows, Remote Play, Broadcasting, smooth scrolling and the
+  windows with news about games are off, and the library uses Low bandwidth mode and Low performance mode
+  without community content. Downloads keep their full speed. Steam keeps these settings on the PC rather
+  than with your account, so a new PC starts with its defaults. If Steam is open, it closes first and opens
+  again afterwards.
 
 ### PC info
 
