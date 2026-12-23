@@ -36,6 +36,8 @@ pub(super) struct UsbPage {
     picked: Option<Disk>,
     file_system: FileSystem,
     name: String,
+    /// Whether the name was typed. Until then it is the one suggested for the drive.
+    named: bool,
     /// The two confirmations: the box ticked, and the word typed.
     copied: bool,
     typed: String,
@@ -57,6 +59,7 @@ impl UsbPage {
             picked: None,
             file_system: FileSystem::ExFat,
             name: String::new(),
+            named: false,
             copied: false,
             typed: String::new(),
             reset: None,
@@ -68,6 +71,7 @@ impl UsbPage {
 
     fn pick(&mut self, disk: Option<Disk>) {
         self.picked = disk;
+        self.named = false;
         // What was confirmed was about the drive picked before.
         self.unconfirm();
     }
@@ -155,7 +159,7 @@ fn drive_signal() -> (u32, u32) {
     (letters, if result == CR_SUCCESS { length } else { 0 })
 }
 
-/// The name the drive gets: the one typed, as far as the file system takes it, or else its own or "USB".
+/// The name the drive gets: the one typed, as far as the file system takes it, or else the one suggested for it.
 fn label_for(name: &str, disk: &Disk, file_system: FileSystem) -> String {
     let label = usb::clean_label(name, file_system);
     if label.is_empty() { usb::default_label(disk, file_system) } else { label }
@@ -249,9 +253,6 @@ impl App {
                     .to_owned())
             });
             let page = &mut self.usb;
-            if matches!(result, Ok(ResetOutcome::Done(_))) {
-                page.name.clear();
-            }
             page.pick(None);
             page.seen = false;
             // Nobody would look for a failure on a page they left.
@@ -405,10 +406,14 @@ impl App {
         }
 
         ui::section(ui, "Name", 18.0);
-        let hint = usb::default_label(disk, file_system);
-        ui::text_field(ui, &mut self.usb.name, &hint);
+        let suggested = usb::default_label(disk, file_system);
+        let page = &mut self.usb;
+        if !page.named {
+            page.name.clone_from(&suggested);
+        }
+        page.named |= ui::text_field(ui, &mut page.name, &suggested).changed();
         ui.add_space(4.0);
-        let label = label_for(&self.usb.name, disk, file_system);
+        let label = label_for(&page.name, disk, file_system);
         ui::text(ui, format!("The drive will be called \u{201c}{label}\u{201d}."), ui::regular(12.0), p.muted);
     }
 

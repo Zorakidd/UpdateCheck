@@ -69,11 +69,89 @@ pub fn clean_label(text: &str, file_system: FileSystem) -> String {
     if file_system == FileSystem::Fat32 { label.to_ascii_uppercase() } else { label }
 }
 
-/// The name the drive gets unless one is typed: the one it has, or "USB".
+/// Words in a drive's name that could be about any drive.
+const GENERIC_WORDS: [&str; 33] = [
+    "card",
+    "cf",
+    "device",
+    "disk",
+    "drive",
+    "external",
+    "fd",
+    "flash",
+    "general",
+    "generic",
+    "mass",
+    "massstorageclass",
+    "media",
+    "mmc",
+    "ms",
+    "msd",
+    "multi",
+    "multicard",
+    "multiple",
+    "name",
+    "new",
+    "no",
+    "portable",
+    "productcode",
+    "reader",
+    "removable",
+    "sd",
+    "storage",
+    "udisk",
+    "untitled",
+    "usb",
+    "vendorco",
+    "volume",
+];
+
+/// The words of a drive's name that tell it from others: "SanDisk" and "Ultra" in "SanDisk Ultra USB 3.0".
+fn telling_words(name: &str) -> Vec<&str> {
+    name.split(|char: char| char.is_whitespace() || char == '/')
+        .map(|word| word.trim_matches(|char: char| !char.is_alphanumeric()))
+        .filter(|word| word.starts_with(char::is_alphabetic))
+        .filter(|word| !GENERIC_WORDS.iter().any(|generic| generic.eq_ignore_ascii_case(word)))
+        .collect()
+}
+
+/// Whether a label is that of an installer that was put on the drive, such as "CCCOMA_X64FRE_EN-US_DV9".
+fn from_an_installer(label: &str) -> bool {
+    let label = label.to_ascii_uppercase();
+    ["_X64FRE", "_X86FRE", "_A64FRE"].iter().any(|part| label.contains(part))
+        || ["CCCOMA_", "ESD-", "ESD_", "UEFI_NTFS", "VENTOY", "VTOYEFI"].iter().any(|start| label.starts_with(start))
+}
+
+/// The name suggested for the drive: the one it has, unless that says nothing about it once it is empty, or else
+/// its maker's, as many whole words of it as fit.
 pub fn default_label(disk: &Disk, file_system: FileSystem) -> String {
-    let current =
-        disk.volumes.iter().map(|volume| clean_label(&volume.label, file_system)).find(|label| !label.is_empty());
-    current.unwrap_or_else(|| "USB".to_owned())
+    let own = disk
+        .volumes
+        .iter()
+        .filter(|volume| !from_an_installer(&volume.label) && !telling_words(&volume.label).is_empty())
+        .map(|volume| clean_label(&volume.label, file_system))
+        .find(|label| !label.is_empty());
+    if let Some(own) = own {
+        return own;
+    }
+    let mut name = String::new();
+    for word in telling_words(&disk.model) {
+        let longer = if name.is_empty() { word.to_owned() } else { format!("{name} {word}") };
+        if !name.is_empty() && longer.len() > file_system.label_limit() {
+            break;
+        }
+        name = longer;
+    }
+    let name = clean_label(&name, file_system);
+    if !name.is_empty() {
+        return name;
+    }
+    let kind = match disk.bus {
+        BUS_SD | BUS_MMC => "SD card",
+        _ if disk.removable_media => "USB",
+        _ => "Drive",
+    };
+    clean_label(kind, file_system)
 }
 
 /// The drive letter a path is on, such as "D:".
@@ -278,7 +356,10 @@ pub fn reset(picked: &Disk, file_system: FileSystem, label: &str) -> Result<Rese
     // However long it takes: a drive half set up can't be reset again, and unplugging it ends the script too.
     let (code, message) = match elevated::run("usb", Duration::MAX, make) {
         Ok(Ran::Done(code, message)) => (code, message),
-        Ok(Ran::Cancelled) => return Ok(ResetOutcome::Cancelled),
+        Ok(Ran::Cancelled) => {
+            applog::info("usb", "No administrator rights, so nothing was erased");
+            return Ok(ResetOutcome::Cancelled);
+        }
         Ok(Ran::TimedOut) => {
             return Err("Windows doesn't say whether the drive is done. Leave it plugged in until its light stops \
                         blinking, then look for it in File Explorer."
@@ -381,8 +462,33 @@ mod tests {
         assert_eq!(clean_label("Backup drive for the office", FileSystem::Ntfs), "Backup drive for the office");
         assert_eq!(clean_label("Grüße 'x'", FileSystem::Ntfs), "Gre x");
         assert_eq!(clean_label("a b c d e f g", FileSystem::ExFat), "a b c d e f");
-        assert_eq!(default_label(&stick("E:"), FileSystem::Fat32), "MY STICK");
-        assert_eq!(default_label(&Disk { volumes: Vec::new(), ..stick("E:") }, FileSystem::ExFat), "USB");
+    }
+
+    #[test]
+    fn a_drive_is_called_what_it_is() {
+        let named = |label: &str, model: &str, file_system| {
+            let mut disk = Disk { model: model.to_owned(), ..stick("E:") };
+            disk.volumes[0].label = label.to_owned();
+            default_label(&disk, file_system)
+        };
+        let (exfat, ntfs, fat32) = (FileSystem::ExFat, FileSystem::Ntfs, FileSystem::Fat32);
+        assert_eq!(named("My stick!", "SanDisk Ultra", fat32), "MY STICK");
+        // A name it was given says more than its maker, but not one like these.
+        for label in ["", "USB", "NO NAME", "New Volume", "ESD-USB", "CCCOMA_X64FRE_EN-US_DV9", "Ventoy"] {
+            assert_eq!(named(label, "SanDisk Ultra USB 3.0", ntfs), "SanDisk Ultra", "{label}");
+        }
+        assert_eq!(named("", "SanDisk Ultra USB 3.0", exfat), "SanDisk");
+        assert_eq!(named("", "WD Elements 2621", exfat), "WD Elements");
+        assert_eq!(named("", "Corsair Voyager 3.0", fat32), "CORSAIR");
+        assert_eq!(named("", " USB  SanDisk 3.2Gen1", exfat), "SanDisk");
+        assert_eq!(named("", "SuperLongMaker Stick", exfat), "SuperLongMa");
+        // Makers that didn't put their name on it.
+        for model in ["", "General UDisk", "Generic- SD/MMC", "USB DISK 2.0", "VendorCo ProductCode"] {
+            assert_eq!(named("", model, exfat), "USB", "{model}");
+        }
+        let bare = Disk { model: String::new(), volumes: Vec::new(), ..stick("E:") };
+        assert_eq!(default_label(&Disk { removable_media: false, ..bare.clone() }, exfat), "Drive");
+        assert_eq!(default_label(&Disk { bus: BUS_SD, ..bare }, fat32), "SD CARD");
     }
 
     #[test]
