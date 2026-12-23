@@ -230,18 +230,18 @@ fn items_for(programs: &BTreeMap<String, Vec<(String, String)>>) -> Vec<Item> {
 /// Removes the rules of the programs, as far as those are still gone. Returns what to say about it.
 pub fn run(items: &[Item]) -> Result<String, String> {
     let mut programs = left_behind(rules(), |file| programs::is_gone(Path::new(file)));
-    let steps: Vec<Step> = items
-        .iter()
-        .filter_map(|item| programs.remove(&item.id))
-        .flatten()
-        .map(|(id, rule)| Step::Firewall { id, rule })
-        .collect();
+    let (mut names, mut steps) = (Vec::new(), Vec::new());
+    for item in items {
+        // A program that is back keeps its rules, and isn't named.
+        let Some(rules) = programs.remove(&item.id) else { continue };
+        names.push(item.name.as_str());
+        steps.extend(rules.into_iter().map(|(id, rule)| Step::Firewall { id, rule }));
+    }
     let count = match steps.len() {
         0 => return Ok("Nothing to do: these rules are gone, or their programs are back.".to_owned()),
         1 => "1 firewall rule".to_owned(),
         count => format!("{count} firewall rules"),
     };
-    let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
     let detail = format!("Left behind by {}.", crate::apps::and_list(&names));
     changes::journal().apply(&format!("Removed {count}"), &detail, steps)?;
     Ok(format!("Removed {count}."))
@@ -253,8 +253,8 @@ pub fn program(rule: &str) -> Option<String> {
 }
 
 /// Finds the rules by their id, and removes each that still says the same and whose program is still gone. For each
-/// it writes 0 if the rule isn't there anymore, or 1.
-const REMOVE: &str = r"$k=Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules';$i=@($d|?{$k.GetValue($_.id) -ceq $_.rule -and (Test-Path -LiteralPath $_.file.Substring(0,3)) -and !(Test-Path -LiteralPath $_.file)}|%{$_.id});if($i){Get-NetFirewallRule -PolicyStore PersistentStore|?{$i -ccontains $_.InstanceID}|Remove-NetFirewallRule};foreach($r in $d){W ([int]($null -ne $k.GetValue($r.id)))}";
+/// it writes 0 if the rule isn't there anymore, 1 if Windows kept it, or -1, `machine::LEFT_ALONE`.
+const REMOVE: &str = r"$k=Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules';$i=@($d|?{$k.GetValue($_.id) -ceq $_.rule -and (Test-Path -LiteralPath $_.file.Substring(0,3)) -and !(Test-Path -LiteralPath $_.file)}|%{$_.id});if($i){Get-NetFirewallRule -PolicyStore PersistentStore|?{$i -ccontains $_.InstanceID}|Remove-NetFirewallRule};foreach($r in $d){W $(if($null -eq $k.GetValue($r.id)){0}elseif($i -ccontains $r.id){1}else{-1})}";
 /// Makes a rule from each set of properties. Windows gives it an id of its own.
 const RESTORE: &str = r"$p=(New-Object -ComObject HNetCfg.FwPolicy2).Rules;foreach($r in $d){try{$n=New-Object -ComObject HNetCfg.FWRule;foreach($q in $r.PSObject.Properties){$n.($q.Name)=$q.Value};[void]$p.Add($n);W 0}catch{W 1}}";
 
@@ -506,7 +506,8 @@ mod tests {
         for id in ids {
             let _ = system::delete_reg_value(Hive::CurrentUser, KEY, id);
         }
-        assert_eq!(codes, ["0", "1", "1"], "{output}");
+        let left_alone = machine::LEFT_ALONE.to_string();
+        assert_eq!(codes, ["0", left_alone.as_str(), left_alone.as_str()], "{output}");
         assert_eq!(left.len(), 2, "{left:?}");
         assert!(!left.contains(&ids[0].to_owned()));
     }

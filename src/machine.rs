@@ -12,6 +12,8 @@ use crate::services::{self, Start};
 use crate::{applog, firewall, sandbox};
 
 pub const NO_RIGHTS: &str = "Nothing changed: Windows didn't get administrator rights.";
+/// What a script writes for a firewall rule that isn't to be removed after all.
+pub const LEFT_ALONE: i64 = -1;
 pub const STILL_RUNNING: &str = "Windows is still working on it. Look again in a few minutes.";
 
 /// Whether the step is one of those made here.
@@ -64,6 +66,9 @@ pub fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
     let codes: Vec<i64> = message.lines().filter_map(|line| line.trim().parse().ok()).collect();
     match codes.iter().find(|code| **code != 0) {
         Some(5) => Err("Windows doesn't let even an administrator change it. (error 5)".to_owned()),
+        Some(&LEFT_ALONE) => {
+            Err("A program is back or its rule was changed in the meantime, so that rule stays.".to_owned())
+        }
         Some(code) => Err(format!("Windows couldn't change it. (error {code})")),
         None if codes.len() < count => Err("Windows stopped before it was done.".to_owned()),
         None => Ok(()),
@@ -148,6 +153,7 @@ mod tests {
         let done = |message: &str| finished(Ok(Ran::Done(0, message.to_owned())), 2);
         assert_eq!(done("0\n0\n"), Ok(()));
         assert!(done("0\n").unwrap_err().contains("stopped"));
+        assert!(done("0\n-1\n").unwrap_err().contains("stays"));
         assert!(done("0\n5\n").unwrap_err().contains("error 5"));
         assert_eq!(finished(Ok(Ran::Cancelled), 1), Err(NO_RIGHTS.to_owned()));
     }
