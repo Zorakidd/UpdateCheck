@@ -339,13 +339,26 @@ pub fn items() -> Vec<Item> {
 
 /// Cleans the items up and says what that brought.
 pub fn run(items: &[Item]) -> Result<String, String> {
-    let tally = clean(&changes::journal(), &Roots::here(), items);
+    let roots = Roots::here();
+    let tally = clean(&changes::journal(), &roots, items);
+    let mut chosen = PLACES.iter().filter(|place| items.iter().any(|item| item.id == place.id));
+    outcome(tally, chosen.find_map(|place| place.open(&roots)))
+}
+
+/// What cleaning up brought. `open` is a program opened since the question, whose files were left alone.
+fn outcome(tally: Tally, open: Option<&str>) -> Result<String, String> {
     let left = system::size(tally.left());
-    match (tally.deleted, tally.left()) {
-        (0, 0) => Ok("There was nothing left to clean up.".to_owned()),
-        (0, _) => Err("Nothing could be deleted: programs still have the files open.".to_owned()),
-        (deleted, left) if left < WORTH_IT => Ok(format!("Freed {}.", system::size(deleted))),
-        (deleted, _) => Ok(format!("Freed {}. {left} is in use and stays.", system::size(deleted))),
+    let freed = match (tally.deleted, tally.left()) {
+        (0, 0) if open.is_none() => return Ok("There was nothing left to clean up.".to_owned()),
+        (0, 0) => String::new(),
+        (0, _) => return Err("Nothing could be deleted: programs still have the files open.".to_owned()),
+        (deleted, left) if left < WORTH_IT => format!("Freed {}.", system::size(deleted)),
+        (deleted, _) => format!("Freed {}. {left} is in use and stays.", system::size(deleted)),
+    };
+    match open {
+        None => Ok(freed),
+        Some(name) if freed.is_empty() => Err(format!("{name} is open. Close it, then clean up again.")),
+        Some(name) => Ok(format!("{freed} {name} is open. Close it to clean that up too.")),
     }
 }
 
@@ -448,6 +461,22 @@ mod tests {
         assert_eq!(clean(&journal, &roots, &[other.item(&roots, 0), crashes.item(&roots, 0)]).deleted, 5);
         let titles: Vec<String> = journal.list().unwrap().into_iter().map(|change| change.title).collect();
         assert_eq!(titles, ["Cleaned up: Crash reports"; 2]);
+    }
+
+    #[test]
+    fn a_program_opened_since_the_question_is_named() {
+        let tally = |found, deleted| Tally { found, deleted };
+        assert_eq!(outcome(tally(0, 0), None).unwrap(), "There was nothing left to clean up.");
+        assert_eq!(
+            outcome(tally(0, 0), Some("Spotify")).unwrap_err(),
+            "Spotify is open. Close it, then clean up again."
+        );
+        assert_eq!(outcome(tally(3 << 20, 3 << 20), None).unwrap(), "Freed 3 MB.");
+        assert_eq!(
+            outcome(tally(3 << 20, 3 << 20), Some("Spotify")).unwrap(),
+            "Freed 3 MB. Spotify is open. Close it to clean that up too."
+        );
+        assert!(outcome(tally(3 << 20, 0), Some("Spotify")).unwrap_err().starts_with("Nothing could be deleted"));
     }
 
     #[test]
