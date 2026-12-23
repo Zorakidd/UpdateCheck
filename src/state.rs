@@ -12,6 +12,8 @@ use chrono::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::applog;
+
 /// A point in time with the UTC offset it was taken in. The week is worked out in local wall-clock time, so a
 /// change to or from daylight saving time doesn't move it.
 pub type Now = DateTime<FixedOffset>;
@@ -453,6 +455,7 @@ pub fn load(path: &Path) -> io::Result<State> {
         _ => {
             let backup = path.with_file_name(format!("{}.bak", file_name(path)));
             std::fs::rename(path, &backup)?;
+            applog::warning("state", format!("The checklist was damaged. It is kept as {}", backup.display()));
             Ok(State::default())
         }
     }
