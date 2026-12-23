@@ -3,12 +3,14 @@
 //! order to do them, each ticked off once done.
 
 use std::collections::BTreeSet;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{Id, Rect, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 
 use super::{Action, App, Console, Dialog, Page, Tab, Task, finished};
+use crate::display::Display;
 use crate::setup::{self, Found, Guide, Offer, Setting, Source, Tweak};
 use crate::sound::{Device, Kind};
 use crate::ui::{self, Look};
@@ -19,6 +21,8 @@ pub(super) const SETUP: &str = "setup";
 /// A look this recent is still right when the tab is opened again.
 const FRESH_FOR: Duration = Duration::from_secs(5);
 const INSTALL: &str = "Install selected";
+/// How long a new refresh rate waits to be kept. As long as Windows waits, for someone who sees nothing anymore.
+const KEEP_WITHIN: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 pub(super) struct SetupPage {
@@ -31,6 +35,17 @@ pub(super) struct SetupPage {
     selected: BTreeSet<String>,
     /// A setting being made, which tells every window and may wait a moment for each, or closes Steam first.
     setting: Option<Task<Made>>,
+    /// The refresh rate `setting` is trying out.
+    trial: Option<Trial>,
+}
+
+/// Monitors raised to a rate the user has yet to say is right. The task waits for that and goes back without an
+/// answer, whatever becomes of the window meanwhile.
+struct Trial {
+    displays: Vec<Display>,
+    /// Tells once they are raised, and until when an answer counts.
+    raised: Receiver<Instant>,
+    keep: Sender<bool>,
 }
 
 /// How making a setting went.
@@ -46,6 +61,7 @@ struct Made {
 struct Clicked {
     set: Option<Tweak>,
     choose: Option<(Kind, Vec<Device>, &'static str)>,
+    raise: Option<Vec<Display>>,
     toggle: Option<&'static str>,
     open: Option<String>,
 }
@@ -67,8 +83,43 @@ impl App {
         self.setup.looking = Some(Task::spawn(&self.ctx, "setup look", setup::look));
     }
 
+    /// Whether closing has to wait. A refresh rate on trial goes back on closing instead.
     pub(super) fn changing_setting(&self) -> bool {
-        self.setup.setting.is_some()
+        self.setup.setting.is_some() && self.setup.trial.is_none()
+    }
+
+    /// Raises the monitors that aren't at their best, and asks once they are.
+    fn raise_rates(&mut self, displays: Vec<Display>) {
+        let (tell, raised) = channel();
+        let (keep, answer) = channel();
+        let (asked, ctx) = (displays.clone(), self.ctx.clone());
+        let made = move || {
+            let looks_right = || {
+                let _ = tell.send(Instant::now() + KEEP_WITHIN);
+                ctx.request_repaint();
+                answer.recv_timeout(KEEP_WITHIN).unwrap_or(false)
+            };
+            let result = setup::raise_rates(&asked, looks_right);
+            Made { title: "Refresh rate".to_owned(), ticks: None, result }
+        };
+        self.setup.setting = Some(Task::spawn(&self.ctx, "refresh rate", made));
+        self.setup.trial = Some(Trial { displays, raised, keep });
+    }
+
+    /// Whether the monitors keep the rate they are on trial with.
+    pub(super) fn keep_rate(&self, keep: bool) {
+        if let Some(trial) = &self.setup.trial {
+            let _ = trial.keep.send(keep);
+        }
+    }
+
+    /// Without the window there is nobody to keep a rate on trial, so it goes back before the app ends.
+    pub(super) fn end_trial(&mut self) {
+        if self.setup.trial.take().is_some()
+            && let Some(task) = self.setup.setting.take()
+        {
+            let _ = task.receiver.recv();
+        }
     }
 
     /// A look running, as one an Open just started on coming back to the window, is as fresh as needed.
@@ -113,7 +164,19 @@ impl App {
                 self.look_at_pc();
             }
         }
+        if let Some(Trial { displays, raised, .. }) = &self.setup.trial
+            && let Ok(until) = raised.try_recv()
+        {
+            // In front of any other, as this one doesn't wait.
+            self.dialogs.push_front(Dialog::KeepRate { displays: displays.clone(), until });
+            self.dialog_focus_pending = true;
+        }
         if let Some(result) = finished(&mut self.setup.setting) {
+            // Nobody answered in time.
+            if self.setup.trial.take().is_some() && matches!(self.dialogs.front(), Some(Dialog::KeepRate { .. })) {
+                self.dialogs.pop_front();
+                self.dialog_focus_pending = !self.dialogs.is_empty();
+            }
             match result {
                 Some(Made { title, ticks, result: Ok(()) }) => {
                     applog::info("setup", format!("Finished with {title}."));
@@ -198,7 +261,7 @@ impl App {
         ui::section(ui, "App settings", 18.0);
         card_of(ui, app_settings, |ui, setting| setting_row(ui, setting, setup_done, enabled, &mut clicked));
 
-        let Clicked { set, choose, toggle, open } = clicked;
+        let Clicked { set, choose, raise, toggle, open } = clicked;
         if let Some(tweak) = set {
             let made = move || Made { title: tweak.title().to_owned(), ticks: None, result: tweak.set() };
             self.setup.setting = Some(Task::spawn(&self.ctx, "setting", made));
@@ -207,6 +270,9 @@ impl App {
             // Starts on the one in use, which is right for most.
             let picked = devices.iter().position(|device| device.for_sound).unwrap_or(0);
             self.push_dialog(Dialog::ChooseDevice { kind, devices, key, picked });
+        }
+        if let Some(displays) = raise {
+            self.raise_rates(displays);
         }
         if let Some(target) = open {
             self.actions.push(Action::OpenForStep { target, step: SETUP });
@@ -316,6 +382,13 @@ fn setting_row(ui: &mut Ui, setting: &Setting, setup_done: &BTreeSet<String>, en
             };
             if status_row(ui, Id::unique(key), done, title, &note, button, enabled) {
                 clicked.choose = Some((*kind, devices.clone(), key));
+            }
+        }
+        Setting::RefreshRate(displays) => {
+            let (key, done) = (setting.key(), setting.is_done(setup_done));
+            let button = (!done).then_some(("Raise", Look::Secondary));
+            if status_row(ui, Id::unique(key), done, "Refresh rate", &setup::rates_now(displays), button, enabled) {
+                clicked.raise = Some(displays.iter().filter(|display| !display.is_at_best()).cloned().collect());
             }
         }
     }

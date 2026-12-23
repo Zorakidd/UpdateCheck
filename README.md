@@ -145,7 +145,8 @@ rest you tick off yourself.
 
 - **Drivers**: first AMD's or Intel's chipset driver for your processor, then NVIDIA App or AMD Software for
   your graphics. winget doesn't have them, so **Download** opens the maker's page.
-- **Windows**, in the order Settings lists them: night light, your headphones or speakers, your microphone,
+- **Windows**, in the order Settings lists them: night light, your monitors' refresh rate, your headphones or
+  speakers, your microphone,
   network, dark mode, the arrows on shortcuts, search on the taskbar as an icon with its label (Windows 11), the Task view button and Delivery
   Optimization. **Turn on**, **Change** and **Hide** make Night light's schedule, dark mode and the taskbar
   changes as Settings does, for your account; **Open** opens the page for the others. Windows may only take
@@ -153,6 +154,10 @@ rest you tick off yourself.
   well. Hiding the shortcut arrows and **Turn off** for Delivery Optimization take administrator rights and are
   for every account; the arrows are fully gone after you sign in again. With Delivery Optimization off, updates
   come only from Microsoft, and your PC sends none on to others.
+  Windows often runs a new monitor at 60 Hz, even where it can do 144. **Raise** picks the highest rate at the
+  resolution you use, never one Settings marks with an asterisk, as Windows lowers the resolution for those and
+  the monitor stretches the picture. It then asks whether the picture looks right, and goes back by itself
+  after 15 seconds without an answer.
   Windows keeps one device for sound and another for calls, as in Discord or Teams, which is why a call can
   end up on the wrong one. **Choose** lists your devices, and **Use this one** makes the one you picked both.
   Nothing changes before that. With a mixer that has a channel for each, leave them as they are.
@@ -277,6 +282,9 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   PowerShell's own `Set-DODownloadMode` calls.
   The Microsoft Store's settings are `VideoAutoplay` and, in `PersistentSettings`, `PersonalizationEnabled` in its
   app data, set through Windows' `ApplicationDataManager` and read back afterwards.
+  A monitor's rates come from `QueryDisplayConfig` and `EnumDisplaySettingsExW`. `ChangeDisplaySettingsExW` tests
+  the new one, sets it for now, and stores it only once you keep it. If the size of the picture sent to the
+  monitor changes with it, it goes back.
   The sound devices are set through `IPolicyConfig`, which Windows' own sound settings use but Microsoft
   doesn't document, for the roles `eConsole`, `eMultimedia` and `eCommunications`.
   The shortcut arrows get `29` in `HKLM\...\CurrentVersion\Explorer\Shell Icons` set to

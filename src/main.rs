@@ -12,6 +12,7 @@ mod changes;
 mod cleanup;
 mod delivery;
 mod devices;
+mod display;
 mod elevated;
 mod firefox;
 mod firewall;

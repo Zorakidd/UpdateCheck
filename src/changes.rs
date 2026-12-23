@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::services::{self, Start};
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
-use crate::{applog, delivery, firewall, machine, night_light, setup, sound, store};
+use crate::{applog, delivery, display, firewall, machine, night_light, setup, sound, store};
 
 /// How many changes the list keeps. The oldest that can't be undone go first.
 const KEPT: usize = 300;
@@ -46,6 +46,8 @@ pub enum Step {
     Downloads { before: u8, after: u8 },
     /// The device that is the default for sound or for calls, by its id.
     Sound { kind: sound::Kind, used: sound::Use, before: String, after: String },
+    /// The rate of the monitor Windows calls `display`, in Hz.
+    RefreshRate { display: String, before: u32, after: u32 },
     /// A setting of the Microsoft Store. None where it has written none.
     Store { setting: store::Setting, before: Option<bool>, after: Option<bool> },
 }
@@ -152,6 +154,10 @@ fn there_now(step: &Step, mut task: impl FnMut() -> Option<bool>) -> Option<Step
             let after = sound::default_of(*kind, *used)?;
             Some(Step::Sound { kind: *kind, used: *used, before: before.clone(), after })
         }
+        Step::RefreshRate { display, before, .. } => {
+            let after = display::rate_of(display)?;
+            Some(Step::RefreshRate { display: display.clone(), before: *before, after })
+        }
         Step::Store { setting, before, .. } => {
             Some(Step::Store { setting: *setting, before: *before, after: store::value(*setting).ok()? })
         }
@@ -176,6 +182,7 @@ impl Step {
             Some(Step::Task { before, after, .. } | Step::NightLight { before, after }) => before == after,
             Some(Step::Downloads { before, after }) => before == after,
             Some(Step::Sound { before, after, .. }) => before == after,
+            Some(Step::RefreshRate { before, after, .. }) => before == after,
             Some(Step::Store { before, after, .. }) => before == after,
             Some(now @ Step::Firewall { .. }) => now == self,
             None => false,
@@ -200,6 +207,9 @@ impl Step {
             Step::Downloads { before, after } => json!({ "setting": DOWNLOADS, "before": before, "after": after }),
             Step::Sound { kind, used, before, after } => {
                 json!({ "sound": kind.name(), "for": used.name(), "before": before, "after": after })
+            }
+            Step::RefreshRate { display, before, after } => {
+                json!({ "refresh rate of": display, "before": before, "after": after })
             }
             Step::Store { setting, before, after } => {
                 json!({ "store": setting.name(), "before": before, "after": after })
@@ -230,6 +240,10 @@ impl Step {
         if let Some(kind) = text("sound") {
             let (kind, used) = (sound::Kind::from_name(&kind)?, sound::Use::from_name(&text("for")?)?);
             return Some(Step::Sound { kind, used, before: text("before")?, after: text("after")? });
+        }
+        if let Some(display) = text("refresh rate of") {
+            let rate = |name: &str| u32::try_from(step.get(name)?.as_u64()?).ok();
+            return Some(Step::RefreshRate { display, before: rate("before")?, after: rate("after")? });
         }
         if let Some(name) = text("store") {
             let on = |name: &str| match step.get(name)? {
@@ -627,6 +641,9 @@ fn make(step: &Step, back: bool) -> io::Result<()> {
         Step::Sound { kind, used, before, after } => {
             sound::make_default(*kind, *used, if back { before } else { after })
         }
+        Step::RefreshRate { display, before, after } => {
+            display::set_rate(display, if back { *before } else { *after }, true)
+        }
         Step::Store { setting, before, after } => store::set(*setting, if back { *before } else { *after }),
         Step::Service { .. } | Step::Task { .. } | Step::Firewall { .. } | Step::Downloads { .. } => Ok(()),
     }
@@ -875,6 +892,9 @@ mod tests {
         assert_eq!(Step::from_json(&sound.to_json()), Some(sound));
         let unknown = json!({ "sound": "microphones", "for": "games", "before": "{old}", "after": "{new}" });
         assert_eq!(Step::from_json(&unknown), None);
+        let rate = Step::RefreshRate { display: r"\\?\DISPLAY#GSM5B7F#1".to_owned(), before: 60, after: 144 };
+        assert_eq!(Step::from_json(&rate.to_json()), Some(rate));
+        assert_eq!(Step::from_json(&json!({ "refresh rate of": "1", "before": -1, "after": 144 })), None);
         let store = Step::Store { setting: store::Setting::Autoplay, before: None, after: Some(false) };
         assert_eq!(Step::from_json(&store.to_json()), Some(store));
         assert_eq!(Step::from_json(&json!({ "store": "VideoAutoplay", "after": false })), None);

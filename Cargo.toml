@@ -45,6 +45,7 @@ windows-sys = { version = "0.61", features = [
     "Wdk_System_SystemInformation",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_DeviceQuery",
+    "Win32_Devices_Display",
     "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Globalization",

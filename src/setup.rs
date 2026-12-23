@@ -11,10 +11,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::changes::{self, Set, Step};
+use crate::display::{self, Display};
 use crate::graphics::{self, Vendor};
 use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
-use crate::{apps, delivery, devices, firefox, night_light, nvidia, steam, store};
+use crate::{applog, apps, delivery, devices, firefox, night_light, nvidia, steam, store};
 
 // --- Windows settings ---------------------------------------------------------------------------------------
 
@@ -337,6 +338,31 @@ unsafe fn announce(area: *const u16) {
     }
 }
 
+/// Raises the monitors to their best rate, which lasts only once `looks_right` said so. Otherwise they go back.
+pub fn raise_rates(displays: &[Display], looks_right: impl FnOnce() -> bool) -> Result<(), String> {
+    display::raise(displays).map_err(|error| error.to_string())?;
+    if !looks_right() {
+        applog::info("setup", "The refresh rate goes back.");
+        return display::lower(displays, false).map_err(|error| error.to_string());
+    }
+    let steps = displays
+        .iter()
+        .map(|display| {
+            // As Windows gives it now, which may be 1 Hz beside what it was asked for.
+            let after = display::rate_of(&display.id).unwrap_or(display.best);
+            Step::RefreshRate { display: display.id.clone(), before: display.now, after }
+        })
+        .collect();
+    let raised = |display: &Display| format!("{} from {} to {} Hz", display.name, display.now, display.best);
+    let detail = format!("{}.", displays.iter().map(raised).collect::<Vec<_>>().join(", "));
+    let kept = changes::journal().apply(steps, |_| ("Raised the refresh rate".to_owned(), detail.clone()));
+    if kept.is_err() {
+        // What can't be undone later doesn't stay now.
+        let _ = display::lower(displays, true);
+    }
+    kept
+}
+
 /// The device the user picked becomes the default for sound and for calls.
 pub fn use_for_all(kind: Kind, device: &Device) -> Result<(), String> {
     let mut steps = Vec::new();
@@ -410,6 +436,7 @@ pub struct Found {
     pub language: String,
     /// The graphics vendors' apps, where installed.
     pub vendor_apps: Vec<(Vendor, PathBuf)>,
+    pub displays: Vec<Display>,
     pub speakers: Vec<Device>,
     pub microphones: Vec<Device>,
 }
@@ -556,6 +583,7 @@ impl Found {
             tweak(Tweak::NightLight).or_else(|| {
                 guide("night-light", "Night light", "Turn on Schedule night light.", "ms-settings:nightlight")
             }),
+            (!self.displays.is_empty()).then(|| Setting::RefreshRate(self.displays.clone())),
             sound(Kind::Speakers, &self.speakers),
             sound(Kind::Microphones, &self.microphones),
             // Network & internet
@@ -707,6 +735,7 @@ pub fn look() -> Found {
         devices: devices::present_ids().unwrap_or_default(),
         language: ui_language(),
         vendor_apps,
+        displays: display::displays(),
         speakers: sound::devices(Kind::Speakers),
         microphones: sound::devices(Kind::Microphones),
     }
@@ -742,13 +771,14 @@ pub struct Guide {
     pub open: Option<String>,
 }
 
-/// A row of the Windows list: a setting this app makes, and whether it is made, one made by hand, or a device to
-/// choose, which only the user knows.
+/// A row of the Windows list: a setting this app makes, and whether it is made, one made by hand, a device to
+/// choose, which only the user knows, or the monitors' refresh rates, which only the user can see to be right.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Setting {
     Made(Tweak, bool),
     ByHand(Guide),
     Sound(Kind, Vec<Device>),
+    RefreshRate(Vec<Display>),
 }
 
 impl Setting {
@@ -758,6 +788,7 @@ impl Setting {
             Setting::ByHand(guide) => guide.key,
             Setting::Sound(Kind::Speakers, _) => "main-speakers",
             Setting::Sound(Kind::Microphones, _) => "main-microphone",
+            Setting::RefreshRate(_) => "refresh-rate",
         }
     }
 
@@ -768,8 +799,26 @@ impl Setting {
             Setting::ByHand(_) => ticked.contains(self.key()),
             // With only one there is nothing to choose.
             Setting::Sound(_, devices) => devices.len() == 1 || ticked.contains(self.key()),
+            Setting::RefreshRate(displays) => displays.iter().all(Display::is_at_best),
         }
     }
+}
+
+/// The rate each monitor runs at, such as 'LG ULTRAGEAR at 144 Hz', or what those not at their best could do.
+pub fn rates_now(displays: &[Display]) -> String {
+    let below: Vec<String> = displays
+        .iter()
+        .filter(|display| !display.is_at_best())
+        .map(|display| format!("{} runs at {} Hz and can do {} Hz.", display.name, display.now, display.best))
+        .collect();
+    if !below.is_empty() {
+        return format!("{} Smoother, but takes more power.", below.join(" "));
+    }
+    let rate = |display: &Display| match display.dynamic {
+        true => format!("{} at up to {} Hz", display.name, display.best),
+        false => format!("{} at {} Hz", display.name, display.now),
+    };
+    displays.iter().map(rate).collect::<Vec<_>>().join(", ")
 }
 
 /// Which devices are used now, such as 'Headset' or 'Speakers for sound, Headset for calls'.
@@ -943,11 +992,38 @@ mod tests {
         assert_eq!(windows.iter().map(Setting::key).collect::<Vec<_>>(), keys);
         assert_eq!(windows[0], Setting::Made(Tweak::NightLight, true));
         assert_eq!(windows[5], Setting::Made(Tweak::DeliveryOptimization, false));
-        // Devices to choose from come where Settings has them.
+        // Monitors and devices to choose from come where Settings has them.
+        found.displays = vec![monitor("LG", 60)];
         found.speakers = vec![device("Headset", true, true)];
         found.microphones = found.speakers.clone();
         let keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
-        assert_eq!(keys[..4], ["night-light", "main-speakers", "main-microphone", "network"]);
+        assert_eq!(keys[..5], ["night-light", "refresh-rate", "main-speakers", "main-microphone", "network"]);
+    }
+
+    fn monitor(name: &str, now: u32) -> Display {
+        Display { id: format!("{{{name}}}"), name: name.to_owned(), now, best: 144, dynamic: false }
+    }
+
+    #[test]
+    fn the_refresh_rate_is_done_once_every_monitor_is_at_its_best() {
+        let ticked = BTreeSet::new();
+        let mut monitors = vec![monitor("LG", 144), monitor("BenQ", 60)];
+        assert!(!Setting::RefreshRate(monitors.clone()).is_done(&ticked));
+        let below = "BenQ runs at 60 Hz and can do 144 Hz. Smoother, but takes more power.";
+        assert_eq!(rates_now(&monitors), below);
+        monitors[1].now = 144;
+        assert!(Setting::RefreshRate(monitors.clone()).is_done(&ticked));
+        assert_eq!(rates_now(&monitors), "LG at 144 Hz, BenQ at 144 Hz");
+        monitors.remove(0).dynamic = true;
+        monitors[0].dynamic = true;
+        assert_eq!(rates_now(&monitors), "BenQ at up to 144 Hz");
+    }
+
+    #[test]
+    fn nobody_is_asked_about_a_rate_that_couldnt_be_set() {
+        // No test changes the monitors, so raising them fails here.
+        let asked = raise_rates(&[monitor("LG", 60)], || panic!("nothing to look at"));
+        assert_eq!(asked, Err("not in a test".to_owned()));
     }
 
     fn device(name: &str, for_sound: bool, for_calls: bool) -> Device {
@@ -993,6 +1069,7 @@ mod tests {
         found.graphics = vec![Vendor::Nvidia, Vendor::Amd];
         found.devices = vec![r"USB\VID_1532&PID_0E03".into(), r"USB\VID_046D&PID_C52B".into()];
         found.tweaks = Tweak::ALL.iter().map(|&tweak| (tweak, false)).collect();
+        found.displays = vec![monitor("LG", 60)];
         found.speakers = vec![device("Headset", true, true)];
         found.microphones = found.speakers.clone();
         let mut keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();

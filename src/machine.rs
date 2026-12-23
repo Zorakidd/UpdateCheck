@@ -18,7 +18,14 @@ pub const STILL_RUNNING: &str = "Windows is still working on it. Look again in a
 
 /// Whether the step is one of those made here.
 pub fn needs_admin(step: &Step) -> bool {
-    !matches!(step, Step::Registry { .. } | Step::NightLight { .. } | Step::Sound { .. } | Step::Store { .. })
+    !matches!(
+        step,
+        Step::Registry { .. }
+            | Step::NightLight { .. }
+            | Step::Sound { .. }
+            | Step::RefreshRate { .. }
+            | Step::Store { .. }
+    )
 }
 
 /// The call that brings the step about, or with `back` undoes it: one of the functions in `WORK`, and its arguments.
@@ -47,9 +54,11 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
             mode => Err(format!("The list of changes names a mode this app never sets: {mode}")),
         },
         Step::Firewall { .. } => Err("Firewall rules have a script of their own.".to_owned()),
-        Step::Registry { .. } | Step::NightLight { .. } | Step::Sound { .. } | Step::Store { .. } => {
-            Err("Nothing an administrator is needed for.".to_owned())
-        }
+        Step::Registry { .. }
+        | Step::NightLight { .. }
+        | Step::Sound { .. }
+        | Step::RefreshRate { .. }
+        | Step::Store { .. } => Err("Nothing an administrator is needed for.".to_owned()),
     }
 }
 
@@ -134,6 +143,7 @@ fn pretend(step: &Step, back: bool) {
         | Step::Firewall { .. }
         | Step::NightLight { .. }
         | Step::Sound { .. }
+        | Step::RefreshRate { .. }
         | Step::Store { .. } => {}
     }
 }

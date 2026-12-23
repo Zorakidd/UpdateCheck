@@ -215,6 +215,7 @@ pub(super) fn undo_text(change: &Change) -> String {
             | Step::NightLight { .. }
             | Step::Downloads { .. }
             | Step::Sound { .. }
+            | Step::RefreshRate { .. }
             | Step::Store { .. } => settings += 1,
             Step::Service { name, .. } => services.push(name.as_str()),
             Step::Task { .. } => tasks += 1,

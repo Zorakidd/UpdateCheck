@@ -28,6 +28,7 @@ use egui::{
     SystemTheme, ThemePreference, Ui, UiBuilder, ViewportCommand, WindowLevel, pos2, vec2,
 };
 
+use crate::display::Display;
 use crate::graphics::{DriverChecks, Vendor, VendorApp};
 use crate::pending::{self, PendingChecks, SharedSearch, Status};
 use crate::state::{self, Now, State, Step};
@@ -336,6 +337,11 @@ enum Dialog {
         devices: Vec<sound::Device>,
         key: &'static str,
         picked: usize,
+    },
+    /// Whether the monitors' new refresh rate looks right. They go back by themselves after `until`.
+    KeepRate {
+        displays: Vec<Display>,
+        until: Instant,
     },
 }
 
@@ -1071,6 +1077,7 @@ impl App {
                     self.use_device(kind, devices.swap_remove(picked), key);
                 }
             }
+            Dialog::KeepRate { .. } => self.keep_rate(answer == Some(0)),
         }
     }
 
@@ -1349,6 +1356,12 @@ impl App {
         consider(self.undo.as_ref().map(|undo| undo.until));
         consider(self.info.copied_until);
         consider(self.devices.copied.map(|(_, until)| until));
+        if let Some(Dialog::KeepRate { until, .. }) = self.dialogs.front()
+            && let Some(left) = until.checked_duration_since(now)
+        {
+            // The next second it counts down.
+            consider(Some(now + Duration::from_nanos(left.subsec_nanos().into()) + Duration::from_millis(5)));
+        }
         if self.page == Page::Devices {
             consider(self.devices_poll_at());
         }
@@ -1468,6 +1481,7 @@ impl eframe::App for App {
             let result = task.receiver.recv().ok();
             self.autostart_changed(result);
         }
+        self.end_trial();
         if let (Some(place), Some(file)) = (self.place, &self.place_file)
             && let Err(error) = place.save(file)
         {
@@ -1592,6 +1606,21 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 body: format!("Windows {what}. Undo is under Settings\u{a0}>\u{a0}Changes."),
                 buttons: vec![("Use this one".to_owned(), Look::Primary), ("Cancel".to_owned(), Look::Secondary)],
                 choices: devices.iter().enumerate().map(choice).collect(),
+                ..Default::default()
+            }
+        }
+        Dialog::KeepRate { displays, until } => {
+            let rate = |display: &Display| {
+                format!("{} now runs at {} Hz instead of {} Hz.", display.name, display.best, display.now)
+            };
+            let seconds = until.saturating_duration_since(Instant::now()).as_secs_f32().ceil();
+            let time = if seconds == 1.0 { "1 second".to_owned() } else { format!("{seconds} seconds") };
+            let displays: Vec<String> = displays.iter().map(rate).collect();
+            DialogText {
+                title: "Does the picture look right?".to_owned(),
+                body: format!("{}\n\nWithout an answer it goes back in {time}.", displays.join("\n")),
+                buttons: vec![("Keep it".to_owned(), Look::Primary), ("Go back".to_owned(), Look::Secondary)],
+                focus: 1,
                 ..Default::default()
             }
         }
