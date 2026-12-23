@@ -14,6 +14,7 @@ use crate::applog;
 use crate::firewall;
 use crate::machine;
 use crate::services::{self, Start};
+use crate::setup;
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
 
@@ -524,6 +525,10 @@ impl Journal {
             return Err(format!("Windows couldn't put everything back: {error}"));
         }
         applog::info("changes", format!("Undid {:?} of {}", change.title, change.at.format("%Y-%m-%d %H:%M")));
+        setup::announce_values_in(standing.iter().filter_map(|step| match step {
+            Step::Registry { key, .. } => Some(key.as_str()),
+            _ => None,
+        }));
         self.update(|changes| {
             if let Some(change) = changes.iter_mut().find(|change| change.id == id) {
                 change.undone = Some(state::local_now());

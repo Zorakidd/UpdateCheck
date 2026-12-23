@@ -127,8 +127,9 @@ so you see at a glance which steps matter this week.
 - Nothing happens on the first click. A question says in plain words what happens, what it brings, what you lose
   and the way back, and marks in red what can't be undone. Virus protection, the firewall itself, security updates
   and drivers are never offered to be turned off.
-- **Changes**, in **Settings**, lists everything Update Check changed on this PC, with **Undo** for all that can be
-  put back. If something else has changed the same setting since, Undo leaves it alone.
+- **Changes**, in **Settings**, lists what you turned off, removed, cleaned up or changed in Windows with Update
+  Check, with **Undo** for all that it can put back. If something else has changed the same setting since, Undo
+  leaves it alone.
 
 ### Set up (beta)
 
@@ -282,8 +283,10 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   know. Removing goes by the rule's ID, never its name, asks once through UAC and checks again that the file is
   missing and the rule is unchanged. The whole rule is written down first, and undo makes it again under a new ID.
 - **Undo.** Before the app changes a setting, service, scheduled task or firewall rule, it writes down what is
-  there. Settings > Changes lists everything with an Undo button that puts exactly that back, and leaves alone what
-  was changed again since. What can't be brought back, such as the data of a removed app, is marked there.
+  there. Settings > Changes lists it with an Undo button that puts exactly that back, and leaves alone what was changed
+  again since. What the app can't bring back, such as a removed app and its data, the shortcut arrows or Steam's
+  settings, is marked there. What a console does, such as an upgrade or an installation, and erasing a USB drive aren't
+  on the list.
 
 ## Build it yourself
 

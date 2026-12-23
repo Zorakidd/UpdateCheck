@@ -9,6 +9,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
 };
 
+use crate::changes::{self, Set};
 use crate::graphics::{self, Vendor};
 use crate::system::{self, Hive};
 use crate::{apps, devices, steam};
@@ -73,6 +74,17 @@ impl Tweak {
         }
     }
 
+    /// What the list of changes calls it.
+    fn done(self) -> &'static str {
+        match self {
+            Tweak::DarkMode => "Turned on dark mode",
+            Tweak::ShortcutArrows => "Hid the arrows on shortcuts",
+            Tweak::SearchLabel => "Changed the search on the taskbar",
+            Tweak::TaskView => "Hid the Task view button",
+            Tweak::Steam => "Changed Steam's settings",
+        }
+    }
+
     pub fn button(self) -> &'static str {
         match self {
             Tweak::DarkMode => "Turn on",
@@ -102,17 +114,45 @@ impl Tweak {
     }
 
     pub fn set(self) -> Result<(), String> {
-        // What the notice that a setting changed names, so that Explorer and the apps look again.
-        let area = match self {
-            Tweak::DarkMode => windows_sys::w!("ImmersiveColorSet"),
-            Tweak::SearchLabel | Tweak::TaskView => windows_sys::w!("TraySettings"),
-            Tweak::ShortcutArrows => return hide_shortcut_arrows(),
-            Tweak::Steam => return steam::set(),
+        let lasting = match self {
+            Tweak::ShortcutArrows => {
+                hide_shortcut_arrows()?;
+                format!(
+                    "An administrator can bring them back by deleting the value {SHORTCUT_ARROW} in \
+                     HKEY_LOCAL_MACHINE\\{SHELL_ICONS}."
+                )
+            }
+            Tweak::Steam => {
+                steam::set()?;
+                "Steam's own settings turn each of them back on.".to_owned()
+            }
+            Tweak::DarkMode | Tweak::SearchLabel | Tweak::TaskView => {
+                let set = changes::journal().set(self.done(), self.note(), &sets_under(self.values(), ""));
+                changes::all(set).map_err(|error| error.to_string())?;
+                announce_values_in(self.values().iter().map(|&(key, ..)| key));
+                return Ok(());
+            }
         };
-        set_under(self.values(), "").map_err(|error| error.to_string())?;
-        // SAFETY: `w!` makes a constant that ends with a zero, so it is there for as long as the app runs.
-        unsafe { announce(area) };
+        changes::journal().note(self.done(), self.note(), &lasting);
         Ok(())
+    }
+}
+
+/// Has Explorer and the apps look again at what was changed in these keys of HKEY_CURRENT_USER, if they show it.
+pub fn announce_values_in<'a>(keys: impl Iterator<Item = &'a str>) {
+    let (mut colors, mut taskbar) = (false, false);
+    for key in keys {
+        colors |= key == PERSONALIZE;
+        taskbar |= key == SEARCH || key == ADVANCED;
+    }
+    // SAFETY: `w!` makes constants that end with a zero, so they are there for as long as the app runs.
+    unsafe {
+        if colors {
+            announce(windows_sys::w!("ImmersiveColorSet"));
+        }
+        if taskbar {
+            announce(windows_sys::w!("TraySettings"));
+        }
     }
 }
 
@@ -149,10 +189,8 @@ fn is_set_under(values: &[(&str, &str, u32)], root: &str) -> bool {
     values.iter().all(|&(key, name, data)| system::reg_dword(Hive::CurrentUser, &under(root, key), name) == Some(data))
 }
 
-fn set_under(values: &[(&str, &str, u32)], root: &str) -> std::io::Result<()> {
-    values
-        .iter()
-        .try_for_each(|&(key, name, data)| system::create_reg_dword(Hive::CurrentUser, &under(root, key), name, data))
+fn sets_under(values: &[(&str, &str, u32)], root: &str) -> Vec<Set> {
+    values.iter().map(|&(key, name, data)| Set::dword(&under(root, key), name, data)).collect()
 }
 
 /// Tells every window that a setting changed, as Settings does. A window that doesn't answer within a second is
@@ -571,10 +609,17 @@ mod tests {
     #[test]
     fn settings_are_written_and_read_back_as_settings_writes_them() {
         let _ = system::delete_reg_tree(Hive::CurrentUser, TEST_ROOT);
+        let dir = crate::state::tests::temp_dir("setup");
+        let journal = changes::Journal(dir.join("changes.json"));
         for tweak in Tweak::ALL.into_iter().filter(|tweak| !tweak.values().is_empty()) {
-            assert!(!is_set_under(tweak.values(), TEST_ROOT), "{tweak:?} counted as set before it was");
-            set_under(tweak.values(), TEST_ROOT).unwrap();
-            assert!(is_set_under(tweak.values(), TEST_ROOT), "{tweak:?} not set after setting it");
+            let set = || {
+                assert!(!is_set_under(tweak.values(), TEST_ROOT), "{tweak:?} counted as set before it was");
+                changes::all(journal.set(tweak.done(), tweak.note(), &sets_under(tweak.values(), TEST_ROOT))).unwrap();
+                assert!(is_set_under(tweak.values(), TEST_ROOT), "{tweak:?} not set after setting it");
+            };
+            set();
+            journal.undo(journal.list().unwrap()[0].id).unwrap();
+            set();
         }
         // One value of two is not enough for dark mode.
         system::create_reg_dword(Hive::CurrentUser, &under(TEST_ROOT, PERSONALIZE), "SystemUsesLightTheme", 1).unwrap();

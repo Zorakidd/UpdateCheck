@@ -56,6 +56,11 @@ impl App {
         }
     }
 
+    /// Something the tab shows may have been changed elsewhere, so the next visit looks again.
+    pub(super) fn setup_changed(&mut self) {
+        self.setup.looked_at = None;
+    }
+
     /// Coming back to the window on the tab looks again, as an app may have been installed in the meantime.
     pub(super) fn setup_focus_gained(&mut self) {
         if self.page == Page::Main && self.tab == Tab::Setup {

@@ -639,8 +639,9 @@ fn write_string(key: &Key, value: &str, data: &str) -> io::Result<()> {
 }
 
 /// Sets a DWORD, and creates the key first if it doesn't exist yet.
+#[cfg(test)]
 pub fn create_reg_dword(hive: Hive, key: &str, value: &str, data: u32) -> io::Result<()> {
-    write_dword(&create_key(hive, key)?, value, data)
+    create_reg_data(hive, key, value, &RegData::dword(data))
 }
 
 fn create_key(hive: Hive, key: &str) -> io::Result<Key> {
@@ -678,13 +679,6 @@ pub fn delete_reg_tree(hive: Hive, key: &str) -> io::Result<()> {
 pub fn delete_empty_reg_key(key: &str) {
     // SAFETY: The temporary name ends with a zero and lives until the call returns.
     unsafe { windows_sys::Win32::System::Registry::RegDeleteKeyW(HKEY_CURRENT_USER, wide(key).as_ptr()) };
-}
-
-fn write_dword(key: &Key, value: &str, data: u32) -> io::Result<()> {
-    let data = data.to_le_bytes();
-    // SAFETY: The length given is that of the four local bytes, and the value's name ends with a zero.
-    let status = unsafe { RegSetValueExW(key.0, wide(value).as_ptr(), 0, REG_DWORD, data.as_ptr(), data.len() as u32) };
-    if status == 0 { Ok(()) } else { Err(os_error(status)) }
 }
 
 /// Sets a binary value, and creates the key first if it doesn't exist yet.

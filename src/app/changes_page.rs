@@ -81,6 +81,7 @@ impl App {
             // A listing under way may have looked before the change was undone.
             self.changes.loading = None;
             self.load_changes();
+            self.setup_changed();
             // The Apps tab says what is turned off.
             if self.apps_shown() {
                 self.start_scan();
@@ -90,8 +91,8 @@ impl App {
 
     pub(super) fn changes_page(&mut self, ui: &mut Ui) {
         let p = ui::palette(ui.ctx());
-        let intro = "Everything Update Check changed on this PC, with what was there before. Undo puts exactly that \
-                     back.";
+        let intro = "What you turned off, removed, cleaned up or changed in Windows here. Undo puts back exactly what \
+                     was there before.";
         ui::text(ui, intro, ui::regular(13.0), p.muted);
         ui.add_space(14.0);
         if let Some(result) = &self.changes.result {
