@@ -91,6 +91,9 @@ impl App {
         {
             self.start_scan();
         }
+        if on_tab {
+            self.look_at(Area::Privacy);
+        }
     }
 
     pub(super) fn removing_apps(&self) -> bool {
