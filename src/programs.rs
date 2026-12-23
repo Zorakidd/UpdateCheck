@@ -24,7 +24,8 @@ pub fn running() -> Vec<String> {
     // In units of 8 bytes, so that the entries, which hold pointers, are aligned in it.
     let mut buffer = vec![0u64; 64 * 1024];
     let mut needed = 0u32;
-    for _ in 0..6 {
+    let mut tries = 0;
+    loop {
         let size = (buffer.len() * 8) as u32;
         // SAFETY: The buffer has the size given, and `needed` is a local out-parameter.
         let status = unsafe {
@@ -33,9 +34,10 @@ pub fn running() -> Vec<String> {
         match status {
             0 => break,
             // More may start until the next try.
-            TOO_SMALL => buffer.resize(needed as usize / 8 + 16 * 1024, 0),
+            TOO_SMALL if tries < 5 => buffer.resize(needed as usize / 8 + 16 * 1024, 0),
             _ => return Vec::new(),
         }
+        tries += 1;
     }
     let end = buffer.len() * 8;
     let mut found = Vec::new();
