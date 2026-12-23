@@ -200,8 +200,14 @@ impl State {
     /// Start a new week if one has begun. Returns whether it did.
     pub fn roll_over(&mut self, now: &Now) -> bool {
         let start = self.current_cycle_start(now);
-        if self.cycle_start.is_some_and(|current| start <= current) {
-            return false;
+        if let Some(current) = self.cycle_start {
+            // A week that is still to come began while the clock was wrong. It would hold back every new week until
+            // then. A day ahead is only another time zone.
+            if current > now.date_naive() + Duration::days(1) {
+                self.completed_weeks.retain(|week| *week <= start);
+            } else if start <= current {
+                return false;
+            }
         }
         self.cycle_start = Some(start);
         self.done.clear();
@@ -563,6 +569,23 @@ pub mod tests {
 
         assert!(!state.roll_over(&winter.with_ymd_and_hms(2026, 10, 26, 9, 30, 0).unwrap()));
         assert_eq!(state.done, BTreeSet::from(["a".to_owned()]));
+    }
+
+    #[test]
+    fn a_week_begun_by_a_wrong_clock_ends_once_the_clock_is_right() {
+        let mut state = make_state(0, 10);
+        state.completed_weeks = vec![date(2026, 9, 7)];
+        // The clock says 2030, and the whole checklist is ticked off.
+        state.roll_over(&Now::from(FixedOffset::east_opt(0).unwrap().with_ymd_and_hms(2030, 1, 9, 12, 0, 0).unwrap()));
+        state.set_done("a", true, &at(16, 9, 0));
+        state.set_done("b", true, &at(16, 9, 0));
+        assert_eq!(state.completed_weeks.len(), 2);
+
+        assert!(state.roll_over(&at(16, 9, 0)));
+        assert_eq!(state.cycle_start, Some(date(2026, 9, 14)));
+        assert!(state.done.is_empty());
+        assert_eq!(state.completed_weeks, [date(2026, 9, 7)]);
+        assert!(!state.roll_over(&at(16, 9, 0)));
     }
 
     #[test]
