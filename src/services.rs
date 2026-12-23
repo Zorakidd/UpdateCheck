@@ -87,7 +87,7 @@ const PARTS: [Spec; 9] = [
         key: "DiagTrack",
         name: "Telemetry",
         note: "Sends Microsoft data about how the PC is used, and asks for feedback now and then. Windows works the \
-               same without it. Turned off for the whole PC.",
+               same without it.",
         recommended: true,
         desktop_only: false,
         services: &[Service { name: "DiagTrack", off: Start::Disabled }],
