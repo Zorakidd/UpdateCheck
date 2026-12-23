@@ -13,6 +13,10 @@ so you see at a glance which steps matter this week.
   <a href="https://github.com/Zorakidd/UpdateCheck/releases/latest">What's new</a> ·
   <a href="https://github.com/Zorakidd/UpdateCheck/releases">All versions</a>
 </p>
+<p align="center">
+  For developers: <a href="https://github.com/Zorakidd/UpdateCheck/releases/latest/download/UpdateCheckDeveloper.exe">UpdateCheckDeveloper.exe</a>,
+  the same app that also shows which folders take the most room
+</p>
 
 <p align="center">
   <img src="docs/checklist.png" width="460" alt="The weekly checklist: Windows Update with one update waiting, optional driver updates with nothing waiting, and the graphics driver up to date">
@@ -25,15 +29,16 @@ so you see at a glance which steps matter this week.
 - **Shows what's waiting.** Windows Update, optional driver updates and your desktop apps say how many
   updates are queued, for example "2 upgrades waiting", and each step ticks itself off when there are none.
   So do Graphics drivers when NVIDIA's driver is up to date, Microsoft Defender when its protection updated
-  within a day, Free up space with 20 GB or more free, Preinstalled apps once none are left, and Firewall once
-  no removed program is still allowed through.
+  within a day, Free up space with 20 GB or more free and nothing left to clean up, Preinstalled apps once none
+  are left, and Firewall once no removed program is still allowed through.
 - **Graphics drivers.** Lists your NVIDIA, AMD or Intel graphics with the installed driver, tells you when
   NVIDIA has a newer one, and opens NVIDIA App, AMD Software or Intel Graphics Software for you.
 - **Removes apps you never use.** Preinstalled apps such as Solitaire, the MSN apps or Clipchamp, removed
   for your account in one go. Apps you want to keep, you set aside with **Ignore**.
-- **Tidies up.** Shows what takes up space and memory, what starts with Windows or on a schedule, what Windows
-  notes down about you, and what the firewall still lets through for programs long gone. Before anything is done
-  it says what happens, what it brings and what you lose, and nearly all of it can be undone.
+- **Tidies up.** Clears out temporary files, old crash reports and Spotify's cache, and what removed programs left
+  in the firewall. Shows what starts by itself and what Windows notes down about you, each with a switch. Before
+  anything is done it says what happens, what it brings and what you lose, and all but deleted files can be
+  brought back.
 - **Sets up a new PC** (beta). The drivers for your hardware, dark mode and a tidier taskbar in one click
   each, the usual apps installed with winget, and what to set in Settings and in your apps, ticked off once.
 - **Knows your PC.** Maker and model, processor, memory, graphics, drives, Windows version, BIOS, Secure
@@ -68,8 +73,12 @@ so you see at a glance which steps matter this week.
   for a restart to finish installing them. Driver updates include firmware, which on many brand PCs means
   the BIOS. If Windows gives no clear answer, a step says nothing rather than guess.
 - **Free up space** says how much room is left on the drive Windows is on, and stands out below 20 GB, about
-  what Windows needs to install a new version of itself. It also counts the temporary files nothing has used
-  for a day, and **Clean up** deletes them. Files an app still has open are left.
+  what Windows needs to install a new version of itself. **Clean up** deletes the temporary files nothing has used
+  for a day, crash reports and VS Code's extension downloads older than a week, and what Spotify kept from playing.
+  It lists all of it and asks first. Songs you downloaded in Spotify stay, and so do files an app still has open and
+  the graphics that games prepare to start faster.
+- **Firewall** counts the removed programs that Windows still lets through. **Clean up** names them and takes their
+  rules away. Everything that is still there stays allowed.
 - The counts are looked up again when you come back to the window after installing something. Desktop
   apps counts again as soon as winget is through, even while its window stays open.
 - winget lists some upgrades that `winget upgrade --all` then skips, such as one whose new version comes
@@ -95,25 +104,34 @@ so you see at a glance which steps matter this week.
 - **Resume**, which continues on the PC what you had open on your phone, is part of Windows and can't be
   removed. Ticking it turns it off for your account, as its switch in Settings does, and ends
   `CrossDeviceResume.exe`. Windows starts that again at every sign-in anyway, so the app ends it each time it
-  starts with Windows. **Turn on** at the end of the tab brings it back.
+  starts with Windows.
 - **Startup apps** lists which of Discord, Steam, Spotify, Ubisoft Connect, OneDrive, Microsoft Teams and
   Microsoft Edge start with Windows, which makes signing in slower. Ticking it turns them off at startup, as
   Task Manager does: they stay installed and still open when you start them. OneDrive is left alone while
-  you are signed in to it, since only it can open your files that are online only. **Turn on** at the end
-  of the tab brings back the ones turned off here.
+  you are signed in to it, since only it can open your files that are online only.
 - **For the whole PC** lists services, scheduled tasks and optional features of Windows that most PCs never
   need: Telemetry (recommended), Program Compatibility Assistant, Intel's ME WMI provider, the location
   service (only on desktop PCs, as laptops need it for the time zone and Find my device), Windows'
   AI components (set to start only when a feature asks for them), the search for a mobile data modem, offline
   maps, Work Folders and SMB Direct. They belong to every account, so Windows asks once for administrator rights,
-  however many are ticked. Services and tasks are turned off, and **Turn on** at the end of the tab brings
-  them back; Work Folders and SMB Direct are removed and come back in Windows Features. Printing, search,
-  Wi-Fi and the Xbox services are never offered.
+  however many are ticked. Services and tasks are turned off; Work Folders and SMB Direct are removed, which
+  Windows finishes at the next restart, and come back in Windows Features. Printing, search, Wi-Fi and the Xbox
+  services are never offered.
 - Microsoft Edge (where Windows allows it, in the European Economic Area), OneDrive, trial software and
   what Windows leaves behind, such as PC Health Check, can only be removed in Windows' Settings, so the tab
   tells you step by step how.
-- **Ignore** keeps an app: it is no longer offered or counted, and is listed at the end of the tab with
-  **Show again**.
+- **Ignore** keeps an app: it is no longer offered or counted.
+- **Turned off** and **Ignored** at the end of the tab open with a click. **Turn on** brings back what you turned off
+  here, and **Show again** offers an app you ignored once more.
+- **Startup** opens a page with every program that starts by itself, when you sign in or at certain times, with the
+  memory it uses. A switch keeps one from starting. The program stays installed.
+- **Privacy** opens a page with what Windows notes down about you or shows you unasked. What suits almost everyone
+  can be turned off in one go; the rest is your choice, with what speaks for and against it.
+- Nothing happens on the first click. A question says in plain words what happens, what it brings, what you lose
+  and the way back, and marks in red what can't be undone. Virus protection, the firewall itself, security updates
+  and drivers are never offered to be turned off.
+- **Changes**, in **Settings**, lists everything Update Check changed on this PC, with **Undo** for all that can be
+  put back. If something else has changed the same setting since, Undo leaves it alone.
 
 ### Set up (beta)
 
@@ -137,18 +155,6 @@ rest you tick off yourself.
   library uses Low bandwidth mode and Low performance mode without community content. Steam keeps these
   settings on the PC rather than with your account, so a new PC starts with its defaults. If Steam is open,
   it closes first and opens again afterwards.
-
-### Tidy up
-
-- Each area opens its own page: **Space**, **Memory**, **Startup**, **Schedule**, **Power**, **Privacy** and
-  **Firewall**. What suits almost everyone comes first and can be done in one go. The rest is your choice, with
-  what speaks for and against it.
-- Nothing happens on the first click. A question says in plain words what happens, what it brings, what you lose
-  and the way back, and marks in red what can't be undone, such as deleted files.
-- **Changes** lists everything Update Check changed on this PC, with **Undo** for all that can be put back. If
-  something else has changed the same setting since, Undo leaves it alone.
-- **Memory** only shows what is running. Close a program yourself if you don't need it.
-- Virus protection, the firewall itself, security updates and drivers are never offered to be turned off.
 
 ### PC info
 
@@ -205,9 +211,10 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   Policy Preferences, an Intune script or any other way of setting a registry value, to roll out new
   versions yourself. The app then never contacts GitHub, and Settings says that your organization keeps it
   up to date.
-- **Rights.** Nothing needs administrator rights except Check system files, Repair Windows, Clear DNS cache and Reset a USB
-  drive, which ask through UAC. The reminder is a per-user sign-in entry (`HKCU\...\Run`) and a per-user
-  Task Scheduler task, `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users
+- **Rights.** The app runs without administrator rights. Check system files, Repair Windows, Clear DNS cache, Reset
+  a USB drive, the parts for the whole PC, removing firewall rules, hiding the shortcut arrows, scheduled tasks and
+  the startup entries of all users ask through UAC. The reminder is a per-user sign-in entry (`HKCU\...\Run`) and
+  a per-user Task Scheduler task, `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users
   on one PC each have their own. They are re-registered if the .exe moves. Apps are only ever removed for
   the signed-in user. **Windows ads** sets `SilentInstalledAppsEnabled`, `OemPreInstalledAppsEnabled` and
   `PreInstalledAppsEnabled` in `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager` to `0`,
@@ -229,15 +236,13 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   process at every start. The parts **for the whole PC** are read without administrator rights, from
   `Start` under `HKLM\SYSTEM\CurrentControlSet\Services\<service>`, from the Task Scheduler and from the
   feature's file in `System32`. Changing them runs one PowerShell script as administrator that calls
-  Windows' own programs: `sc.exe config` and `stop` (Telemetry, the compatibility assistant, the ME provider
+  Windows' own programs: `sc.exe config` and `stop` (Telemetry, the compatibility assistant, the ME provider,
   location and offline maps to Disabled, the AI components to Manual), `schtasks.exe /Change /DISABLE` (the
   telemetry tasks `Customer Experience Improvement Program\Consolidator` and `UsbCeip`, `Feedback\Siuf\DmClient`
-  and `DmClientOnScenarioDownload`, `WwanSvc\OobeDiscovery`, and `Maps\MapsToastTask` and `MapsUpdateTask`) and `Dism.exe /Disable-Feature` for the
-  features. Turning on sets each service back to how Windows ships it and starts it, and turns the tasks on
-  again. **Clean up** under Free up space
-  deletes the files in `%TEMP%` created, changed and last opened more than a day ago, and the folders that
-  leaves empty. It doesn't follow links, and leaves `%TEMP%` alone unless it is a folder named `Temp` or `Tmp`,
-  or one inside it.
+  and `DmClientOnScenarioDownload`, `WwanSvc\OobeDiscovery`, and `Maps\MapsToastTask` and `MapsUpdateTask`) and
+  `Dism.exe /Disable-Feature` for the features. Turning on sets each service back to how Windows ships it and
+  starts it, and turns the tasks on again. **Clean up** under Free up space leaves `%TEMP%` alone unless it is a
+  folder named `Temp` or `Tmp`, or one inside it, and also deletes the folders that become empty.
   On **Set up**, dark mode sets `AppsUseLightTheme` and `SystemUsesLightTheme` in
   `HKCU\...\CurrentVersion\Themes\Personalize` to `0`, the search label `SearchboxTaskbarMode` in
   `HKCU\...\CurrentVersion\Search` to `3`, and Task view `ShowTaskViewButton` in
@@ -257,32 +262,24 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   the Changes page), `update-check.log` (warnings and errors), `removed-apps.log` (what the Apps tab removed)
   and `startup-apps.txt` (the startup apps it turned off). The logs are kept to about 1 MB and 256 KB, with
   the previous log beside each as `.log.1`.
-- **Tidy up > Space.** Deletes for good, after a preview, and only older files: what nothing has created, changed
-  or opened in the account's temp folder for a day, and what hasn't changed for a week in
-  `%LOCALAPPDATA%\CrashDumps`, `%APPDATA%\Code\Crashpad\reports` and `%APPDATA%\Code\CachedExtensionVSIXs`. As a
-  choice of its own, never among "Clean up all": the shader caches of NVIDIA, AMD, Intel and Direct3D (a month)
-  and the Recycle Bin of all drives. It doesn't follow links out of these folders, and leaves files alone that a
-  program has open. Folders of 500 MB and more that only you can judge, such as Downloads, CurseForge, Spotify's
-  music cache or AI models, are listed with their size and an **Open** button and never cleaned up from here.
-- **Tidy up > Memory.** Asks Windows for the running programs twice, a second apart, and lists what they use:
-  memory (private bytes, so nothing shared is counted twice) and processor time across all cores. What runs from
-  one program's folder is counted together, and a script goes by the program that started it. It only shows this
-  and never closes anything.
-- **Tidy up > Startup.** Lists the `Run` keys of `HKCU` and `HKLM` (64 and 32 bit), both startup folders and the
+- **Free up space.** Deletes for good, after a question, and only in these folders: what nothing has created, changed
+  or opened in the account's temp folder for a day, what hasn't changed for a week in `%LOCALAPPDATA%\CrashDumps`,
+  `%APPDATA%\Code\Crashpad\reports` and `%APPDATA%\Code\CachedExtensionVSIXs`, and, while Spotify is closed, its
+  `Data` folder in `%LOCALAPPDATA%\Spotify` or in the Store app's `LocalCache\Spotify`. It doesn't follow links out of
+  these folders, and leaves files alone that a program has open. The shader caches of games and graphics drivers are
+  never deleted, as games then take longer to start. The developer build also lists folders of 500 MB and more that
+  only you can judge, such as Downloads, CurseForge or AI models, with their size and an **Open** button. It never
+  deletes anything in those.
+- **Startup, when you sign in.** Lists the `Run` keys of `HKCU` and `HKLM` (64 and 32 bit), both startup folders and the
   startup tasks of Store apps, with the memory each program uses at the moment (private bytes). A switch writes
   what Task Manager writes, the entry's value below `...\Explorer\StartupApproved\Run`, `Run32` or
   `StartupFolder`. Entries for all users need administrator rights and ask through UAC. The entry itself is never
   deleted, and virus protection has no switch.
-- **Tidy up > Schedule.** Lists the tasks in Task Scheduler that start another maker's program by themselves and
+- **Startup, at certain times.** Lists the tasks in Task Scheduler that start another maker's program by themselves and
   have run before, with when they do. Tasks under `\Microsoft\` are never listed. A switch turns the task off or on
   with `schtasks.exe /Change`, as administrator, and never deletes it. What brings security updates for a browser,
   belongs to the graphics driver or to virus protection has no switch.
-- **Tidy up > Power.** Hibernation runs `powercfg /hibernate on` or `off`, its file's size `powercfg /hibernate /type
-  full` or `reduced`, and fast startup is `HiberbootEnabled` in
-  `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power`. All three need administrator rights and ask
-  through UAC. The power plan switches between Windows' own Balanced and High performance. Nothing here is
-  recommended, and on a PC with a battery hibernation is listed as better left on.
-- **Tidy up > Privacy.** For the signed-in user, with the values Windows' Settings writes, never a policy, and
+- **Privacy page.** For the signed-in user, with the values Windows' Settings writes, never a policy, and
   only after a preview of what happens, what it brings and what is lost: `RestrictImplicitTextCollection`,
   `RestrictImplicitInkCollection` and `TrainedDataStore\HarvestContacts` in
   `HKCU\Software\Microsoft\InputPersonalization` with `AcceptedPrivacyPolicy` in
@@ -291,14 +288,14 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `HKCU\Software\Microsoft\Siuf\Rules` (feedback requests), `IsDynamicSearchBoxEnabled` in
   `...\CurrentVersion\SearchSettings` (search highlights) and `HasAccepted` in
   `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy` (online speech recognition).
-- **Tidy up > Firewall.** Reads the rules in
+- **Firewall.** Reads the rules in
   `HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules` and lists those
   that let a program through whose file is gone. It leaves out what is on a drive that isn't there or isn't a
   fixed one, everything in the Windows folder, Store apps, blocking rules, and any rule with a part it doesn't
   know. Removing goes by the rule's ID, never its name, asks once through UAC and checks again that the file is
   missing and the rule is unchanged. The whole rule is written down first, and undo makes it again under a new ID.
 - **Undo.** Before the app changes a setting, service, scheduled task or firewall rule, it writes down what is
-  there. Tidy up > Changes lists everything with an Undo button that puts exactly that back, and leaves alone what
+  there. Settings > Changes lists everything with an Undo button that puts exactly that back, and leaves alone what
   was changed again since. What can't be brought back, such as the data of a removed app, is marked there.
 
 ## Build it yourself

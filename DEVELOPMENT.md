@@ -8,6 +8,9 @@ cargo fmt
 cargo deny check
 ```
 
+`--features developer` builds the download for developers, which also shows the biggest folders. Run the tests with
+it too.
+
 It builds with stable Rust (edition 2024) and either Windows toolchain; [.cargo/config.toml](.cargo/config.toml)
 explains the linker the GNU one needs and why the MSVC one links the C runtime in. Either way the .exe needs
 nothing but Windows. The window is drawn with egui on Direct3D 12. Every `unsafe` block says in a `SAFETY`
@@ -17,14 +20,14 @@ A debug build never updates itself or registers with Windows startup on its own,
 reminder on its first start; the footer switch still works. For testing the window without disturbing the
 desktop, `UPDATE_CHECK_WINDOW_POS=x,y` opens it at that position without taking the focus (for example
 `-20000,-20000`, off screen), `UPDATE_CHECK_DATA` uses a different state file and `UPDATE_CHECK_TAB`
-opens a tab by its name (`Apps`, `Tidy up`, `PC info`), or a page: `Settings`,
-`Usb`, `Devices`, `Changes` or an area of Tidy up such as `Privacy`.
+opens a tab by its name (`Apps`, `PC info`), or a page: `Settings`, `Changes`, `Startup`, `Privacy`, `Devices`,
+`Usb`, or `Folders` in the developer build.
 
 `UPDATE_CHECK_SANDBOX=<folder>` lets a debug build try out turning things off without touching the PC
 (`src/sandbox.rs`). HKEY_CURRENT_USER is then a registry file in that folder, filled once with the keys the app
-reads. The temp folder, `state.json` and an `AppData` folder for what Tidy up > Space cleans up are in there too,
-steps as administrator and removing apps are only pretended, and nothing else is opened. Delete the folder to
-start over.
+reads. The temp folder, `state.json` and an `AppData` folder for what Free up space cleans up are in there too,
+steps as administrator and removing apps are only pretended, and nothing else is opened. It runs beside a copy that
+is already open. Delete the folder to start over.
 
 The tests marked `#[ignore]` read this PC (its apps, devices, temp folder, what starts with Windows and
 what the setup would offer), ask Windows Update or NVIDIA's lookup, or run the USB reset script for a disk
@@ -54,11 +57,12 @@ and all others through `load_dlls_from_system32_only` in [system.rs](src/system.
   isn't installed), swaps it in for the running .exe and restarts with the same arguments. Failures are
   logged and never stop the app; a repository without any release yet is no failure.
 
-## How Tidy up works
+## How turning off and cleaning up works
 
-- [tidy.rs](src/tidy.rs) holds the areas. Each one reads its items from a module of its own, such as
-  [schedule.rs](src/schedule.rs) or [memory.rs](src/memory.rs), and one page in
-  [tidy_tab.rs](src/app/tidy_tab.rs) draws them all. A new area needs no page of its own.
+- [tidy.rs](src/tidy.rs) holds the areas: Free up space and Firewall, which the checklist shows on their steps, and
+  Startup, Privacy and the developer build's Big folders, which have a page each. An area reads its items from a
+  module of its own, such as [schedule.rs](src/schedule.rs) or [firewall.rs](src/firewall.rs), and
+  [tidy_page.rs](src/app/tidy_page.rs) draws all the pages.
 - A click only asks. `tidy::points` writes the question: what happens, what it brings, what you lose, the way
   back or that there is none, and whether Windows will ask for permission. `tidy::run` does it in the background.
 - Everything goes through the journal in [changes.rs](src/changes.rs), which keeps the exact earlier value before
@@ -74,12 +78,14 @@ and all others through `load_dlls_from_system32_only` in [system.rs](src/system.
   the one before, and a build of a commit has the same version on every PC. Raise the major or minor version
   in `Cargo.toml` only for a big change.
 - **Every push to `main` that changes the app is released.** The [release workflow](.github/workflows/release.yml)
-  checks the formatting, runs the tests, builds the .exe and publishes it as the release `v<version>`, which
+  checks the formatting, runs the tests, builds both .exe files and publishes them as the release `v<version>`, which
   the copies people run install within a day. A push that changes only documentation or notes releases
   nothing.
 - The build job can only read the repository; a second job, which runs none of its code, publishes. It
   refuses a version that isn't higher than the latest release, since the copies only ever look at the
   latest one. The actions it uses are pinned to commits.
+- A copy updates itself to its own kind, `UpdateCheck.exe` or `UpdateCheckDeveloper.exe`, so a release only goes
+  public once both are attached. Older versions take the first .exe, which has to be `UpdateCheck.exe`.
 - The repository has to stay public, since the updater doesn't authenticate, and the README's download
   button points at the latest release's `UpdateCheck.exe`.
 - `cargo build --release` builds the same .exe locally, at `target/release/UpdateCheck.exe`.
