@@ -78,8 +78,8 @@ and all others through `load_dlls_from_system32_only` in [system.rs](src/system.
   the one before, and a build of a commit has the same version on every PC. Raise the major or minor version
   in `Cargo.toml` only for a big change.
 - **Every push to `main` that changes the app is released.** The [release workflow](.github/workflows/release.yml)
-  checks the formatting, runs the tests, builds both .exe files and publishes them as the release `v<version>`, which
-  the copies people run install within a day. A push that changes only documentation or notes releases
+  checks the formatting, runs clippy and the tests, builds both .exe files and publishes them as the release
+  `v<version>`, which the copies people run install within a day. A push that changes only documentation or notes releases
   nothing.
 - The build job can only read the repository; a second job, which runs none of its code, publishes. It
   refuses a version that isn't higher than the latest release, since the copies only ever look at the
