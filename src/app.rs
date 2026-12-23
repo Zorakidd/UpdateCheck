@@ -932,6 +932,7 @@ impl App {
             Action::Toggle(id) => {
                 let done = !self.state.done.contains(&id);
                 self.state.set_done(&id, done, &state::local_now());
+                self.state.remember_waiting(|id| self.pending.found(id));
                 self.save();
             }
             Action::OpenStep(id) => self.open_step(&id),
@@ -1322,6 +1323,9 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.pending.collect() {
             self.save_skips();
+            if self.state.remember_waiting(|id| self.pending.found(id)) {
+                self.save();
+            }
         }
         self.tick_steps_with_nothing_waiting();
         self.drivers.collect();
@@ -1491,7 +1495,7 @@ pub fn windows_update_text(status: Status, restart: bool) -> String {
         Status::Checking => "Asking Windows Update\u{2026}".to_owned(),
         // The restart is said below, from `restart`, which the tab reads afresh on each visit.
         Status::NothingPending | Status::RestartPending => "Up to date".to_owned(),
-        Status::Pending(count) => pending::describe(pending::WINDOWS_UPDATE, count),
+        Status::Pending(count) => pending::describe(pending::WINDOWS_UPDATE, count, 0),
         Status::CheckFailed => "Couldn't ask Windows Update".to_owned(),
     };
     if restart {

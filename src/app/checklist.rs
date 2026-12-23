@@ -114,6 +114,7 @@ impl App {
         for id in ids {
             self.state.set_done(id, true, &now);
         }
+        self.state.remember_waiting(|id| self.pending.found(id));
         self.save();
     }
 
@@ -297,7 +298,11 @@ impl App {
         if self.pending.handles(id) {
             match self.pending.status(id) {
                 Status::Checking => parts.push(("checking\u{2026}".to_owned(), Tone::Plain)),
-                Status::Pending(count) => parts.push((pending::describe(id, count), Tone::ToDo)),
+                Status::Pending(count) => {
+                    let at_tick = self.state.waiting_at_tick.get(id).filter(|_| self.state.done.contains(id));
+                    let new = at_tick.map_or(0, |known| self.pending.new_since(id, known));
+                    parts.push((pending::describe(id, count, new), Tone::ToDo));
+                }
                 Status::NothingPending => parts.push(("nothing waiting".to_owned(), Tone::Good)),
                 Status::RestartPending => parts.push(("restart to finish installing".to_owned(), Tone::ToDo)),
                 // Nothing to say that would help; the step is there to be looked into by hand anyway.

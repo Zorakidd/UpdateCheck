@@ -143,6 +143,9 @@ pub struct State {
     pub done: BTreeSet<String>,
     /// The steps unticked by hand this week, which don't tick themselves off again before the next.
     pub unticked: BTreeSet<String>,
+    /// What each ticked step had waiting then, by name, to tell what came later from it. A step ticked before
+    /// its lookup answered has what the next answer named.
+    pub waiting_at_tick: BTreeMap<String, BTreeSet<String>>,
     pub last_completed: Option<Now>,
     pub last_reminded: Option<NaiveDate>,
     /// The default steps this checklist has been given, so a default step the user removed doesn't come back.
@@ -169,6 +172,7 @@ impl Default for State {
             cycle_start: None,
             done: BTreeSet::new(),
             unticked: BTreeSet::new(),
+            waiting_at_tick: BTreeMap::new(),
             last_completed: None,
             last_reminded: None,
             offered_steps,
@@ -233,6 +237,7 @@ impl State {
         self.cycle_start = Some(start);
         self.done.clear();
         self.unticked.clear();
+        self.waiting_at_tick.clear();
         true
     }
 
@@ -246,6 +251,7 @@ impl State {
             self.done.remove(step_id);
             self.unticked.insert(step_id.to_owned());
         }
+        self.waiting_at_tick.remove(step_id);
         if self.is_complete() {
             self.count_week(now);
             self.last_completed = Some(*now);
@@ -269,6 +275,20 @@ impl State {
     pub fn take_back(&mut self, credit: Credit) {
         self.completed_weeks.retain(|week| *week != credit.week);
         self.last_completed = credit.last_completed;
+    }
+
+    /// Keep what `found` says each ticked step has waiting, once for each tick. Returns whether there was
+    /// anything to keep.
+    pub fn remember_waiting(&mut self, found: impl Fn(&str) -> Option<BTreeSet<String>>) -> bool {
+        let new: Vec<_> = self
+            .done
+            .iter()
+            .filter(|id| !self.waiting_at_tick.contains_key(*id))
+            .filter_map(|id| Some((id.clone(), found(id)?)))
+            .collect();
+        let any = !new.is_empty();
+        self.waiting_at_tick.extend(new);
+        any
     }
 
     /// The day the step was last done.
@@ -345,6 +365,7 @@ impl State {
             "cycle_start": date(&self.cycle_start),
             "done": self.done.iter().collect::<Vec<_>>(),
             "unticked": self.unticked.iter().collect::<Vec<_>>(),
+            "waiting_at_tick": self.waiting_at_tick,
             "last_completed": self
                 .last_completed
                 .map_or(Value::Null, |when| Value::String(when.to_rfc3339_opts(SecondsFormat::Micros, false))),
@@ -424,6 +445,14 @@ impl State {
             .and_then(Value::as_object)
             .map(|days| days.iter().filter_map(|(id, day)| Some((id.clone(), parse_date(day.as_str()?)?))).collect())
             .unwrap_or_default();
+        let names = |items: &Value| -> Option<BTreeSet<String>> {
+            Some(items.as_array()?.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        };
+        let waiting_at_tick = data
+            .get("waiting_at_tick")
+            .and_then(Value::as_object)
+            .map(|steps| steps.iter().filter_map(|(id, items)| Some((id.clone(), names(items)?))).collect())
+            .unwrap_or_default();
         let mut completed_weeks: Vec<NaiveDate> =
             strings("completed_weeks").unwrap_or_default().iter().filter_map(|day| parse_date(day)).collect();
         completed_weeks.sort();
@@ -435,6 +464,7 @@ impl State {
             cycle_start: data.get("cycle_start").and_then(Value::as_str).and_then(parse_date),
             done: strings("done").unwrap_or_default().into_iter().collect(),
             unticked: strings("unticked").unwrap_or_default().into_iter().collect(),
+            waiting_at_tick,
             last_completed: data.get("last_completed").and_then(Value::as_str).and_then(parse_time),
             last_reminded: data.get("last_reminded").and_then(Value::as_str).and_then(parse_date),
             offered_steps,
@@ -708,6 +738,7 @@ pub mod tests {
         state.ignored_apps = ["Microsoft.BingWeather".to_owned(), "Microsoft OneDrive".to_owned()].into();
         state.winget_skipped = ["Epic Online Services 4.0.1 → 4.3.1".to_owned()].into();
         state.setup_done = ["night-light".to_owned(), "steam-settings".to_owned()].into();
+        assert!(state.remember_waiting(|_| Some(["Mozilla Firefox 145.0.1 → 146.0".to_owned()].into())));
 
         save(&state, &path).unwrap();
         assert_eq!(load(&path).unwrap(), state);
@@ -964,6 +995,30 @@ pub mod tests {
 
         state.steps.clear();
         assert_eq!(state.count_week(&at(14, 14, 0)), None, "no steps, nothing finished");
+    }
+
+    #[test]
+    fn what_a_step_had_waiting_is_kept_once_for_each_tick() {
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<BTreeSet<_>>();
+        let mut state = make_state(0, 10);
+        state.roll_over(&at(14, 10, 0));
+        state.set_done("a", true, &at(14, 11, 0));
+        // Its lookup hasn't answered yet.
+        assert!(!state.remember_waiting(|_| None));
+        assert!(state.remember_waiting(|_| Some(names(&["one"]))));
+        assert_eq!(state.waiting_at_tick, BTreeMap::from([("a".to_owned(), names(&["one"]))]));
+        assert!(!state.remember_waiting(|_| Some(names(&["one", "two"]))), "what comes later isn't added");
+        assert_eq!(state.waiting_at_tick["a"], names(&["one"]));
+
+        // Ticked anew, it starts anew.
+        state.set_done("a", false, &at(14, 12, 0));
+        assert!(state.waiting_at_tick.is_empty());
+        state.set_done("a", true, &at(14, 12, 0));
+        assert!(state.remember_waiting(|_| Some(names(&["one", "two"]))));
+        assert_eq!(state.waiting_at_tick["a"], names(&["one", "two"]));
+
+        assert!(state.roll_over(&at(21, 10, 0)));
+        assert!(state.waiting_at_tick.is_empty());
     }
 
     #[test]

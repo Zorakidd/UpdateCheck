@@ -527,15 +527,20 @@ pub fn standard_lookups(search: Arc<SharedSearch>) -> HashMap<&'static str, Look
     lookups
 }
 
-/// '12 upgrades waiting', in the words that suit the step.
-pub fn describe(step_id: &str, count: usize) -> String {
+/// '12 upgrades waiting', in the words that suit the step, and how many of them are new since it was ticked.
+pub fn describe(step_id: &str, count: usize, new: usize) -> String {
     let (one, many) = match step_id {
         WINGET => ("upgrade", "upgrades"),
         WINDOWS_UPDATE => ("update", "updates"),
         DRIVERS => ("driver update", "driver updates"),
         _ => ("item", "items"),
     };
-    format!("{count} {} waiting", if count == 1 { one } else { many })
+    let what = if count == 1 { one } else { many };
+    match new {
+        0 => format!("{count} {what} waiting"),
+        _ if new == count => format!("{count} new {what} since"),
+        _ => format!("{count} {what} waiting, {new} new since"),
+    }
 }
 
 #[derive(Clone)]
@@ -735,6 +740,26 @@ impl PendingChecks {
             .collect()
     }
 
+    /// Everything the step's lookup found, by name, or None while it can't tell.
+    pub fn found(&self, step_id: &str) -> Option<BTreeSet<String>> {
+        match self.results.get(step_id) {
+            Some(Lookup::Found(Some(found))) if names_all(found) => Some(found.items.iter().cloned().collect()),
+            _ => None,
+        }
+    }
+
+    /// How much of what the step has waiting isn't in `known`. A lookup that only counts can tell just when
+    /// nothing was known.
+    pub fn new_since(&self, step_id: &str, known: &BTreeSet<String>) -> usize {
+        match self.results.get(step_id) {
+            Some(Lookup::Found(Some(found))) if names_all(found) => {
+                self.items(step_id).into_iter().filter(|item| !known.contains(*item)).count()
+            }
+            Some(Lookup::Found(Some(found))) if known.is_empty() => found.count,
+            _ => 0,
+        }
+    }
+
     /// What earlier runs of the step's Open button left, as saved with the checklist.
     pub fn remembered_skips(&self, step_id: &str) -> BTreeSet<String> {
         self.skipped.get(step_id).cloned().unwrap_or_default()
@@ -906,11 +931,15 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
 
     #[test]
     fn counts_are_described_in_the_words_of_the_step() {
-        assert_eq!(describe("winget", 1), "1 upgrade waiting");
-        assert_eq!(describe("winget", 4), "4 upgrades waiting");
-        assert_eq!(describe("windows-update", 1), "1 update waiting");
-        assert_eq!(describe("windows-update", 0), "0 updates waiting");
-        assert_eq!(describe("drivers", 2), "2 driver updates waiting");
+        assert_eq!(describe("winget", 1, 0), "1 upgrade waiting");
+        assert_eq!(describe("winget", 4, 0), "4 upgrades waiting");
+        assert_eq!(describe("windows-update", 1, 0), "1 update waiting");
+        assert_eq!(describe("windows-update", 0, 0), "0 updates waiting");
+        assert_eq!(describe("drivers", 2, 0), "2 driver updates waiting");
+
+        assert_eq!(describe("winget", 1, 1), "1 new upgrade since");
+        assert_eq!(describe("drivers", 2, 2), "2 new driver updates since");
+        assert_eq!(describe("winget", 4, 1), "4 upgrades waiting, 1 new since");
     }
 
     #[test]
@@ -1140,6 +1169,39 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         assert_eq!(checks.items(WINGET), [newer_epic, newer_firefox]);
         assert_eq!(checks.skipped(WINGET), [TEAMSPEAK]);
         assert_eq!(checks.remembered_skips(WINGET), BTreeSet::from([TEAMSPEAK.to_owned()]));
+    }
+
+    #[test]
+    fn what_came_after_a_tick_is_told_from_what_was_there() {
+        let answer = Arc::new(Mutex::new(upgrades(&[EPIC, TEAMSPEAK])));
+        let mut checks = changing(&answer);
+        assert_eq!(checks.found(WINGET), None, "no answer yet");
+        checks.remember_skips(WINGET, BTreeSet::from([EPIC.to_owned()]));
+        checks.refresh([WINGET], false);
+        wait_for(&mut checks);
+        let known = checks.found(WINGET).unwrap();
+        assert_eq!(known, BTreeSet::from([EPIC.to_owned(), TEAMSPEAK.to_owned()]), "skipped ones are known too");
+        assert_eq!(checks.new_since(WINGET, &known), 0);
+
+        *answer.lock().unwrap() = upgrades(&[EPIC, FIREFOX, TEAMSPEAK]);
+        checks.refresh([WINGET], true);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::Pending(2));
+        assert_eq!(checks.new_since(WINGET, &known), 1);
+
+        // A mere count says something only when nothing at all was waiting.
+        *answer.lock().unwrap() = Found::count(3);
+        checks.refresh([WINGET], true);
+        wait_for(&mut checks);
+        assert_eq!(checks.found(WINGET), None);
+        assert_eq!(checks.new_since(WINGET, &known), 0);
+        assert_eq!(checks.new_since(WINGET, &BTreeSet::new()), 3);
+
+        *answer.lock().unwrap() = Found::count(0);
+        checks.refresh([WINGET], true);
+        wait_for(&mut checks);
+        assert_eq!(checks.found(WINGET), Some(BTreeSet::new()));
+        assert_eq!(checks.new_since(WINGET, &known), 0);
     }
 
     #[test]

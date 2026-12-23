@@ -28,6 +28,7 @@ so you see at a glance which steps matter this week.
   settings page or app. The list starts fresh every week on the day you choose.
 - **Shows what's waiting.** Windows Update, optional driver updates and your desktop apps say how many
   updates are queued, for example "2 upgrades waiting", and each step ticks itself off when there are none.
+  A tick stays for the week, and what comes in after it shows as "1 new upgrade since".
   So do Graphics drivers when NVIDIA's driver is up to date, Microsoft Defender when its protection updated
   within a day, Free up space with 20 GB or more free and nothing left to clean up, Preinstalled apps once none
   are left, and Firewall once no removed program is still allowed through.
