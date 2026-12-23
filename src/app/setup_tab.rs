@@ -116,7 +116,7 @@ impl App {
         if let Some(result) = finished(&mut self.setup.setting) {
             match result {
                 Some(Made { title, ticks, result: Ok(()) }) => {
-                    applog::info("setup", format!("Set {title}."));
+                    applog::info("setup", format!("Finished with {title}."));
                     if let Some(key) = ticks {
                         self.state.setup_done.insert(key.to_owned());
                         self.save();

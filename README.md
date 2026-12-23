@@ -159,8 +159,15 @@ rest you tick off yourself.
 - **Apps**: Discord, Firefox in your Windows language, Spotify, Steam and Ubisoft Connect, plus Razer Synapse
   or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install
   selected** has winget install them one after another in a window of its own.
-- **App settings**: what to set in the Microsoft Store, and in AMD Software, Firefox and NVIDIA App once they
-  are installed. Steam's **Change** makes its settings itself, as Steam writes them, for every account
+- **App settings**: what to set in the Microsoft Store, and in AMD Software, Firefox, NVIDIA App and Steam once
+  they are installed. NVIDIA's notifications about rewards go away with **Turn off**.
+  Firefox's **Change** needs Firefox closed. It turns on strict tracking protection, HTTPS only and the signal
+  that asks websites not to sell your data. Usage data, sponsored shortcuts, stories and suggestions, Firefox
+  Suggest and search suggestions in the address bar go off, so the search engine no longer gets what you type
+  there before you press Enter. All of it is in Firefox's own settings too. **uBlock Origin** opens the add-on's page in Firefox,
+  as only you can add it. It is the only blocker here because
+  [its makers advise against a second one](https://github.com/gorhill/uBlock#readme).
+  Steam's **Change** makes its settings itself, as Steam writes them, for every account
   signed in on the PC: it no longer starts with Windows, Remote Play, Broadcasting, smooth scrolling and the
   windows with news about games are off, and the library uses Low bandwidth mode and Low performance mode
   without community content. Downloads keep their full speed. Steam keeps these settings on the PC rather
@@ -311,8 +318,8 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   missing and the rule is unchanged. The whole rule is written down first, and undo makes it again under a new ID.
 - **Undo.** Before the app changes a setting, service, scheduled task or firewall rule, it writes down what is
   there. Settings > Changes lists it with an Undo button that puts exactly that back, and leaves alone what was changed
-  again since. What the app can't bring back, such as a removed app and its data, the shortcut arrows or Steam's
-  settings, is marked there. What a console does, such as an upgrade or an installation, and erasing a USB drive aren't
+  again since. What the app can't bring back, such as a removed app and its data, the shortcut arrows or the
+  settings of Firefox, NVIDIA App and Steam, is marked there. What a console does, such as an upgrade or an installation, and erasing a USB drive aren't
   on the list.
 
 ## Build it yourself

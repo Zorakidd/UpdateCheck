@@ -14,7 +14,7 @@ use crate::changes::{self, Set, Step};
 use crate::graphics::{self, Vendor};
 use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
-use crate::{apps, delivery, devices, night_light, steam};
+use crate::{apps, delivery, devices, firefox, night_light, nvidia, steam};
 
 // --- Windows settings ---------------------------------------------------------------------------------------
 
@@ -27,7 +27,8 @@ const SHELL_ICONS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\S
 const SHORTCUT_ARROW: &str = "29";
 
 /// A setting the page makes itself the way Settings does: with the values Settings writes for the user, and the
-/// notice it sends so Windows shows the change at once. Steam's are the values Steam writes.
+/// notice it sends so Windows shows the change at once. Those of apps are the values these write. uBlock Origin
+/// is the user's to add, on the page it opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tweak {
     NightLight,
@@ -36,17 +37,23 @@ pub enum Tweak {
     SearchLabel,
     TaskView,
     DeliveryOptimization,
+    Firefox,
+    UblockOrigin,
+    NvidiaRewards,
     Steam,
 }
 
 impl Tweak {
-    pub const ALL: [Tweak; 7] = [
+    pub const ALL: [Tweak; 10] = [
         Tweak::NightLight,
         Tweak::DarkMode,
         Tweak::ShortcutArrows,
         Tweak::SearchLabel,
         Tweak::TaskView,
         Tweak::DeliveryOptimization,
+        Tweak::Firefox,
+        Tweak::UblockOrigin,
+        Tweak::NvidiaRewards,
         Tweak::Steam,
     ];
 
@@ -58,6 +65,9 @@ impl Tweak {
             Tweak::SearchLabel => "search-label",
             Tweak::TaskView => "task-view",
             Tweak::DeliveryOptimization => "delivery-optimization",
+            Tweak::Firefox => "firefox-settings",
+            Tweak::UblockOrigin => "ublock-origin",
+            Tweak::NvidiaRewards => "nvidia-rewards",
             Tweak::Steam => "steam-settings",
         }
     }
@@ -70,6 +80,9 @@ impl Tweak {
             Tweak::SearchLabel => "Search on the taskbar",
             Tweak::TaskView => "Task view button",
             Tweak::DeliveryOptimization => "Delivery Optimization",
+            Tweak::Firefox => "Firefox",
+            Tweak::UblockOrigin => "uBlock Origin",
+            Tweak::NvidiaRewards => "NVIDIA rewards",
             Tweak::Steam => "Steam",
         }
     }
@@ -83,6 +96,16 @@ impl Tweak {
             Tweak::SearchLabel => "An icon with its label instead of the wide box.",
             Tweak::TaskView => "Off the taskbar. Windows key+Tab does the same.",
             Tweak::DeliveryOptimization => "Updates only from Microsoft, and none sent on to other PCs.",
+            Tweak::Firefox => {
+                "Strict tracking protection, HTTPS only, and websites are told not to sell your data. Usage data, \
+                 sponsored content, and suggestions from Firefox and the search engine in the address bar off. Close \
+                 Firefox first."
+            }
+            Tweak::UblockOrigin => {
+                "Blocks ads and trackers in Firefox. Use no other blocker beside it. Firefox opens its page, where \
+                 you add it."
+            }
+            Tweak::NvidiaRewards => "No more notifications about rewards, after a restart at the latest.",
             Tweak::Steam => {
                 "Doesn't start with Windows. Remote Play, Broadcasting, smooth scrolling and news about games off, and \
                  the library in Low bandwidth and Low performance mode without community content, for every account \
@@ -91,7 +114,7 @@ impl Tweak {
         }
     }
 
-    /// What the list of changes calls it.
+    /// What the list of changes calls it. uBlock Origin isn't on it, as the user adds it.
     fn done(self) -> &'static str {
         match self {
             Tweak::NightLight => "Turned on Night light's schedule",
@@ -100,6 +123,9 @@ impl Tweak {
             Tweak::SearchLabel => "Changed the search on the taskbar",
             Tweak::TaskView => "Hid the Task view button",
             Tweak::DeliveryOptimization => "Turned off downloads from other PCs",
+            Tweak::Firefox => "Changed Firefox's settings",
+            Tweak::UblockOrigin => "",
+            Tweak::NvidiaRewards => "Turned off NVIDIA's notifications about rewards",
             Tweak::Steam => "Changed Steam's settings",
         }
     }
@@ -107,19 +133,26 @@ impl Tweak {
     pub fn button(self) -> &'static str {
         match self {
             Tweak::NightLight | Tweak::DarkMode => "Turn on",
-            Tweak::DeliveryOptimization => "Turn off",
-            Tweak::SearchLabel | Tweak::Steam => "Change",
+            Tweak::DeliveryOptimization | Tweak::NvidiaRewards => "Turn off",
+            Tweak::SearchLabel | Tweak::Firefox | Tweak::Steam => "Change",
+            Tweak::UblockOrigin => "Open",
             Tweak::ShortcutArrows | Tweak::TaskView => "Hide",
         }
     }
 
     /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name. None for the shortcut arrows and
-    /// Delivery Optimization, which are the PC's, for Night light, whose value is more than a number, and for Steam,
-    /// which keeps its settings in files of its own.
+    /// Delivery Optimization, which are the PC's, for Night light, whose value is more than a number, and for the apps,
+    /// which keep their settings in files of their own.
     fn values(self) -> &'static [(&'static str, &'static str, u32)] {
         match self {
             Tweak::DarkMode => &[(PERSONALIZE, "AppsUseLightTheme", 0), (PERSONALIZE, "SystemUsesLightTheme", 0)],
-            Tweak::NightLight | Tweak::ShortcutArrows | Tweak::DeliveryOptimization | Tweak::Steam => &[],
+            Tweak::NightLight
+            | Tweak::ShortcutArrows
+            | Tweak::DeliveryOptimization
+            | Tweak::Firefox
+            | Tweak::UblockOrigin
+            | Tweak::NvidiaRewards
+            | Tweak::Steam => &[],
             // 0 hides search, 1 shows its icon, 2 the box, and 3 the icon with its label.
             Tweak::SearchLabel => &[(SEARCH, "SearchboxTaskbarMode", 3)],
             Tweak::TaskView => &[(ADVANCED, "ShowTaskViewButton", 0)],
@@ -137,6 +170,9 @@ impl Tweak {
             Tweak::DeliveryOptimization => {
                 delivery::mode().filter(|mode| delivery::can_set(*mode)).map(|mode| mode == delivery::OFF)
             }
+            Tweak::Firefox => Some(firefox::is_set()),
+            Tweak::UblockOrigin => Some(firefox::has_ublock_origin()),
+            Tweak::NvidiaRewards => nvidia::rewards_off(),
             Tweak::Steam => Some(steam::is_set()),
             Tweak::DarkMode | Tweak::SearchLabel | Tweak::TaskView => Some(is_set_under(self.values(), "")),
         }
@@ -155,6 +191,15 @@ impl Tweak {
                      HKEY_LOCAL_MACHINE\\{SHELL_ICONS}."
                 );
                 self.set_for_good(&changes::journal(), &back, hide_shortcut_arrows)
+            }
+            Tweak::Firefox => {
+                let back = "Firefox's own settings turn each of them back.";
+                self.set_for_good(&changes::journal(), back, || firefox::set().map(|()| None))
+            }
+            Tweak::UblockOrigin => firefox::open_ublock_origin(),
+            Tweak::NvidiaRewards => {
+                let back = "NVIDIA App's own settings turn them back on.";
+                self.set_for_good(&changes::journal(), back, || nvidia::turn_rewards_off().map(|()| None))
             }
             Tweak::Steam => {
                 let back = "Steam's own settings turn each of them back on.";
@@ -519,44 +564,41 @@ impl Found {
         self.tweaks.iter().find(|(other, _)| *other == tweak).map(|&(tweak, set)| Setting::Made(tweak, set))
     }
 
-    /// What to set in the Microsoft Store and in the apps installed, by name.
+    /// What to set in the Microsoft Store and in the apps installed, by name, with Firefox's add-on after it.
     pub fn app_settings(&self) -> Vec<Setting> {
         let offers = self.offers();
         let installed = |key: &str| offers.iter().any(|offer| offer.key == key && offer.installed);
-        let mut guides = Vec::new();
+        let mut settings = Vec::new();
         if let Some(exe) = self.vendor_app(Vendor::Amd) {
-            guides.push(Guide {
+            settings.push(Setting::ByHand(Guide {
                 key: "amd-software-settings",
                 title: "AMD Software",
                 text: "Install the newest driver and restart. Turn off News and offers, Game Advisor and the User \
                        Experience Program.",
                 open: Some(exe.display().to_string()),
-            });
+            }));
         }
         if installed("firefox") {
-            guides.push(Guide {
-                key: "firefox-settings",
-                title: "Firefox",
-                text: "Sign in to sync, then add uBlock Origin, Ghostery and ClearURLs.",
-                open: None,
-            });
+            settings.extend([Tweak::Firefox, Tweak::UblockOrigin].into_iter().filter_map(|tweak| self.made(tweak)));
         }
-        guides.push(Guide {
+        settings.push(Setting::ByHand(Guide {
             key: "store-settings",
             title: "Microsoft Store",
             text: "Turn off Video autoplay and Personalized experiences.",
             open: Some("ms-windows-store://settings".to_owned()),
-        });
+        }));
         if let Some(exe) = self.vendor_app(Vendor::Nvidia) {
-            guides.push(Guide {
-                key: "nvidia-app-settings",
-                title: "NVIDIA App",
-                text: "Install the newest driver under Drivers and restart. Turn off Rewards notifications and, \
-                       under Privacy, usage data.",
-                open: Some(exe.display().to_string()),
-            });
+            let rewards = self.made(Tweak::NvidiaRewards);
+            let text = if rewards.is_some() {
+                "Install the newest driver under Drivers and restart. Turn off usage data under Privacy."
+            } else {
+                "Install the newest driver under Drivers and restart. Turn off Rewards notifications and, under \
+                 Privacy, usage data."
+            };
+            let open = Some(exe.display().to_string());
+            settings.push(Setting::ByHand(Guide { key: "nvidia-app-settings", title: "NVIDIA App", text, open }));
+            settings.extend(rewards);
         }
-        let mut settings: Vec<Setting> = guides.into_iter().map(Setting::ByHand).collect();
         if installed("steam") {
             settings.extend(self.made(Tweak::Steam));
         }
@@ -830,15 +872,24 @@ mod tests {
     #[test]
     fn app_settings_come_with_the_apps() {
         let mut found = found();
-        found.tweaks = vec![(Tweak::Steam, true)];
+        found.tweaks = vec![(Tweak::Firefox, false), (Tweak::UblockOrigin, false), (Tweak::Steam, true)];
         let keys = |found: &Found| found.app_settings().iter().map(Setting::key).collect::<Vec<_>>();
         assert_eq!(keys(&found), ["store-settings"]);
-        found.programs = vec!["Steam".into()];
+        found.programs = vec!["Steam".into(), "Mozilla Firefox (x64 de)".into()];
         found.vendor_apps =
             vec![(Vendor::Nvidia, PathBuf::from(r"C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe"))];
-        assert_eq!(keys(&found), ["store-settings", "nvidia-app-settings", "steam-settings"]);
-        // Steam's are made here rather than by hand.
-        assert_eq!(found.app_settings()[2], Setting::Made(Tweak::Steam, true));
+        let all = ["firefox-settings", "ublock-origin", "store-settings", "nvidia-app-settings", "steam-settings"];
+        assert_eq!(keys(&found), all);
+        // Firefox's and Steam's are made here rather than by hand.
+        assert_eq!(found.app_settings()[0], Setting::Made(Tweak::Firefox, false));
+        assert_eq!(found.app_settings()[4], Setting::Made(Tweak::Steam, true));
+        // What this app can turn off isn't asked for a second time.
+        let Setting::ByHand(guide) = &found.app_settings()[3] else { panic!() };
+        assert!(guide.text.contains("Rewards"));
+        found.tweaks.push((Tweak::NvidiaRewards, false));
+        let Setting::ByHand(guide) = &found.app_settings()[3] else { panic!() };
+        assert!(!guide.text.contains("Rewards"));
+        assert_eq!(found.app_settings()[4], Setting::Made(Tweak::NvidiaRewards, false));
     }
 
     #[test]
