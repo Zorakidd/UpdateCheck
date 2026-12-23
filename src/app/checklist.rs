@@ -247,7 +247,12 @@ impl App {
         if let Status::Pending(_) = self.pending.status(&step.id) {
             list(&mut lines, &self.pending.items(&step.id), p.text);
         }
-        let skipped = self.pending.skipped(&step.id);
+        let mut skipped = self.pending.skipped(&step.id);
+        if pending::has_terminal(&skipped) || pending::has_terminal(&self.pending.items(&step.id)) {
+            let note = "Windows Terminal changes to its new version once all its windows are closed.";
+            lines.push(painter.layout(note.to_owned(), ui::regular(12.0), p.muted, text_width));
+            skipped.retain(|item| !pending::has_terminal(&[*item]));
+        }
         if !skipped.is_empty() {
             let note = if skipped.len() == 1 {
                 "winget leaves this one alone, so it isn't counted. Update it from within the app, or reinstall it:"

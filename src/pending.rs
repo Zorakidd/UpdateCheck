@@ -527,6 +527,11 @@ pub fn standard_lookups(search: Arc<SharedSearch>) -> HashMap<&'static str, Look
     lookups
 }
 
+/// Whether one of the packages winget lists is Windows Terminal, whatever the language of its name.
+pub fn has_terminal(items: &[&str]) -> bool {
+    items.iter().any(|item| item.starts_with("Windows Terminal ") || item.starts_with("Windows-Terminal "))
+}
+
 /// '12 upgrades waiting', in the words that suit the step, and how many of them are new since it was ticked.
 pub fn describe(step_id: &str, count: usize, new: usize) -> String {
     let (one, many) = match step_id {

@@ -256,13 +256,22 @@ impl Programs {
     /// can't be read counts as an error too.
     pub fn look(&mut self) -> (bool, bool) {
         let mut now = None;
+        let mut in_host = false;
         each_process(|id, parent, name| {
             let host = || ["conhost.exe", "OpenConsole.exe"].iter().any(|host| same_name(name, host));
-            if parent == self.process_id && !host() {
+            if id == self.process_id {
+                in_host = host();
+            } else if parent == self.process_id && !host() {
                 now = Some(id);
             }
-            now.is_some()
+            false
         });
+        // Started through the host of its window, the console is what that runs.
+        if in_host {
+            let Some(console) = now else { return (false, false) };
+            self.process_id = console;
+            return self.look();
+        }
         if self.running.as_ref().map(|(id, _)| *id) != now {
             if let Some((_, process)) = self.running.take() {
                 self.failed |= process.as_ref().and_then(exit_code) != Some(0);
@@ -1057,6 +1066,16 @@ fn opened_by_the_shell(action: &str) -> bool {
     is_uri(action) || (path.is_absolute() && path.exists())
 }
 
+/// Whether a command runs winget. Its console gets a window of Windows' own, since winget can't put a new version of
+/// Windows Terminal in place while that shows the console.
+fn runs_winget(action: &str) -> bool {
+    action.split_whitespace().any(|word| {
+        let word = word.trim_matches('"').to_ascii_lowercase();
+        let name = word.rsplit('\\').next().unwrap_or_default();
+        matches!(name, "winget" | "winget.exe")
+    })
+}
+
 /// Do what a step's Open button promises: open a web address, settings page, file or folder, or else run the
 /// action as a command in a console window that stays open, so its output can be read. Returns that console,
 /// so the window can tell when it has been closed.
@@ -1065,8 +1084,17 @@ pub fn open_action(action: &str) -> Result<Option<Child>, String> {
     if opened_by_the_shell(action) || crate::sandbox::on() {
         return shell_execute("open", action, None).map(|()| None).map_err(error_text);
     }
-    Command::new(system32("cmd.exe"))
-        .raw_arg(format!("/k {action}"))
+    let console = system32("cmd.exe");
+    let mut command = if runs_winget(action) {
+        let mut host = Command::new(system32("conhost.exe"));
+        host.raw_arg(format!("{} /k {action}", console.display()));
+        host
+    } else {
+        let mut cmd = Command::new(console);
+        cmd.raw_arg(format!("/k {action}"));
+        cmd
+    };
+    command
         // The console starts in the folder this app is in, often Downloads. Without this, cmd would run a
         // winget.exe or winget.cmd put there instead of the real one.
         .env("NoDefaultCurrentDirectoryInExePath", "1")
@@ -1356,14 +1384,23 @@ mod tests {
     use super::*;
 
     /// What was seen of a program that runs in an open console for about 2 seconds and ends with `code`: whether it
-    /// ran and whether it failed.
-    fn seen_in_a_console(code: u32) -> (bool, bool) {
+    /// ran and whether it failed. With `hosted` the console is started through the host of its window.
+    fn seen_in_a_console(code: u32, hosted: bool) -> (bool, bool) {
         let (cmd, ping) = (system32("cmd.exe"), system32("ping.exe"));
-        let program = format!(r#""{}" /c "{} -n 3 127.0.0.1 >nul & exit {code}""#, cmd.display(), ping.display());
+        // Without quotes of its own, which the host of a window would set anew.
+        let program = format!("{} /c {} -n 3 127.0.0.1 ^>nul ^& exit {code}", cmd.display(), ping.display());
         // The console stays open once the program is through, as with /k.
-        let mut console = Command::new(cmd)
+        let mut console = if hosted {
+            let mut host = Command::new(system32("conhost.exe"));
+            host.raw_arg(format!("--headless {}", cmd.display()));
+            host
+        } else {
+            Command::new(cmd)
+        };
+        let mut console = console
             .raw_arg(format!(r#"/c "{program} & pause >nul""#))
             .stdin(Stdio::piped())
+            .stdout(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .unwrap();
@@ -1389,12 +1426,23 @@ mod tests {
 
     #[test]
     fn a_console_runs_a_program_until_its_command_ends() {
-        assert_eq!(seen_in_a_console(0), (true, false));
+        assert_eq!(seen_in_a_console(0, false), (true, false));
+        assert_eq!(seen_in_a_console(0, true), (true, false));
     }
 
     #[test]
     fn a_command_that_failed_is_told_from_one_that_worked() {
-        assert_eq!(seen_in_a_console(3), (true, true));
+        assert_eq!(seen_in_a_console(3, false), (true, true));
+        assert_eq!(seen_in_a_console(3, true), (true, true));
+    }
+
+    #[test]
+    fn winget_gets_a_window_of_windows_own() {
+        assert!(runs_winget("winget upgrade --all"));
+        assert!(runs_winget(
+            r#"title Install apps & "C:\Users\Jo Do\WindowsApps\winget.exe" install --id Valve.Steam"#
+        ));
+        assert!(!runs_winget("ping 127.0.0.1") && !runs_winget("notepad winget.txt"));
     }
 
     /// A copy of ping under a name of its own, so that nothing else running is touched.
