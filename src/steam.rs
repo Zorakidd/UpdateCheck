@@ -160,8 +160,8 @@ fn write_settings(file: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     let new = file.with_extension("vdf.new");
-    std::fs::write(&new, &changed)?;
-    std::fs::rename(&new, file).inspect_err(|_| {
+    // A full drive leaves half a file behind.
+    std::fs::write(&new, &changed).and_then(|()| std::fs::rename(&new, file)).inspect_err(|_| {
         let _ = std::fs::remove_file(&new);
     })?;
     Ok(true)

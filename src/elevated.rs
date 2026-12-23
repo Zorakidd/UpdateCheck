@@ -92,8 +92,10 @@ impl Data {
         let (path, made) = message_file(folder, purpose)?;
         let hash: Vec<String> = Sha256::digest(content).iter().map(|byte| format!("{byte:02X}")).collect();
         let mut data = Data { path, hash: hash.join("-"), file: None };
-        File::options().append(true).open(&data.path)?.write_all(content)?;
+        let written = File::options().append(true).open(&data.path).and_then(|mut file| file.write_all(content));
+        // Closed before anything else, as `data` can't delete the file on its way out while it is open.
         drop(made);
+        written?;
         data.file = Some(File::options().read(true).share_mode(FILE_SHARE_READ).open(&data.path)?);
         Ok(data)
     }
