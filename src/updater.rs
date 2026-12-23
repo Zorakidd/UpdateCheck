@@ -73,10 +73,10 @@ pub fn self_update(data_dir: &Path) -> Outcome {
     // Left behind by the previous update, and locked until that process has exited.
     let _ = std::fs::remove_file(with_suffix(&exe, ".old"));
 
-    let marker = data_dir.join("last-update.txt");
+    let last = data_dir.join("last-update.txt");
     let result = (|| -> Result<Option<String>, String> {
         let Some((tag, asset)) = find_update(VERSION)? else { return Ok(None) };
-        if std::fs::read_to_string(&marker).is_ok_and(|installed| installed.trim() == tag) {
+        if std::fs::read_to_string(&last).is_ok_and(|last| last == marker(&tag, &exe)) {
             // Without this, a release whose .exe reports an older version is downloaded on every start.
             applog::error(
                 "updater",
@@ -85,7 +85,7 @@ pub fn self_update(data_dir: &Path) -> Outcome {
             return Ok(None);
         }
         install(&asset, &exe)?;
-        let _ = std::fs::write(&marker, &tag);
+        let _ = std::fs::write(&last, marker(&tag, &exe));
         Ok(Some(tag))
     })();
     match result {
@@ -100,6 +100,12 @@ pub fn self_update(data_dir: &Path) -> Outcome {
             Outcome::Failed
         }
     }
+}
+
+/// What is written down about the last update. Copies of the app, such as the developer build beside the usual one,
+/// share the data folder, and one being up to date says nothing about the other.
+fn marker(tag: &str, exe: &Path) -> String {
+    format!("{tag}\n{}", exe.display())
 }
 
 /// The latest release and its .exe, if it is newer than `installed`.
@@ -250,6 +256,15 @@ mod tests {
         let outcome = self_update(Path::new("Z:\\no such folder"));
         INSTALLED.store(false, Ordering::SeqCst);
         assert_eq!(outcome, Outcome::Installed);
+    }
+
+    #[test]
+    fn an_update_of_one_copy_doesnt_hold_back_another() {
+        let (usual, developer) =
+            (Path::new(r"C:\Tools\UpdateCheck.exe"), Path::new(r"C:\Tools\UpdateCheckDeveloper.exe"));
+        assert_eq!(marker("v0.3.0", usual), marker("v0.3.0", usual));
+        assert_ne!(marker("v0.3.0", usual), marker("v0.3.0", developer));
+        assert_ne!(marker("v0.3.0", usual), marker("v0.3.1", usual));
     }
 
     #[test]
