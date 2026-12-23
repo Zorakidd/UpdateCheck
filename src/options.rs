@@ -28,6 +28,8 @@ struct Switch {
     /// Where Windows' own Settings has it.
     place: &'static str,
     values: &'static [Value],
+    /// Whether the first value alone turns it off, whatever the others say.
+    first_decides: bool,
     /// Whether Windows has it on where none of the values is there.
     on_by_default: bool,
 }
@@ -52,6 +54,7 @@ const SWITCHES: [Switch; 5] = [
             value(r"Software\Microsoft\InputPersonalization\TrainedDataStore", "HarvestContacts", 0, Some(1)),
             value(r"Software\Microsoft\Personalization\Settings", "AcceptedPrivacyPolicy", 0, Some(1)),
         ],
+        first_decides: false,
         on_by_default: false,
     },
     Switch {
@@ -64,6 +67,7 @@ const SWITCHES: [Switch; 5] = [
         cost: "Start no longer shows your most used apps, and the Run box (Windows key + R) forgets past entries.",
         place: "Privacy & security > General",
         values: &[value(EXPLORER, "Start_TrackProgs", 0, Some(1))],
+        first_decides: false,
         on_by_default: true,
     },
     Switch {
@@ -75,6 +79,7 @@ const SWITCHES: [Switch; 5] = [
         cost: "Nothing. You can still send feedback in the Feedback Hub.",
         place: "Privacy & security > Diagnostics & feedback",
         values: &[value(FEEDBACK, "NumberOfSIUFInPeriod", 0, None), value(FEEDBACK, "PeriodInNanoSeconds", 0, None)],
+        first_decides: true,
         on_by_default: true,
     },
     Switch {
@@ -91,6 +96,7 @@ const SWITCHES: [Switch; 5] = [
             0,
             Some(1),
         )],
+        first_decides: false,
         on_by_default: true,
     },
     Switch {
@@ -102,6 +108,7 @@ const SWITCHES: [Switch; 5] = [
         cost: "Dictation with Windows key + H and apps that rely on the online service stop understanding you.",
         place: "Privacy & security > Speech",
         values: &[value(r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", 0, Some(1))],
+        first_decides: false,
         on_by_default: false,
     },
 ];
@@ -110,7 +117,8 @@ impl Switch {
     /// Whether it is on: any of its values isn't the one that turns it off, or isn't there and Windows takes that
     /// for on.
     fn on(&self, read: impl Fn(&str, &str) -> Option<u32>) -> bool {
-        self.values.iter().any(|value| match read(value.key, value.value) {
+        let deciding = if self.first_decides { 1 } else { self.values.len() };
+        self.values.iter().take(deciding).any(|value| match read(value.key, value.value) {
             Some(now) => now != value.off,
             None => self.on_by_default,
         })
@@ -201,6 +209,16 @@ mod tests {
             };
             assert!(switch.on(on), "{name} with the values that turn it on");
         }
+    }
+
+    #[test]
+    fn no_requests_for_feedback_is_off_however_often_they_would_come() {
+        let feedback = SWITCHES.iter().find(|switch| switch.id == "feedback").unwrap();
+        let on = |count: Option<u32>, period: Option<u32>| {
+            feedback.on(|_, value| if value == "NumberOfSIUFInPeriod" { count } else { period })
+        };
+        assert!(!on(Some(0), None) && !on(Some(0), Some(0)));
+        assert!(on(None, None) && on(Some(1), None) && on(None, Some(100_000_000)));
     }
 
     #[test]
