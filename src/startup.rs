@@ -109,8 +109,10 @@ pub fn run(check_only: bool, open: impl FnOnce(State, PathBuf, bool) -> Result<(
         Ok(Start::Restart) => {
             // The new version must find the lock free, or it would take itself for a second copy.
             drop(lock);
-            updater::restart();
-            ExitCode::SUCCESS
+            match updater::restart(std::env::args_os().skip(1)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => fail(check_only, &error),
+            }
         }
         Ok(Start::Window { state, reminder }) => {
             let result = open(*state, path, reminder);

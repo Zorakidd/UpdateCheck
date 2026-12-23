@@ -1,8 +1,10 @@
 //! Updating itself: the .exe asks GitHub for the latest release and, if it is newer, swaps itself for the
 //! release's .exe after checking it against the SHA-256 digest GitHub publishes for it.
 
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -77,10 +79,10 @@ pub fn self_update(data_dir: &Path) -> Outcome {
     let result = (|| -> Result<Option<String>, String> {
         let Some((tag, asset)) = find_update(VERSION)? else { return Ok(None) };
         if std::fs::read_to_string(&last).is_ok_and(|last| last == marker(&tag, &exe)) {
-            // Without this, a release whose .exe reports an older version is downloaded on every start.
+            // Without this, a release whose .exe reports an older version, or doesn't start, is downloaded every day.
             applog::error(
                 "updater",
-                format!("Not reinstalling {tag}: it was installed before but reports version {VERSION}"),
+                format!("Not reinstalling {tag}: it was installed before, and this is still version {VERSION}"),
             );
             return Ok(None);
         }
@@ -220,16 +222,31 @@ pub fn verify(content: &[u8], asset: &Asset) -> Result<(), String> {
     Ok(())
 }
 
-/// Start the newly installed .exe with the same arguments. The caller exits right after.
-pub fn restart() {
-    if let Err(error) = std::process::Command::new(system::exe_path()).args(std::env::args_os().skip(1)).spawn() {
-        applog::error("updater", format!("Couldn't start the new version: {error}"));
-    }
+/// Start the newly installed .exe. The caller exits right after.
+pub fn restart(args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    start_or_put_back(&system::exe_path(), &args.collect::<Vec<_>>())
+}
+
+/// Starts the new version or, where Windows or a virus scanner doesn't let it start, the one before again.
+fn start_or_put_back(exe: &Path, args: &[OsString]) -> Result<(), String> {
+    let start = || Command::new(exe).args(args).spawn().map(drop);
+    let Err(error) = start() else { return Ok(()) };
+    applog::error("updater", format!("Couldn't start the new version: {error}"));
+    let old = with_suffix(exe, ".old");
+    std::fs::rename(&old, exe).map_err(|back| {
+        format!(
+            "the new version doesn't start ({error}), and the one before couldn't be put back ({back}): it is {}",
+            old.display()
+        )
+    })?;
+    applog::warning("updater", "Put the version before back");
+    start().map_err(|again| format!("neither the new version ({error}) nor the one before ({again}) starts"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::tests::temp_dir;
     use serde_json::json;
 
     fn exe() -> Vec<u8> {
@@ -255,6 +272,21 @@ mod tests {
         let outcome = self_update(Path::new("Z:\\no such folder"));
         INSTALLED.store(false, Ordering::SeqCst);
         assert_eq!(outcome, Outcome::Installed);
+    }
+
+    #[test]
+    fn the_version_before_comes_back_when_the_new_one_doesnt_start() {
+        let dir = temp_dir("doesnt-start");
+        let (exe, old) = (dir.join("App.exe"), dir.join("App.exe.old"));
+        std::fs::write(&exe, "new").unwrap();
+        std::fs::write(&old, "before").unwrap();
+        // Neither is a program, so the one before is put back but doesn't start either.
+        assert!(start_or_put_back(&exe, &[]).unwrap_err().starts_with("neither the new version"));
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "before");
+        assert!(!old.exists());
+        // With nothing to go back to, the error says where it was to be.
+        assert!(start_or_put_back(&exe, &[]).unwrap_err().ends_with("App.exe.old"));
+        assert!(exe.exists());
     }
 
     #[test]

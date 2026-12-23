@@ -72,8 +72,8 @@ fn main() -> ExitCode {
     let code = startup::run(check_only, app::open_window);
     if app::restart_requested() {
         // Started again as if by hand, so the window opens whatever is due.
-        if let Err(error) = std::process::Command::new(system::exe_path()).spawn() {
-            applog::error("startup", format!("Couldn't start the new version: {error}"));
+        if let Err(error) = updater::restart(std::iter::empty()) {
+            return startup::fail(false, &error);
         }
     }
     code
