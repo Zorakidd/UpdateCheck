@@ -9,16 +9,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use chrono::{SecondsFormat, TimeDelta};
-
 use crate::applog;
+use crate::autostart;
 use crate::state::{self, Now, State};
 use crate::system;
 use crate::updater::{self, Outcome};
 
-/// How long a start waits before asking GitHub about a new release again. Releases are rare, and most starts
-/// are then spared the round trip.
-const UPDATE_INTERVAL: TimeDelta = TimeDelta::days(1);
 const MB_ICONERROR: u32 = 0x10;
 const MB_ICONINFORMATION: u32 = 0x40;
 /// How long a start by hand waits for the copy that is running to show its window or to end.
@@ -33,8 +29,9 @@ pub enum Start {
     NoWindow,
     /// A newer version was installed, to be started in this one's place.
     Restart,
-    /// Open the window, as a reminder or because it was started by hand.
-    Window { state: Box<State>, reminder: bool },
+    /// Open the window, as a reminder or because it was started by hand, and look for a newer version meanwhile
+    /// if `update` says so.
+    Window { state: Box<State>, reminder: bool, update: bool },
 }
 
 /// What start-up asks of Windows and GitHub, which the tests stand in for.
@@ -51,15 +48,26 @@ pub trait Host {
     }
 
     fn update_due(&mut self, data_dir: &Path, now: &Now) -> bool {
-        update_due(data_dir, now)
+        updater::due(data_dir, now)
     }
 
     fn self_update(&mut self, data_dir: &Path) -> Outcome {
         updater::self_update(data_dir)
     }
 
-    fn sync_autostart(&mut self, enabled: bool, hour: u32) -> Result<(), String> {
-        system::sync_autostart(enabled, hour)
+    /// Makes starting with Windows match the checklist's setting. A window that is about to open doesn't wait for
+    /// the few milliseconds Task Scheduler takes, as long as the switch in it shows the right thing already.
+    fn sync_autostart(&mut self, enabled: bool, hour: u32, window: bool) {
+        let sync = move || {
+            if let Err(error) = autostart::sync(enabled, hour) {
+                applog::error("startup", format!("Couldn't bring starting with Windows up to date: {error}"));
+            }
+        };
+        if window && autostart::enabled() == enabled {
+            std::thread::spawn(sync);
+        } else {
+            sync();
+        }
     }
 
     fn user_is_busy(&self) -> bool {
@@ -78,8 +86,9 @@ pub struct Windows;
 impl Host for Windows {}
 
 /// Start the app: open the checklist, or with `check_only` only when this week's check still needs a reminder.
-/// `open` shows the window and returns when it is closed.
-pub fn run(check_only: bool, open: impl FnOnce(State, PathBuf, bool) -> Result<(), String>) -> ExitCode {
+/// `open` shows the window, given whether it is a reminder and whether to look for a newer version, and returns
+/// when it is closed.
+pub fn run(check_only: bool, open: impl FnOnce(State, PathBuf, bool, bool) -> Result<(), String>) -> ExitCode {
     // Windows starts Resume at every sign-in, even when it is off, and this runs right after.
     crate::apps::end_resume_if_off();
     let path = state::data_file();
@@ -120,11 +129,16 @@ pub fn run(check_only: bool, open: impl FnOnce(State, PathBuf, bool) -> Result<(
                 Err(error) => fail(check_only, &error),
             }
         }
-        Ok(Start::Window { state, reminder }) => {
-            let result = open(*state, path, reminder);
+        Ok(Start::Window { state, reminder, update }) => {
+            let data_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            let result = open(*state, path, reminder, update);
+            // A newer version may be able to open the window that this one can't.
+            let newer = result.is_err() && update && updater::self_update(&data_dir) == Outcome::Installed;
+            updater::no_more_swaps();
             drop(lock);
             match result {
                 Ok(()) => ExitCode::SUCCESS,
+                Err(_) if newer && updater::restart(std::iter::empty()).is_ok() => ExitCode::SUCCESS,
                 Err(error) => fail(false, &format!("Couldn't open the window: {error}")),
             }
         }
@@ -132,18 +146,23 @@ pub fn run(check_only: bool, open: impl FnOnce(State, PathBuf, bool) -> Result<(
     }
 }
 
-/// Log an error that stopped the app and, where someone is waiting for the window, tell them where to find it.
+/// Log an error that stopped the app and, where someone is waiting for the window, tell them about it.
 /// A background check stays quiet: nobody started it.
 pub fn fail(check_only: bool, error: &str) -> ExitCode {
     applog::error("startup", format!("Update Check stopped on an unexpected error: {error}"));
     if system::is_release() && !check_only {
-        let message = format!(
-            "Update Check couldn't start because of an unexpected error. The details are in\n{}",
-            applog::log_file().display()
-        );
-        system::message_box(&message, MB_ICONERROR);
+        system::message_box(&fail_text(error, &applog::log_file()), MB_ICONERROR);
     }
     ExitCode::from(1)
+}
+
+/// The log is only named if it is there: what stopped the app may be that the folder it is in can't be reached.
+fn fail_text(error: &str, log: &Path) -> String {
+    let mut text = format!("Update Check couldn't start because of an unexpected error:\n{error}");
+    if log.is_file() {
+        text += &format!("\n\nThe log may say more:\n{}", log.display());
+    }
+    text
 }
 
 /// Everything up to opening the window. `first_copy` is whether this copy holds the single-instance lock.
@@ -155,7 +174,7 @@ pub fn prepare(host: &mut impl Host, path: &Path, now: &Now, check_only: bool, f
         // The open window saves its own checklist, so it is only read here, to see whether a reminder is due.
         let due = load(path).is_ok_and(|mut state| {
             state.roll_over(now);
-            state.should_remind(now)
+            state.settings.autostart != Some(false) && state.should_remind(now)
         });
         if due && !host.user_is_busy() {
             host.focus_window();
@@ -167,22 +186,23 @@ pub fn prepare(host: &mut impl Host, path: &Path, now: &Now, check_only: bool, f
     std::fs::create_dir_all(data_dir)?;
     // Holding the lock means no other copy runs from the .exe that an update replaces. Once a day is often
     // enough to ask. A background check doesn't download anything during a full-screen game, and asks again at
-    // the next sign-in or daily check.
-    if host.release()
+    // the next sign-in or daily check. Someone who started the app by hand gets the window first.
+    let update = host.release()
         && host.self_update_allowed()
         && !(check_only && host.user_is_busy())
-        && host.update_due(data_dir, now)
-        && host.self_update(data_dir) == Outcome::Installed
-    {
+        && host.update_due(data_dir, now);
+    if update && check_only && host.self_update(data_dir) == Outcome::Installed {
         return Ok(Start::Restart);
     }
 
     let mut state = load(path)?;
     // Nothing is registered before the first start has asked.
-    if let Some(enabled) = state.settings.autostart.filter(|_| host.release())
-        && let Err(error) = host.sync_autostart(enabled, state.settings.hour)
-    {
-        applog::error("startup", format!("Couldn't register the app to start with Windows: {error}"));
+    if let Some(enabled) = state.settings.autostart.filter(|_| host.release()) {
+        host.sync_autostart(enabled, state.settings.hour, !check_only);
+    }
+    // Left over from when the reminder was on, and just removed if Windows let it.
+    if check_only && state.settings.autostart == Some(false) {
+        return Ok(Start::Done);
     }
     state.roll_over(now);
     if check_only {
@@ -195,7 +215,7 @@ pub fn prepare(host: &mut impl Host, path: &Path, now: &Now, check_only: bool, f
         state.last_reminded = Some(now.date_naive());
     }
     save(&state, path);
-    Ok(Start::Window { state: Box::new(state), reminder: check_only })
+    Ok(Start::Window { state: Box::new(state), reminder: check_only, update: update && !check_only })
 }
 
 /// The checklist, read again after a moment if another program has the file open, as a virus scanner or a
@@ -218,19 +238,6 @@ fn save(state: &State, path: &Path) {
     }
 }
 
-/// Whether this start should ask GitHub for a newer release. The time is noted before the question is asked,
-/// so a failed check waits for the next day instead of trying again at every sign-in.
-pub fn update_due(data_dir: &Path, now: &Now) -> bool {
-    let marker = data_dir.join("last-checked.txt");
-    let asked = std::fs::read_to_string(&marker).ok().and_then(|text| state::parse_time(text.trim()));
-    // A time still to come means the clock was set back since, and waiting for it could take years.
-    if asked.is_some_and(|asked| (TimeDelta::zero()..UPDATE_INTERVAL).contains(&(*now - asked))) {
-        return false;
-    }
-    let _ = std::fs::write(&marker, now.to_rfc3339_opts(SecondsFormat::Micros, false));
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +250,7 @@ mod tests {
         policy_forbids_updates: bool,
         update: Option<Outcome>,
         asked: usize,
+        updated: usize,
         registered: Vec<bool>,
         focused: usize,
         no_window: bool,
@@ -263,12 +271,12 @@ mod tests {
         }
 
         fn self_update(&mut self, _: &Path) -> Outcome {
+            self.updated += 1;
             self.update.unwrap_or(Outcome::UpToDate)
         }
 
-        fn sync_autostart(&mut self, enabled: bool, _: u32) -> Result<(), String> {
+        fn sync_autostart(&mut self, enabled: bool, _: u32, _: bool) {
             self.registered.push(enabled);
-            Ok(())
         }
 
         fn user_is_busy(&self) -> bool {
@@ -279,6 +287,11 @@ mod tests {
             self.focused += 1;
             !self.no_window
         }
+    }
+
+    /// Whether the window opened looks for a newer version.
+    fn updates(start: &Start) -> bool {
+        matches!(start, Start::Window { update: true, .. })
     }
 
     fn opened(start: &Start) -> Option<bool> {
@@ -329,9 +342,49 @@ mod tests {
         let dir = temp_dir("update");
         let path = dir.join("state.json");
         let mut host = Fake { update: Some(Outcome::Installed), ..Fake::default() };
-        assert!(matches!(prepare(&mut host, &path, &local_now(), false, true).unwrap(), Start::Restart));
+        assert!(matches!(prepare(&mut host, &path, &local_now(), true, true).unwrap(), Start::Restart));
         let mut host = Fake { update: Some(Outcome::Failed), ..Fake::default() };
-        assert_eq!(opened(&prepare(&mut host, &path, &local_now(), false, true).unwrap()), Some(false));
+        let start = prepare(&mut host, &path, &local_now(), true, true).unwrap();
+        assert_eq!(opened(&start), Some(true));
+        assert!(!updates(&start), "it was just tried");
+    }
+
+    #[test]
+    fn a_start_by_hand_opens_the_window_first_and_updates_meanwhile() {
+        let dir = temp_dir("by-hand");
+        let path = dir.join("state.json");
+        let mut host = Fake { update: Some(Outcome::Installed), ..Fake::default() };
+        let start = prepare(&mut host, &path, &local_now(), false, true).unwrap();
+        assert_eq!((opened(&start), updates(&start), host.asked, host.updated), (Some(false), true, 1, 0));
+        // Asked not long ago.
+        assert!(!updates(&prepare(&mut Fake::default(), &path, &local_now(), false, true).unwrap()));
+    }
+
+    #[test]
+    fn with_the_reminder_off_a_background_check_only_cleans_up() {
+        let dir = temp_dir("left-over");
+        let path = dir.join("state.json");
+        saved(&path, Some(false));
+        let mut host = Fake::default();
+        assert!(matches!(prepare(&mut host, &path, &local_now(), true, true).unwrap(), Start::Done));
+        assert_eq!(host.registered, [false]);
+        assert!(state::load(&path).unwrap().last_reminded.is_none());
+        // Nor does it bring an open window to the front.
+        prepare(&mut host, &path, &local_now(), true, false).unwrap();
+        assert_eq!(host.focused, 0);
+    }
+
+    #[test]
+    fn an_error_names_the_log_only_if_there_is_one() {
+        let dir = temp_dir("fail-text");
+        let log = dir.join("update-check.log");
+        let without = fail_text("The device is not ready.", &log);
+        assert!(without.ends_with("The device is not ready."));
+        std::fs::write(&log, "x").unwrap();
+        assert_eq!(
+            fail_text("The device is not ready.", &log),
+            format!("{without}\n\nThe log may say more:\n{}", log.display())
+        );
     }
 
     #[test]
@@ -342,7 +395,7 @@ mod tests {
         assert!(matches!(prepare(&mut host, &path, &local_now(), true, true).unwrap(), Start::Done));
         assert_eq!(host.asked, 0);
         // Started by hand, it updates all the same.
-        assert!(matches!(prepare(&mut host, &path, &local_now(), false, true).unwrap(), Start::Restart));
+        assert!(updates(&prepare(&mut host, &path, &local_now(), false, true).unwrap()));
         assert_eq!(host.asked, 1);
     }
 
@@ -390,37 +443,5 @@ mod tests {
         // The second copy changes nothing, nor does it register anything.
         assert!(host.registered.is_empty());
         assert_eq!(host.asked, 0);
-    }
-
-    #[test]
-    fn the_first_run_asks_about_a_new_release_and_the_next_one_waits_a_day() {
-        let dir = temp_dir("due");
-        let now = local_now();
-        assert!(update_due(&dir, &now));
-        assert!(!update_due(&dir, &(now + UPDATE_INTERVAL - TimeDelta::seconds(1))));
-        assert!(update_due(&dir, &(now + UPDATE_INTERVAL)));
-    }
-
-    #[test]
-    fn a_clock_set_back_doesnt_put_off_the_update_check() {
-        let dir = temp_dir("clock");
-        let now = local_now();
-        assert!(update_due(&dir, &(now + TimeDelta::days(365))));
-        assert!(update_due(&dir, &now));
-        assert!(!update_due(&dir, &now));
-    }
-
-    #[test]
-    fn an_unreadable_marker_does_not_stop_the_update_check() {
-        let dir = temp_dir("marker");
-        std::fs::write(dir.join("last-checked.txt"), "not a timestamp").unwrap();
-        assert!(update_due(&dir, &local_now()));
-        // What the first versions wrote.
-        std::fs::write(
-            dir.join("last-checked.txt"),
-            local_now().naive_local().format("%Y-%m-%dT%H:%M:%S%.6f").to_string(),
-        )
-        .unwrap();
-        assert!(!update_due(&dir, &local_now()));
     }
 }

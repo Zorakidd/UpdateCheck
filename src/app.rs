@@ -33,7 +33,7 @@ use crate::pending::{self, PendingChecks, SharedSearch, Status};
 use crate::state::{self, Now, State, Step};
 use crate::tidy::{self, Area};
 use crate::ui::{self, Look};
-use crate::{applog, apps, changes, system};
+use crate::{applog, apps, autostart, changes, system};
 
 use apps_tab::AppsPage;
 use changes_page::ChangesPage;
@@ -77,7 +77,7 @@ pub fn restart_requested() -> bool {
 }
 
 /// Show the window until it is closed.
-pub fn open_window(state: State, path: PathBuf, reminder: bool) -> Result<(), String> {
+pub fn open_window(state: State, path: PathBuf, reminder: bool, update: bool) -> Result<(), String> {
     let test = std::env::var("UPDATE_CHECK_WINDOW_POS").ok();
     let position = test.as_deref().and_then(test_position);
     // Where a test puts the window is neither where it was last nor to be remembered.
@@ -145,6 +145,9 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool) -> Result<(), St
             }
             ui::install(&creation.egui_ctx);
             let mut app = App::new(creation.egui_ctx.clone(), state, path, reminder);
+            if update {
+                app.look_for_update();
+            }
             app.place_file = place_file;
             Ok(Box::new(app))
         }),
@@ -535,7 +538,7 @@ impl App {
             checked_at: None,
             storage: system::system_drive_space(),
             registry: Registry::read(),
-            autostart: system::autostart_enabled(),
+            autostart: autostart::enabled(),
             autostart_change: None,
             autostart_next: None,
             vendor_apps: BTreeMap::new(),
@@ -767,7 +770,7 @@ impl App {
         }
         let hour = self.state.settings.hour;
         self.autostart_change = Some(Task::spawn(&self.ctx, "autostart", move || {
-            let result = if enabled { system::enable_autostart(hour) } else { system::sync_autostart(false, hour) };
+            let result = if enabled { autostart::enable(hour) } else { autostart::disable() };
             (enabled, result)
         }));
     }
@@ -795,7 +798,7 @@ impl App {
         if let Some(error) = error {
             self.message("Couldn't change the automatic reminder", error);
         }
-        self.autostart = system::autostart_enabled();
+        self.autostart = autostart::enabled();
         // Remembered so the app doesn't ask again on its next start.
         self.state.settings.autostart = Some(self.autostart);
         self.save();

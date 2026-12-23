@@ -10,8 +10,6 @@ use std::cell::OnceCell;
 use std::path::Path;
 use std::time::Duration;
 
-use windows::Win32::System::TaskScheduler::ITaskFolder;
-
 use crate::applog;
 use crate::apps::Outcome;
 use crate::changes::{self, Change, Step};
@@ -369,9 +367,11 @@ pub fn tasks_enabled(paths: &[String]) -> Vec<Option<bool>> {
     if paths.is_empty() {
         return Vec::new();
     }
-    let states = with_scheduler(|root| {
+    let states = system::with_scheduler(|scheduler| {
+        // SAFETY: COM runs on this thread for as long as the scheduler is lent.
+        let root = unsafe { scheduler.GetFolder(&r"\".into())? };
         let enabled = |path: &String| {
-            // SAFETY: COM runs on this thread for as long as the folder is lent.
+            // SAFETY: As above.
             unsafe { root.GetTask(&path.as_str().into()).and_then(|task| task.Enabled()) }
         };
         Ok(paths.iter().map(|path| enabled(path).ok().map(|enabled| enabled.as_bool())).collect())
@@ -386,33 +386,6 @@ pub fn tasks_enabled(paths: &[String]) -> Vec<Option<bool>> {
         }
     }
     states
-}
-
-/// Lends Task Scheduler's root folder to `work`.
-fn with_scheduler<T>(work: impl FnOnce(&ITaskFolder) -> windows::core::Result<T>) -> Result<T, String> {
-    use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-    };
-    use windows::Win32::System::TaskScheduler::{ITaskService, TaskScheduler};
-    use windows::Win32::System::Variant::VARIANT;
-    use windows::core::BSTR;
-
-    // SAFETY: COM is started on this thread and stopped only if it started here, after the last interface and the
-    // last error, which may hold an object of COM's, were dropped. A thread that already has COM keeps it.
-    unsafe {
-        let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        let result = (|| {
-            let scheduler: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
-            let local = VARIANT::default();
-            scheduler.Connect(&local, &local, &local, &local)?;
-            work(&scheduler.GetFolder(&BSTR::from(r"\"))?)
-        })()
-        .map_err(|error: windows::core::Error| format!("Couldn't ask Task Scheduler: {}", error.message()));
-        if started {
-            CoUninitialize();
-        }
-        result
-    }
 }
 
 // Changing them.

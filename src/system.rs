@@ -9,7 +9,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0};
-use windows_sys::Win32::Globalization::{CP_OEMCP, MultiByteToWideChar};
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -42,7 +41,6 @@ pub const USER_AGENT: &str = "Update-Check";
 /// Cargo.toml's major and minor version, with the number of commits as the patch version: see build.rs.
 pub const VERSION: &str = env!("UPDATE_CHECK_VERSION");
 
-const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const POLICY_KEY: &str = r"SOFTWARE\Policies\UpdateCheck";
 const INSTANCE_MUTEX: &str = r"Local\UpdateCheck.SingleInstance";
 /// A copy in a sandbox runs beside the real one.
@@ -620,7 +618,7 @@ pub fn reg_value_names(hive: Hive, key: &str) -> Vec<String> {
     names
 }
 
-fn set_reg_string(hive: Hive, key: &str, value: &str, data: &str) -> io::Result<()> {
+pub fn set_reg_string(hive: Hive, key: &str, value: &str, data: &str) -> io::Result<()> {
     write_string(&open_key(hive, key, KEY_SET_VALUE).map_err(os_error)?, value, data)
 }
 
@@ -804,6 +802,8 @@ pub fn size(bytes: u64) -> String {
 pub struct Output {
     pub code: Option<i32>,
     pub stdout: Vec<u8>,
+    /// Only the tests look at it.
+    #[cfg_attr(not(test), expect(dead_code))]
     pub stderr: Vec<u8>,
 }
 
@@ -918,26 +918,6 @@ impl Drop for Job {
         // SAFETY: A job is only made from an open handle, and only this closes it, once.
         unsafe { close_handle(self.0) };
     }
-}
-
-/// Text a console program printed in the console's code page, as schtasks does.
-pub fn decode_oem(bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        return String::new();
-    }
-    let Ok(count) = i32::try_from(bytes.len()) else {
-        return String::from_utf8_lossy(bytes).into_owned();
-    };
-    // SAFETY: Pointer and length come from one slice. With no output buffer only the size is worked out.
-    let length = unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), count, std::ptr::null_mut(), 0) };
-    if length <= 0 {
-        return String::from_utf8_lossy(bytes).into_owned();
-    }
-    let mut text = vec![0u16; length as usize];
-    // SAFETY: The same input as above, and the output buffer holds the `length` u16s it said it needs.
-    let written = unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), count, text.as_mut_ptr(), length) };
-    text.truncate(usize::try_from(written).unwrap_or(0));
-    String::from_utf16_lossy(&text)
 }
 
 /// A command line that gives a program exactly these arguments, quoted the way the C runtime reads them.
@@ -1151,72 +1131,32 @@ pub fn run_elevated(program: &Path, parameters: &str, timeout: Duration) -> Resu
     Ok(finished.then_some(code))
 }
 
-// Starting with Windows.
-
-/// The command the sign-in entry and the task run.
-pub fn reminder_command() -> String {
-    command_line(&[exe_path().to_string_lossy().as_ref(), "--check"])
-}
-
-/// The user's own task: Task Scheduler's names are machine-wide, and every user gets one.
-pub fn task_name() -> String {
-    task_name_for(&std::env::var("USERNAME").unwrap_or_default())
-}
-
-pub fn task_name_for(user: &str) -> String {
-    let user: String = user.chars().map(|char| if r#"\/:*?"<>|"#.contains(char) { '_' } else { char }).collect();
-    let user = user.trim();
-    format!("{APP_NAME} ({})", if user.is_empty() { "user" } else { user })
-}
-
-/// The command the sign-in entry runs, if there is one.
-pub fn autostart_command() -> Option<String> {
-    reg_string(Hive::CurrentUser, RUN_KEY, APP_NAME)
-}
-
-/// Whether the app starts with Windows, which is what the switch in the window shows.
-pub fn autostart_enabled() -> bool {
-    autostart_command().is_some()
-}
-
-/// Make starting with Windows match `enabled`, and point it at this .exe if it has moved.
-pub fn sync_autostart(enabled: bool, hour: u32) -> Result<(), String> {
-    let registered = autostart_command();
-    if !enabled {
-        return if registered.is_some() { disable_autostart() } else { Ok(()) };
-    }
-    if registered.as_deref() != Some(reminder_command().as_str()) {
-        enable_autostart(hour)?;
-    }
-    Ok(())
-}
-
-/// Start with Windows, and remind every day at `hour` in case the PC stays on: a sign-in entry and a task
-/// of the user's own, neither of which needs administrator rights.
-pub fn enable_autostart(hour: u32) -> Result<(), String> {
-    let command = reminder_command();
-    let start = format!("{:02}:00", hour % 24);
-    schtasks(&["/Create", "/F", "/SC", "DAILY", "/ST", &start, "/TN", &task_name(), "/TR", &command], true)?;
-    set_reg_string(Hive::CurrentUser, RUN_KEY, APP_NAME, &command).map_err(|error| error.to_string())
-}
-
-pub fn disable_autostart() -> Result<(), String> {
-    delete_reg_value(Hive::CurrentUser, RUN_KEY, APP_NAME).map_err(|error| error.to_string())?;
-    let _ = schtasks(&["/Delete", "/F", "/TN", &task_name()], false);
-    Ok(())
-}
-
-fn schtasks(args: &[&str], check: bool) -> Result<(), String> {
-    let output = match run_hidden(&system32("schtasks.exe"), args, Duration::from_secs(30)) {
-        Ok(output) => output,
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => return Err("Task Scheduler didn't answer".to_owned()),
-        Err(error) => return Err(error.to_string()),
+/// Lends Task Scheduler to `work`.
+pub fn with_scheduler<T>(
+    work: impl FnOnce(&windows::Win32::System::TaskScheduler::ITaskService) -> windows::core::Result<T>,
+) -> Result<T, String> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     };
-    if !check || output.code == Some(0) {
-        return Ok(());
+    use windows::Win32::System::TaskScheduler::{ITaskService, TaskScheduler};
+    use windows::Win32::System::Variant::VARIANT;
+
+    // SAFETY: COM is started on this thread and stopped only if it started here, after the last interface and the
+    // last error, which may hold an object of COM's, were dropped. A thread that already has COM keeps it.
+    unsafe {
+        let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let result = (|| {
+            let scheduler: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+            let local = VARIANT::default();
+            scheduler.Connect(&local, &local, &local, &local)?;
+            work(&scheduler)
+        })()
+        .map_err(|error: windows::core::Error| format!("Couldn't ask Task Scheduler: {}", error.message()));
+        if started {
+            CoUninitialize();
+        }
+        result
     }
-    let message = decode_oem(&output.stderr).trim().to_owned();
-    Err(if message.is_empty() { format!("schtasks exited with code {}", output.code.unwrap_or(-1)) } else { message })
 }
 
 // Windows and instances.
@@ -1496,25 +1436,6 @@ mod tests {
         assert_eq!(size(954 * gb), "954 GB");
         assert_eq!(size(1862 * gb), "1.82 TB");
         assert_eq!(size(512 * 1024 * 1024), "512 MB");
-    }
-
-    #[test]
-    fn console_text_is_read_in_the_oem_code_page() {
-        use windows_sys::Win32::Globalization::GetOEMCP;
-        assert_eq!(decode_oem(b""), "");
-        assert_eq!(decode_oem(b"FEHLER: Zugriff verweigert\r\n"), "FEHLER: Zugriff verweigert\r\n");
-        // 0x81 is ü in the code pages of English and Western European Windows.
-        // SAFETY: The call only returns a value.
-        if [437, 850].contains(&unsafe { GetOEMCP() }) {
-            assert_eq!(decode_oem(&[b'F', 0x81, b'r']), "Für");
-        }
-    }
-
-    #[test]
-    fn task_name_is_the_users_own() {
-        assert_eq!(task_name_for("Zoë Müller"), "UpdateCheck (Zoë Müller)");
-        assert_eq!(task_name_for(r"DOMAIN\user:1"), "UpdateCheck (DOMAIN_user_1)");
-        assert_eq!(task_name_for(""), "UpdateCheck (user)");
     }
 
     #[test]

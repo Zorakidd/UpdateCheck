@@ -77,6 +77,14 @@ fn started_text(result: Option<Result<bool, String>>) -> Result<String, String> 
 }
 
 impl App {
+    /// Looks for a newer version of the app and installs it, which Settings then says. The next start uses it, or
+    /// "Restart now" there.
+    pub(super) fn look_for_update(&mut self) {
+        self.settings.update_text = None;
+        let data_dir = self.path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        self.settings.update = Some(Task::spawn(&self.ctx, "self update", move || updater::self_update(&data_dir)));
+    }
+
     pub(super) fn collect_settings(&mut self) {
         if let Some(outcome) = finished(&mut self.settings.update) {
             self.settings.update_text = Some(match outcome {
@@ -382,9 +390,7 @@ impl App {
             }
         });
         if check && !checking && !installed {
-            self.settings.update_text = None;
-            let data_dir = self.path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-            self.settings.update = Some(Task::spawn(&self.ctx, "self update", move || updater::self_update(&data_dir)));
+            self.look_for_update();
         }
         if restart {
             self.actions.push(Action::Restart);

@@ -7,6 +7,7 @@
 mod app;
 mod applog;
 mod apps;
+mod autostart;
 mod changes;
 mod cleanup;
 mod devices;

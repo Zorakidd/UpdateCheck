@@ -6,18 +6,52 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use chrono::{SecondsFormat, TimeDelta};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::ERROR_BAD_EXE_FORMAT;
 
 use crate::applog;
+use crate::state::{self, Now};
 use crate::system::{self, VERSION};
 
 pub const GITHUB_REPO: &str = "Zorakidd/UpdateCheck";
 /// A release's .exe is a few megabytes; anything near this is not one.
 const DOWNLOAD_LIMIT: usize = 100 * 1024 * 1024;
+/// Where the data folder keeps when GitHub was last asked.
+const LAST_CHECKED: &str = "last-checked.txt";
+
+/// How long a start waits before asking GitHub about a new release again. Releases are rare, and most starts
+/// are then spared the round trip.
+const INTERVAL: TimeDelta = TimeDelta::days(1);
+/// The same after a try that got no answer, as at a sign-in before the network is there.
+const RETRY: TimeDelta = TimeDelta::hours(1);
+/// What stands below the time of a try that GitHub hasn't answered.
+const NO_ANSWER: &str = "no answer";
+
+/// Whether this start should ask GitHub for a newer release. The try is noted before the question is asked, so
+/// one that is cut short waits a while too, instead of beginning again at every start.
+pub fn due(data_dir: &Path, now: &Now) -> bool {
+    let noted = std::fs::read_to_string(data_dir.join(LAST_CHECKED)).unwrap_or_default();
+    let mut lines = noted.lines();
+    let asked = lines.next().and_then(|time| state::parse_time(time.trim()));
+    let wait = if lines.next() == Some(NO_ANSWER) { RETRY } else { INTERVAL };
+    // A time still to come means the clock was set back since, and waiting for it could take years.
+    if asked.is_some_and(|asked| (TimeDelta::zero()..wait).contains(&(*now - asked))) {
+        return false;
+    }
+    note_try(data_dir, now, false);
+    true
+}
+
+fn note_try(data_dir: &Path, now: &Now, answered: bool) {
+    let time = now.to_rfc3339_opts(SecondsFormat::Micros, false);
+    let note = if answered { time } else { format!("{time}\n{NO_ANSWER}") };
+    let _ = std::fs::write(data_dir.join(LAST_CHECKED), note);
+}
 
 /// Always GitHub's: the release found there also brings the digest its download is checked against.
 fn releases_url() -> String {
@@ -64,8 +98,25 @@ pub enum Outcome {
 /// Set once an update has replaced the .exe, which this process keeps running from until it restarts.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
+/// Held while looking for an update, so that a second look waits for the first and learns what it installed.
+static LOOKING: Mutex<()> = Mutex::new(());
+
+/// Held while the .exe is swapped for the new one.
+static SWAPPING: Mutex<()> = Mutex::new(());
+
+fn lock(mutex: &'static Mutex<()>) -> MutexGuard<'static, ()> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Before the process ends: lets a swap finish that has begun, and none begin anymore. Ending in the middle of one
+/// could leave no .exe under the app's name. A download is cut short, and the next start tries again.
+pub fn no_more_swaps() {
+    std::mem::forget(lock(&SWAPPING));
+}
+
 /// Replace the running .exe with a newer release. `Installed` means the caller should restart.
 pub fn self_update(data_dir: &Path) -> Outcome {
+    let _looking = lock(&LOOKING);
     // Asked again before the restart, GitHub would offer the same release, and this process, which still
     // reports the old version, would take it for a release that reports the wrong version.
     if INSTALLED.load(Ordering::SeqCst) {
@@ -79,8 +130,11 @@ pub fn self_update(data_dir: &Path) -> Outcome {
     let _ = std::fs::remove_file(with_suffix(&exe, ".old"));
 
     let last = data_dir.join("last-update.txt");
-    let result = (|| -> Result<Outcome, String> {
-        let Some((tag, asset)) = find_update(VERSION)? else { return Ok(Outcome::UpToDate) };
+    let mut answered = false;
+    let mut update = || -> Result<Outcome, String> {
+        let found = find_update(VERSION)?;
+        answered = true;
+        let Some((tag, asset)) = found else { return Ok(Outcome::UpToDate) };
         if std::fs::read_to_string(&last).is_ok_and(|last| last == marker(&tag, &exe)) {
             // Without this, a release whose .exe reports an older version, or doesn't start, is downloaded every day.
             applog::error(
@@ -94,7 +148,12 @@ pub fn self_update(data_dir: &Path) -> Outcome {
         INSTALLED.store(true, Ordering::SeqCst);
         applog::info("updater", format!("Updated from {VERSION} to {tag}"));
         Ok(Outcome::Installed)
-    })();
+    };
+    let result = update();
+    // Not until the download is through, so that one cut short is tried again soon.
+    if answered {
+        note_try(data_dir, &state::local_now(), true);
+    }
     result.unwrap_or_else(|error| {
         applog::warning("updater", format!("Update failed: {error}"));
         Outcome::Failed
@@ -190,6 +249,7 @@ fn install(asset: &Asset, exe: &Path) -> Result<(), String> {
     }
     verify(&response.body, asset)?;
     let swapped = write_to_disk(&new, &response.body).map_err(|error| error.to_string()).and_then(|()| {
+        let _swapping = lock(&SWAPPING);
         // Windows won't overwrite or delete a running .exe, but it does allow renaming it.
         std::fs::rename(exe, &old).map_err(|error| error.to_string())?;
         std::fs::rename(&new, exe).map_err(|error| match std::fs::rename(&old, exe) {
@@ -282,6 +342,41 @@ mod tests {
             size: Some(content.len() as u64),
             digest: Some(format!("sha256:{digest}")),
         }
+    }
+
+    #[test]
+    fn the_first_start_asks_about_a_new_release_and_the_next_one_waits() {
+        let dir = temp_dir("due");
+        let now = state::local_now();
+        let second = TimeDelta::seconds(1);
+        assert!(due(&dir, &now));
+        // Until GitHub has answered, only for an hour.
+        assert!(!due(&dir, &(now + RETRY - second)));
+        assert!(due(&dir, &(now + RETRY)));
+        note_try(&dir, &now, true);
+        assert!(!due(&dir, &(now + INTERVAL - second)));
+        assert!(due(&dir, &(now + INTERVAL)));
+    }
+
+    #[test]
+    fn a_clock_set_back_doesnt_put_off_the_update_check() {
+        let dir = temp_dir("clock");
+        let now = state::local_now();
+        assert!(due(&dir, &(now + TimeDelta::days(365))));
+        assert!(due(&dir, &now));
+        assert!(!due(&dir, &now));
+    }
+
+    #[test]
+    fn an_unreadable_marker_does_not_stop_the_update_check() {
+        let dir = temp_dir("marker");
+        let marker = dir.join(LAST_CHECKED);
+        std::fs::write(&marker, "not a timestamp").unwrap();
+        assert!(due(&dir, &state::local_now()));
+        // What the first versions wrote.
+        let time = state::local_now().naive_local().format("%Y-%m-%dT%H:%M:%S%.6f").to_string();
+        std::fs::write(&marker, time).unwrap();
+        assert!(!due(&dir, &state::local_now()));
     }
 
     #[test]

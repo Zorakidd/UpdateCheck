@@ -182,9 +182,10 @@ These tools are at the end of **Settings**. They ask for administrator rights.
 
 ### Updates
 
-Once a day Update Check looks for a new version here and installs it by itself, then restarts. Before it
-does, it checks the download against the SHA-256 fingerprint GitHub publishes for it, and doesn't install a
-download that doesn't match. **Settings** shows the version you have, and **Check now** looks right away.
+Once a day Update Check looks for a new version here and installs it by itself. The next start uses it, and
+**Settings** offers to restart right away. Before it installs one, it checks the download against the SHA-256
+fingerprint GitHub publishes for it, and doesn't install a download that doesn't match. **Settings** shows the
+version you have, and **Check now** looks right away.
 
 ### Keyboard
 
@@ -213,7 +214,7 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   a USB drive, the parts for the whole PC, removing firewall rules and hiding the shortcut arrows ask through UAC.
   The reminder is a per-user sign-in entry (`HKCU\...\Run`) and a per-user Task Scheduler task,
   `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users on one PC each have their
-  own. They are re-registered if the .exe moves. Apps are only ever removed for the signed-in user. Once Game Bar is
+  own. The task also runs on battery and catches up after sleep. Both are re-registered if the .exe moves. Apps are only ever removed for the signed-in user. Once Game Bar is
   gone, the links `ms-gamebar`, `ms-gamebarservices` and `ms-gamingoverlay` under `HKCU\Software\Classes` open
   `systray.exe`, which ends at once, so that games don't ask for an app to open them with. The next look of the Apps
   tab after Game Bar is installed again takes that back. **Windows ads** sets `SilentInstalledAppsEnabled`,
@@ -262,7 +263,7 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `state.json` (the checklist), `changes.json` (what the app changed, with the exact values from before, for
   the Changes page), `window.json` (where the window was last), `update-check.log` (warnings and errors),
   `removed-apps.log` (what the Apps tab removed), `startup-apps.txt` (the startup apps it turned off),
-  `last-checked.txt` (when the reminder last looked) and `last-update.txt` (the version installed last, so that none is
+  `last-checked.txt` (when the app last asked GitHub for a new version) and `last-update.txt` (the version installed last, so that none is
   installed twice). The logs are kept to about 1 MB and 256 KB, with the previous log beside each as `.log.1`. A
   checklist or list of changes that is damaged is kept beside the new one as `.bak`.
 - **Free up space.** Deletes for good, after a question, and only in these folders: what nothing has created, changed
