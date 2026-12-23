@@ -49,6 +49,10 @@ impl App {
         self.setup.looking = Some(Task::spawn(&self.ctx, "setup look", setup::look));
     }
 
+    pub(super) fn changing_setting(&self) -> bool {
+        self.setup.setting.is_some()
+    }
+
     /// A look running, as one an Open just started on coming back to the window, is as fresh as needed.
     pub(super) fn setup_visited(&mut self) {
         if self.setup.looking.is_none() && self.setup.looked_at.is_none_or(|at| at.elapsed() > FRESH_FOR) {

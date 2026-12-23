@@ -114,29 +114,44 @@ impl Tweak {
     }
 
     pub fn set(self) -> Result<(), String> {
-        let mut failed = None;
-        let lasting = match self {
+        match self {
             Tweak::ShortcutArrows => {
-                hide_shortcut_arrows()?;
-                format!(
+                let back = format!(
                     "An administrator can bring them back by deleting the value {SHORTCUT_ARROW} in \
                      HKEY_LOCAL_MACHINE\\{SHELL_ICONS}."
-                )
+                );
+                self.set_for_good(&changes::journal(), &back, hide_shortcut_arrows)
             }
             Tweak::Steam => {
-                failed = steam::set()?;
-                "Steam's own settings turn each of them back on.".to_owned()
+                let back = "Steam's own settings turn each of them back on.";
+                self.set_for_good(&changes::journal(), back, steam::set)
             }
             Tweak::DarkMode | Tweak::SearchLabel | Tweak::TaskView => {
                 let set = changes::journal().set(self.done(), self.note(), &sets_under(self.values(), ""));
                 changes::all(set).map_err(|error| error.to_string())?;
                 announce_values_in(self.values().iter().map(|&(key, ..)| key));
-                return Ok(());
+                Ok(())
             }
-        };
-        // Written down even if a part of it failed.
-        changes::journal().note(self.done(), self.note(), &lasting);
-        failed.map_or(Ok(()), Err)
+        }
+    }
+
+    /// Makes a change Undo can't take back; `back` says what does. It is written down first, so that it is on the
+    /// list even if the app ends before `make` is through, and taken off again after an error, which means that
+    /// nothing was changed. What `make` returns otherwise is what went wrong with a part of it.
+    fn set_for_good(
+        self,
+        journal: &changes::Journal,
+        back: &str,
+        make: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> Result<(), String> {
+        let entry = journal
+            .begin(self.done(), self.note(), Vec::new(), Some(back))
+            .map_err(|error| format!("Nothing changed: it can't be written down. ({error})"))?;
+        let made = make();
+        if made.is_err() {
+            journal.forget(entry);
+        }
+        made?.map_or(Ok(()), Err)
     }
 }
 
@@ -160,16 +175,17 @@ pub fn announce_values_in<'a>(keys: impl Iterator<Item = &'a str>) {
 
 /// Has Explorer draw an empty icon in place of the arrow on shortcuts. That is set for the whole PC, so reg.exe
 /// sets it as administrator. Explorer keeps the arrows it has drawn until the next sign-in; the notice that file
-/// types changed has it draw what it can again at once.
-fn hide_shortcut_arrows() -> Result<(), String> {
+/// types changed has it draw what it can again at once. An error means that nothing was changed.
+fn hide_shortcut_arrows() -> Result<Option<String>, String> {
     match system::run_elevated(&system::system32("reg.exe"), &shortcut_arrows_command(), Duration::from_secs(30)) {
         Ok(Some(0)) => {
             // SAFETY: SHCNE_ASSOCCHANGED takes no items, and both are null.
             unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
-            Ok(())
+            Ok(None)
         }
         Ok(Some(code)) => Err(format!("reg.exe stopped with code {code}.")),
-        Ok(None) => Err("reg.exe didn't finish within 30 seconds.".to_owned()),
+        // It goes on by itself.
+        Ok(None) => Ok(Some("reg.exe didn't finish within 30 seconds. It may still hide them.".to_owned())),
         Err(system::ERROR_CANCELLED) => Err("Nothing changed: Windows didn't get administrator rights.".to_owned()),
         Err(code) => Err(system::error_text(code)),
     }
@@ -624,6 +640,25 @@ mod tests {
         // One value of two is not enough for dark mode.
         system::create_reg_dword(Hive::CurrentUser, &under(&root, PERSONALIZE), "SystemUsesLightTheme", 1).unwrap();
         assert!(!is_set_under(Tweak::DarkMode.values(), &root));
+    }
+
+    #[test]
+    fn what_cant_be_undone_is_written_down_before_it_is_made() {
+        let journal = changes::Journal(crate::state::tests::temp_dir("setup-lasting").join("changes.json"));
+        let listed = || journal.list().unwrap().len();
+        let set = |made: Result<Option<String>, String>| {
+            let before = listed();
+            Tweak::Steam.set_for_good(&journal, "Steam's settings.", || {
+                assert_eq!(listed(), before + 1, "on the list while it is being made");
+                made
+            })
+        };
+        assert_eq!(set(Err("Steam is still open.".to_owned())), Err("Steam is still open.".to_owned()));
+        assert_eq!(listed(), 0, "nothing was changed");
+        assert_eq!(set(Ok(Some("One file is locked.".to_owned()))), Err("One file is locked.".to_owned()));
+        assert_eq!(listed(), 1, "the rest was changed");
+        assert_eq!(set(Ok(None)), Ok(()));
+        assert_eq!(listed(), 2);
     }
 
     #[test]

@@ -1351,6 +1351,8 @@ impl eframe::App for App {
                 Some(("Still undoing a change", "Wait a moment until everything is back as it was."))
             } else if self.resetting_drive() {
                 Some(("Still resetting the drive", "Wait until it is done, and don't unplug the drive until then."))
+            } else if self.changing_setting() {
+                Some(("Still changing a setting", "Wait a moment until it is done."))
             } else {
                 None
             };
