@@ -393,6 +393,50 @@ fn paint_check_row(
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// One of several to pick, in line with the texts of the check row above it, its circle filled if it is the one now.
+/// A note stands at its right end.
+pub fn choice_row(ui: &mut Ui, id: Id, chosen: bool, text: &str, note: &str, enabled: bool) -> Response {
+    const HEIGHT: f32 = 28.0;
+    const PADDING: f32 = 8.0;
+    const CIRCLE: f32 = 7.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
+    let rect = rect.with_min_x(rect.left() + CHECK_SIZE + 12.0 - PADDING);
+    let enabled = enabled && ui.is_enabled();
+    let response = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, chosen, text));
+    if ui.is_rect_visible(rect) {
+        let p = palette(ui.ctx());
+        let hot = enabled && (response.hovered() || response.is_pointer_button_down_on());
+        let painter = ui.painter();
+        if hot {
+            painter.rect_filled(rect, CornerRadius::same(8), p.subtle);
+        }
+        let circle = pos2(rect.left() + PADDING + CIRCLE, rect.center().y);
+        let color = if chosen {
+            p.accent
+        } else if hot {
+            p.text
+        } else {
+            p.muted
+        };
+        painter.circle_stroke(circle, CIRCLE - 0.75, Stroke::new(1.5, color));
+        if chosen {
+            painter.circle_filled(circle, 3.5, color);
+        }
+        let left = circle.x + CIRCLE + 10.0;
+        focus_ring(ui, rect, &response, 8);
+        let note = painter.layout_no_wrap(note.to_owned(), regular(12.0), p.muted);
+        let room = rect.right() - PADDING - left - if note.is_empty() { 0.0 } else { note.size().x + 16.0 };
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), regular(13.0), p.text);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        let name = painter.layout_job(job);
+        let at = |galley: &egui::Galley, x: f32| pos2(x, rect.center().y - galley.size().y / 2.0);
+        painter.galley(at(&name, left), name, p.text);
+        painter.galley(at(&note, rect.right() - PADDING - note.size().x), note, p.muted);
+    }
+    finish(response, enabled)
+}
+
 /// An on/off switch. `label` is what a screen reader says.
 pub fn switch(ui: &mut Ui, on: bool, label: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());

@@ -10,6 +10,7 @@ use egui::{Id, Rect, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 
 use super::{Action, App, Console, Page, Tab, Task, finished};
 use crate::setup::{self, Found, Guide, Offer, Setting, Source, Tweak};
+use crate::sound::{Device, Kind};
 use crate::ui::{self, Look};
 use crate::{applog, system};
 
@@ -29,7 +30,24 @@ pub(super) struct SetupPage {
     /// The apps ticked for installing, by key.
     selected: BTreeSet<String>,
     /// A setting being made, which tells every window and may wait a moment for each, or closes Steam first.
-    setting: Option<Task<(Tweak, Result<(), String>)>>,
+    setting: Option<Task<Made>>,
+}
+
+/// How making a setting went.
+struct Made {
+    title: String,
+    /// What to tick off now that it is made, by key. Most settings show by themselves that they are.
+    ticks: Option<&'static str>,
+    result: Result<(), String>,
+}
+
+/// What was clicked in a list of settings.
+#[derive(Default)]
+struct Clicked {
+    set: Option<Tweak>,
+    choose: Option<(Kind, Device, &'static str)>,
+    toggle: Option<&'static str>,
+    open: Option<String>,
 }
 
 /// What the tab lists, made once from a look rather than for each frame.
@@ -97,10 +115,16 @@ impl App {
         }
         if let Some(result) = finished(&mut self.setup.setting) {
             match result {
-                Some((tweak, Ok(()))) => applog::info("setup", format!("Set {}.", tweak.title())),
-                Some((tweak, Err(error))) => {
-                    applog::warning("setup", format!("Couldn't set {}: {error}", tweak.title()));
-                    self.message(format!("Couldn't change \u{201c}{}\u{201d}", tweak.title()), error);
+                Some(Made { title, ticks, result: Ok(()) }) => {
+                    applog::info("setup", format!("Set {title}."));
+                    if let Some(key) = ticks {
+                        self.state.setup_done.insert(key.to_owned());
+                        self.save();
+                    }
+                }
+                Some(Made { title, result: Err(error), .. }) => {
+                    applog::warning("setup", format!("Couldn't set {title}: {error}"));
+                    self.message(format!("Couldn't change \u{201c}{title}\u{201d}"), error);
                 }
                 None => applog::error("setup", "Changing a setting stopped unexpectedly."),
             }
@@ -118,12 +142,8 @@ impl App {
             return;
         };
         let setup_done = &self.state.setup_done;
-        let made = |setting: &Setting| match setting {
-            Setting::Made(_, made) => *made,
-            Setting::ByHand(guide) => setup_done.contains(guide.key),
-        };
         let done = drivers.iter().filter(|offer| offer.installed).count()
-            + windows.iter().chain(app_settings).filter(|setting| made(setting)).count();
+            + windows.iter().chain(app_settings).filter(|setting| setting.is_done(setup_done)).count();
         let total = drivers.len() + windows.len() + app_settings.len();
 
         ui::card(p).show(ui, |ui| {
@@ -134,9 +154,7 @@ impl App {
             ui::text(ui, "For a new PC or one just reset. Best done from the top down.", ui::regular(12.0), p.muted);
         });
 
-        let mut set = None;
-        let mut open = None;
-        let mut toggle = None;
+        let mut clicked = Clicked::default();
         if !drivers.is_empty() {
             ui::section(ui, "Drivers", 18.0);
             card_of(ui, drivers, |ui, offer| {
@@ -151,16 +169,14 @@ impl App {
                     true,
                 ) && let Source::Page(page) = &offer.source
                 {
-                    open = Some((*page).to_owned());
+                    clicked.open = Some((*page).to_owned());
                 }
             });
         }
 
         ui::section(ui, "Windows", 18.0);
         let enabled = self.setup.setting.is_none();
-        card_of(ui, windows, |ui, setting| {
-            setting_row(ui, setting, setup_done, enabled, &mut set, &mut toggle, &mut open)
-        });
+        card_of(ui, windows, |ui, setting| setting_row(ui, setting, setup_done, enabled, &mut clicked));
 
         ui::section(ui, "Apps", 18.0);
         let selected = &mut self.setup.selected;
@@ -180,12 +196,19 @@ impl App {
         });
 
         ui::section(ui, "App settings", 18.0);
-        card_of(ui, app_settings, |ui, setting| {
-            setting_row(ui, setting, setup_done, enabled, &mut set, &mut toggle, &mut open)
-        });
+        card_of(ui, app_settings, |ui, setting| setting_row(ui, setting, setup_done, enabled, &mut clicked));
 
+        let Clicked { set, choose, toggle, open } = clicked;
         if let Some(tweak) = set {
-            self.setup.setting = Some(Task::spawn(&self.ctx, "setting", move || (tweak, tweak.set())));
+            let made = move || Made { title: tweak.title().to_owned(), ticks: None, result: tweak.set() };
+            self.setup.setting = Some(Task::spawn(&self.ctx, "setting", made));
+        }
+        if let Some((kind, device, key)) = choose {
+            let made = move || {
+                let result = setup::use_for_all(kind, &device);
+                Made { title: device.name, ticks: Some(key), result }
+            };
+            self.setup.setting = Some(Task::spawn(&self.ctx, "sound device", made));
         }
         if let Some(target) = open {
             self.actions.push(Action::OpenForStep { target, step: SETUP });
@@ -259,28 +282,71 @@ fn card_of<T>(ui: &mut Ui, items: &[T], mut row: impl FnMut(&mut Ui, &T)) {
 }
 
 /// A setting the page makes, with the button that makes it, or one ticked off by hand.
-fn setting_row(
-    ui: &mut Ui,
-    setting: &Setting,
-    setup_done: &BTreeSet<String>,
-    enabled: bool,
-    set: &mut Option<Tweak>,
-    toggle: &mut Option<&'static str>,
-    open: &mut Option<String>,
-) {
+fn setting_row(ui: &mut Ui, setting: &Setting, setup_done: &BTreeSet<String>, enabled: bool, clicked: &mut Clicked) {
     match setting {
         Setting::Made(tweak, made) => {
             let id = Id::unique(("tweak", tweak.key()));
             if status_row(ui, id, *made, tweak.title(), tweak.note(), tweak.button(), enabled) {
-                *set = Some(*tweak);
+                clicked.set = Some(*tweak);
             }
         }
-        Setting::ByHand(guide) => guide_row(ui, guide, setup_done.contains(guide.key), toggle, open),
+        Setting::ByHand(guide) => guide_row(ui, guide, setup_done.contains(guide.key), clicked),
+        Setting::Sound(kind, devices) => {
+            let done = setting.is_done(setup_done);
+            sound_row(ui, *kind, devices, setting.key(), done, enabled, clicked);
+        }
     }
 }
 
+/// Asks which device is the main one. Once that is known, the row says which it is, and unticking it asks again.
+fn sound_row(
+    ui: &mut Ui,
+    kind: Kind,
+    devices: &[Device],
+    key: &'static str,
+    done: bool,
+    enabled: bool,
+    clicked: &mut Clicked,
+) {
+    let title = match kind {
+        Kind::Speakers => "Headphones or speakers",
+        Kind::Microphones => "Microphone",
+    };
+    if done {
+        let used = setup::used_now(devices);
+        if devices.len() == 1 {
+            status_row(ui, Id::unique(key), true, title, &used, "", false);
+            return;
+        }
+        let mut on = true;
+        let (row, change) = ui::check_row_with_button(ui, &mut on, title, &used, Id::unique(key), "Change");
+        if row.clicked() || change.clicked() {
+            clicked.toggle = Some(key);
+        }
+        return;
+    }
+    let note = "Which one is yours? It becomes the default for sound and for calls, which Windows keeps apart.";
+    if ui::check_row(ui, &mut false, title, note).clicked() {
+        clicked.toggle = Some(key);
+    }
+    let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+    for device in devices {
+        let (all, used) = match (device.for_sound, device.for_calls) {
+            (true, true) => (true, "Used now"),
+            (true, false) => (false, "Used for sound"),
+            (false, true) => (false, "Used for calls"),
+            (false, false) => (false, ""),
+        };
+        if ui::choice_row(ui, Id::unique((key, &device.id)), all, &device.name, used, enabled).clicked() {
+            clicked.choose = Some((kind, device.clone(), key));
+        }
+    }
+    ui.spacing_mut().item_spacing.y = spacing;
+    ui.add_space(4.0);
+}
+
 /// A row ticked off by hand, with a button that opens where it is done.
-fn guide_row(ui: &mut Ui, guide: &Guide, done: bool, toggle: &mut Option<&'static str>, open: &mut Option<String>) {
+fn guide_row(ui: &mut Ui, guide: &Guide, done: bool, clicked: &mut Clicked) {
     let mut on = done;
     let row = match &guide.open {
         Some(target) => {
@@ -293,14 +359,14 @@ fn guide_row(ui: &mut Ui, guide: &Guide, done: bool, toggle: &mut Option<&'stati
                 "Open",
             );
             if button.clicked() {
-                *open = Some(target.clone());
+                clicked.open = Some(target.clone());
             }
             row
         }
         None => ui::check_row(ui, &mut on, guide.title, guide.text),
     };
     if row.clicked() {
-        *toggle = Some(guide.key);
+        clicked.toggle = Some(guide.key);
     }
 }
 

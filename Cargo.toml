@@ -25,14 +25,20 @@ windows = { version = "0.62", features = [
     "Foundation",
     "Foundation_Collections",
     "Management_Deployment",
+    "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
+    "Win32_Media_Audio",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",
     "Win32_System_TaskScheduler",
     "Win32_System_UpdateAgent",
     "Win32_System_Variant",
     "Win32_System_Wmi",
+    "Win32_UI_Shell_PropertiesSystem",
 ] }
+# What `windows` is made with, for the one interface it doesn't have.
+windows-core = "0.62"
 windows-sys = { version = "0.61", features = [
     "Wdk_System_SystemInformation",
     "Win32_Devices_DeviceAndDriverInstallation",

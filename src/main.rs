@@ -26,6 +26,7 @@ mod programs;
 mod sandbox;
 mod services;
 mod setup;
+mod sound;
 mod startup;
 mod startup_apps;
 mod state;

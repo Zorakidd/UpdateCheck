@@ -2782,6 +2782,7 @@ dependencies = [
  "sha2",
  "wgpu",
  "windows",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

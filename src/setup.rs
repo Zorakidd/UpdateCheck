@@ -1,6 +1,7 @@
 //! Setting up a new PC, once: the drivers to download, the Windows settings, some made by this app and the rest
 //! by hand in Settings, the apps winget installs, and what to set in them.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::changes::{self, Set, Step};
 use crate::graphics::{self, Vendor};
+use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
 use crate::{apps, delivery, devices, night_light, steam};
 
@@ -262,6 +264,26 @@ unsafe fn announce(area: *const u16) {
     }
 }
 
+/// The device the user picked becomes the default for sound and for calls.
+pub fn use_for_all(kind: Kind, device: &Device) -> Result<(), String> {
+    let mut steps = Vec::new();
+    for used in [Use::Sound, Use::Calls] {
+        let before = sound::default_of(kind, used).ok_or("Windows doesn't say which device it uses now.")?;
+        if before != device.id {
+            steps.push(Step::Sound { kind, used, before, after: device.id.clone() });
+        }
+    }
+    if steps.is_empty() {
+        return Ok(());
+    }
+    let title = format!("Chose {}", device.name);
+    let detail = match kind {
+        Kind::Speakers => "Windows plays sound and calls through it.",
+        Kind::Microphones => "Windows records with it, in calls too.",
+    };
+    changes::journal().apply(steps, |_| (title.clone(), detail.to_owned()))
+}
+
 // --- Apps and drivers ---------------------------------------------------------------------------------------
 
 const NVIDIA_APP: &str = "https://www.nvidia.com/en-us/software/nvidia-app/";
@@ -315,6 +337,8 @@ pub struct Found {
     pub language: String,
     /// The graphics vendors' apps, where installed.
     pub vendor_apps: Vec<(Vendor, PathBuf)>,
+    pub speakers: Vec<Device>,
+    pub microphones: Vec<Device>,
 }
 
 impl Found {
@@ -452,12 +476,15 @@ impl Found {
         let guide = |key, title, text, target: &str| {
             Some(Setting::ByHand(Guide { key, title, text, open: Some(target.to_owned()) }))
         };
+        // A PC without a microphone has none to choose.
+        let sound = |kind, devices: &[Device]| (!devices.is_empty()).then(|| Setting::Sound(kind, devices.to_vec()));
         [
             // System
             tweak(Tweak::NightLight).or_else(|| {
                 guide("night-light", "Night light", "Turn on Schedule night light.", "ms-settings:nightlight")
             }),
-            guide("sound", "Sound", "Choose the speakers and the microphone apps use.", "ms-settings:sound"),
+            sound(Kind::Speakers, &self.speakers),
+            sound(Kind::Microphones, &self.microphones),
             // Network & internet
             guide(
                 "network",
@@ -608,6 +635,8 @@ pub fn look() -> Found {
         devices: devices::present_ids().unwrap_or_default(),
         language: ui_language(),
         vendor_apps,
+        speakers: sound::devices(Kind::Speakers),
+        microphones: sound::devices(Kind::Microphones),
     }
 }
 
@@ -641,20 +670,43 @@ pub struct Guide {
     pub open: Option<String>,
 }
 
-/// A row of the Windows list: a setting this app makes, and whether it is made, or one made by hand.
+/// A row of the Windows list: a setting this app makes, and whether it is made, one made by hand, or a device to
+/// choose, which only the user knows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Setting {
     Made(Tweak, bool),
     ByHand(Guide),
+    Sound(Kind, Vec<Device>),
 }
 
-#[cfg(test)]
 impl Setting {
     pub fn key(&self) -> &'static str {
         match self {
             Setting::Made(tweak, _) => tweak.key(),
             Setting::ByHand(guide) => guide.key,
+            Setting::Sound(Kind::Speakers, _) => "main-speakers",
+            Setting::Sound(Kind::Microphones, _) => "main-microphone",
         }
+    }
+
+    /// Whether it is done. `ticked` are the keys of what the user ticked off.
+    pub fn is_done(&self, ticked: &BTreeSet<String>) -> bool {
+        match self {
+            Setting::Made(_, made) => *made,
+            Setting::ByHand(_) => ticked.contains(self.key()),
+            // With only one there is nothing to choose.
+            Setting::Sound(_, devices) => devices.len() == 1 || ticked.contains(self.key()),
+        }
+    }
+}
+
+/// Which devices are used now, such as 'Headset' or 'Speakers for sound, Headset for calls'.
+pub fn used_now(devices: &[Device]) -> String {
+    let name = |used: fn(&Device) -> bool| devices.iter().find(|device| used(device)).map(|device| &device.name);
+    match (name(|device| device.for_sound), name(|device| device.for_calls)) {
+        (Some(sound), Some(calls)) if sound != calls => format!("{sound} for sound, {calls} for calls"),
+        (Some(name), _) | (None, Some(name)) => name.clone(),
+        (None, None) => String::new(),
     }
 }
 
@@ -797,15 +849,39 @@ mod tests {
         // Without the search label, which Windows 10 doesn't have.
         assert_eq!(
             keys,
-            ["night-light", "sound", "network", "dark-mode", "shortcut-arrows", "task-view", "delivery-optimization"]
+            ["night-light", "network", "dark-mode", "shortcut-arrows", "task-view", "delivery-optimization"]
         );
-        assert_eq!(found.windows()[3], Setting::Made(Tweak::DarkMode, true));
+        assert_eq!(found.windows()[2], Setting::Made(Tweak::DarkMode, true));
         // Made here in the same places where this app can, rather than by hand.
         found.tweaks.extend([(Tweak::NightLight, true), (Tweak::DeliveryOptimization, false)]);
         let windows = found.windows();
         assert_eq!(windows.iter().map(Setting::key).collect::<Vec<_>>(), keys);
         assert_eq!(windows[0], Setting::Made(Tweak::NightLight, true));
-        assert_eq!(windows[6], Setting::Made(Tweak::DeliveryOptimization, false));
+        assert_eq!(windows[5], Setting::Made(Tweak::DeliveryOptimization, false));
+        // Devices to choose from come where Settings has them.
+        found.speakers = vec![device("Headset", true, true)];
+        found.microphones = found.speakers.clone();
+        let keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
+        assert_eq!(keys[..4], ["night-light", "main-speakers", "main-microphone", "network"]);
+    }
+
+    fn device(name: &str, for_sound: bool, for_calls: bool) -> Device {
+        Device { id: format!("{{{name}}}"), name: name.to_owned(), for_sound, for_calls }
+    }
+
+    #[test]
+    fn the_user_is_asked_for_a_device_only_where_there_is_a_choice() {
+        let mut ticked = BTreeSet::new();
+        let one = vec![device("Headset", true, true)];
+        assert!(Setting::Sound(Kind::Microphones, one.clone()).is_done(&ticked));
+        let two = Setting::Sound(Kind::Microphones, vec![one[0].clone(), device("Webcam", false, false)]);
+        assert!(!two.is_done(&ticked), "even if one is used for all, it may be the wrong one");
+        ticked.insert(two.key().to_owned());
+        assert!(two.is_done(&ticked));
+        assert_eq!(used_now(&one), "Headset");
+        let apart = [device("Headset", false, true), device("Speakers", true, false)];
+        assert_eq!(used_now(&apart), "Speakers for sound, Headset for calls");
+        assert_eq!(used_now(&[device("Headset", false, false)]), "");
     }
 
     #[test]
@@ -832,6 +908,8 @@ mod tests {
         found.graphics = vec![Vendor::Nvidia, Vendor::Amd];
         found.devices = vec![r"USB\VID_1532&PID_0E03".into(), r"USB\VID_046D&PID_C52B".into()];
         found.tweaks = Tweak::ALL.iter().map(|&tweak| (tweak, false)).collect();
+        found.speakers = vec![device("Headset", true, true)];
+        found.microphones = found.speakers.clone();
         let mut keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
         keys.extend(found.app_settings().iter().map(Setting::key));
         keys.extend(found.apps().iter().chain(&found.drivers()).map(|offer| offer.key));

@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::services::{self, Start};
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
-use crate::{applog, delivery, firewall, machine, night_light, setup};
+use crate::{applog, delivery, firewall, machine, night_light, setup, sound};
 
 /// How many changes the list keeps. The oldest that can't be undone go first.
 const KEPT: usize = 300;
@@ -44,6 +44,8 @@ pub enum Step {
     NightLight { before: bool, after: bool },
     /// Where Windows gets its updates from, as one of Delivery Optimization's modes.
     Downloads { before: u8, after: u8 },
+    /// The device that is the default for sound or for calls, by its id.
+    Sound { kind: sound::Kind, used: sound::Use, before: String, after: String },
 }
 
 /// A value to set under HKEY_CURRENT_USER, or to delete with None.
@@ -144,6 +146,10 @@ fn there_now(step: &Step, mut task: impl FnMut() -> Option<bool>) -> Option<Step
         Step::Firewall { id, .. } => Some(Step::Firewall { id: id.clone(), rule: firewall::rule(id)? }),
         Step::NightLight { before, .. } => Some(Step::NightLight { before: *before, after: night_light::scheduled()? }),
         Step::Downloads { before, .. } => Some(Step::Downloads { before: *before, after: delivery::mode()? }),
+        Step::Sound { kind, used, before, .. } => {
+            let after = sound::default_of(*kind, *used)?;
+            Some(Step::Sound { kind: *kind, used: *used, before: before.clone(), after })
+        }
     }
 }
 
@@ -164,6 +170,7 @@ impl Step {
             Some(Step::Service { before, after, .. }) => before == after,
             Some(Step::Task { before, after, .. } | Step::NightLight { before, after }) => before == after,
             Some(Step::Downloads { before, after }) => before == after,
+            Some(Step::Sound { before, after, .. }) => before == after,
             Some(now @ Step::Firewall { .. }) => now == self,
             None => false,
         }
@@ -185,6 +192,9 @@ impl Step {
             Step::Firewall { id, rule } => json!({ "firewall": id, "rule": rule }),
             Step::NightLight { before, after } => json!({ "setting": NIGHT_LIGHT, "before": before, "after": after }),
             Step::Downloads { before, after } => json!({ "setting": DOWNLOADS, "before": before, "after": after }),
+            Step::Sound { kind, used, before, after } => {
+                json!({ "sound": kind.name(), "for": used.name(), "before": before, "after": after })
+            }
         }
     }
 
@@ -207,6 +217,10 @@ impl Step {
         }
         if let Some(id) = text("firewall") {
             return Some(Step::Firewall { id, rule: text("rule")? });
+        }
+        if let Some(kind) = text("sound") {
+            let (kind, used) = (sound::Kind::from_name(&kind)?, sound::Use::from_name(&text("for")?)?);
+            return Some(Step::Sound { kind, used, before: text("before")?, after: text("after")? });
         }
         let enabled = |name: &str| step.get(name)?.as_bool();
         let mode = |name: &str| step.get(name)?.as_u64()?.try_into().ok();
@@ -593,6 +607,9 @@ fn make(step: &Step, back: bool) -> io::Result<()> {
     match step {
         Step::Registry { key, value, before, after } => put(key, value, if back { before } else { after }.as_ref()),
         Step::NightLight { before, after } => night_light::schedule(if back { *before } else { *after }),
+        Step::Sound { kind, used, before, after } => {
+            sound::make_default(*kind, *used, if back { before } else { after })
+        }
         Step::Service { .. } | Step::Task { .. } | Step::Firewall { .. } | Step::Downloads { .. } => Ok(()),
     }
 }
@@ -831,6 +848,15 @@ mod tests {
         assert_eq!(Step::from_json(&json!({ "service": "S", "before": "boot", "after": "disabled" })), None);
         assert_eq!(Step::from_json(&json!({ "setting": DOWNLOADS, "before": 300, "after": 0 })), None);
         assert_eq!(Step::from_json(&json!({ "setting": "?", "task": "T", "before": true, "after": false })), None);
+        let sound = Step::Sound {
+            kind: sound::Kind::Microphones,
+            used: sound::Use::Calls,
+            before: "{old}".to_owned(),
+            after: "{new}".to_owned(),
+        };
+        assert_eq!(Step::from_json(&sound.to_json()), Some(sound));
+        let unknown = json!({ "sound": "microphones", "for": "games", "before": "{old}", "after": "{new}" });
+        assert_eq!(Step::from_json(&unknown), None);
         assert_eq!(from_hex("0fF0"), Some(vec![0x0F, 0xF0]));
         assert_eq!(from_hex("0f0"), None);
         assert_eq!(from_hex("zz"), None);
