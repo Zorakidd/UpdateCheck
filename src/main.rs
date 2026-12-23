@@ -33,6 +33,7 @@ mod startup;
 mod startup_apps;
 mod state;
 mod steam;
+mod store;
 mod system;
 mod temp_files;
 mod tidy;

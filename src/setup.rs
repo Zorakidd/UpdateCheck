@@ -14,7 +14,7 @@ use crate::changes::{self, Set, Step};
 use crate::graphics::{self, Vendor};
 use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
-use crate::{apps, delivery, devices, firefox, night_light, nvidia, steam};
+use crate::{apps, delivery, devices, firefox, night_light, nvidia, steam, store};
 
 // --- Windows settings ---------------------------------------------------------------------------------------
 
@@ -23,6 +23,8 @@ const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\Search";
 const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 /// Where Explorer takes the icons it draws from in place of its own, for every account.
 const SHELL_ICONS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons";
+/// What the Microsoft Store's settings are filed under, whether they are made here or by hand.
+const STORE: &str = "store-settings";
 /// The number of the arrow Explorer draws over the icons of shortcuts.
 const SHORTCUT_ARROW: &str = "29";
 
@@ -39,12 +41,13 @@ pub enum Tweak {
     DeliveryOptimization,
     Firefox,
     UblockOrigin,
+    Store,
     NvidiaRewards,
     Steam,
 }
 
 impl Tweak {
-    pub const ALL: [Tweak; 10] = [
+    pub const ALL: [Tweak; 11] = [
         Tweak::NightLight,
         Tweak::DarkMode,
         Tweak::ShortcutArrows,
@@ -53,6 +56,7 @@ impl Tweak {
         Tweak::DeliveryOptimization,
         Tweak::Firefox,
         Tweak::UblockOrigin,
+        Tweak::Store,
         Tweak::NvidiaRewards,
         Tweak::Steam,
     ];
@@ -67,6 +71,7 @@ impl Tweak {
             Tweak::DeliveryOptimization => "delivery-optimization",
             Tweak::Firefox => "firefox-settings",
             Tweak::UblockOrigin => "ublock-origin",
+            Tweak::Store => STORE,
             Tweak::NvidiaRewards => "nvidia-rewards",
             Tweak::Steam => "steam-settings",
         }
@@ -82,6 +87,7 @@ impl Tweak {
             Tweak::DeliveryOptimization => "Delivery Optimization",
             Tweak::Firefox => "Firefox",
             Tweak::UblockOrigin => "uBlock Origin",
+            Tweak::Store => "Microsoft Store",
             Tweak::NvidiaRewards => "NVIDIA rewards",
             Tweak::Steam => "Steam",
         }
@@ -105,6 +111,7 @@ impl Tweak {
                 "Blocks ads and trackers in Firefox. Use no other blocker beside it. Firefox opens its page, where \
                  you add it."
             }
+            Tweak::Store => "Video autoplay and Personalized experiences off, once the Store is next opened.",
             Tweak::NvidiaRewards => "No more notifications about rewards, after a restart at the latest.",
             Tweak::Steam => {
                 "Doesn't start with Windows. Remote Play, Broadcasting, smooth scrolling and news about games off, and \
@@ -125,6 +132,7 @@ impl Tweak {
             Tweak::DeliveryOptimization => "Turned off downloads from other PCs",
             Tweak::Firefox => "Changed Firefox's settings",
             Tweak::UblockOrigin => "",
+            Tweak::Store => "Changed the Microsoft Store's settings",
             Tweak::NvidiaRewards => "Turned off NVIDIA's notifications about rewards",
             Tweak::Steam => "Changed Steam's settings",
         }
@@ -133,7 +141,7 @@ impl Tweak {
     pub fn button(self) -> &'static str {
         match self {
             Tweak::NightLight | Tweak::DarkMode => "Turn on",
-            Tweak::DeliveryOptimization | Tweak::NvidiaRewards => "Turn off",
+            Tweak::DeliveryOptimization | Tweak::Store | Tweak::NvidiaRewards => "Turn off",
             Tweak::SearchLabel | Tweak::Firefox | Tweak::Steam => "Change",
             Tweak::UblockOrigin => "Open",
             Tweak::ShortcutArrows | Tweak::TaskView => "Hide",
@@ -147,7 +155,7 @@ impl Tweak {
 
     /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name. None for the shortcut arrows and
     /// Delivery Optimization, which are the PC's, for Night light, whose value is more than a number, and for the apps,
-    /// which keep their settings in files of their own.
+    /// which keep their settings in places of their own.
     fn values(self) -> &'static [(&'static str, &'static str, u32)] {
         match self {
             Tweak::DarkMode => &[(PERSONALIZE, "AppsUseLightTheme", 0), (PERSONALIZE, "SystemUsesLightTheme", 0)],
@@ -156,6 +164,7 @@ impl Tweak {
             | Tweak::DeliveryOptimization
             | Tweak::Firefox
             | Tweak::UblockOrigin
+            | Tweak::Store
             | Tweak::NvidiaRewards
             | Tweak::Steam => &[],
             // 0 hides search, 1 shows its icon, 2 the box, and 3 the icon with its label.
@@ -177,6 +186,7 @@ impl Tweak {
             }
             Tweak::Firefox => Some(firefox::is_set()),
             Tweak::UblockOrigin => Some(firefox::has_ublock_origin()),
+            Tweak::Store => store::all_off(),
             Tweak::NvidiaRewards => nvidia::rewards_off(),
             Tweak::Steam => Some(steam::is_set()),
             Tweak::DarkMode | Tweak::SearchLabel | Tweak::TaskView => Some(is_set_under(self.values(), "")),
@@ -185,10 +195,10 @@ impl Tweak {
 
     pub fn set(self) -> Result<(), String> {
         match self {
-            Tweak::NightLight => self.apply(Step::NightLight { before: false, after: true }),
+            Tweak::NightLight => self.apply(vec![Step::NightLight { before: false, after: true }]),
             Tweak::DeliveryOptimization => {
                 let before = delivery::mode().ok_or("Windows doesn't say how it is set now.")?;
-                self.apply(Step::Downloads { before, after: delivery::OFF })
+                self.apply(vec![Step::Downloads { before, after: delivery::OFF }])
             }
             Tweak::ShortcutArrows => {
                 let back = format!(
@@ -202,6 +212,16 @@ impl Tweak {
                 self.set_for_good(&changes::journal(), back, || firefox::set().map(|()| None))
             }
             Tweak::UblockOrigin => firefox::open_ublock_origin(),
+            Tweak::Store => {
+                let mut steps = Vec::new();
+                for setting in store::Setting::ALL {
+                    let before = store::value(setting).map_err(|error| error.to_string())?;
+                    if before != Some(false) {
+                        steps.push(Step::Store { setting, before, after: Some(false) });
+                    }
+                }
+                self.apply(steps)
+            }
             Tweak::NvidiaRewards => {
                 let back = "NVIDIA App's own settings turn them back on.";
                 self.set_for_good(&changes::journal(), back, || nvidia::turn_rewards_off().map(|()| None))
@@ -219,8 +239,11 @@ impl Tweak {
         }
     }
 
-    fn apply(self, step: Step) -> Result<(), String> {
-        changes::journal().apply(vec![step], |_| (self.done().to_owned(), self.note().to_owned()))
+    fn apply(self, steps: Vec<Step>) -> Result<(), String> {
+        if steps.is_empty() {
+            return Ok(());
+        }
+        changes::journal().apply(steps, |_| (self.done().to_owned(), self.note().to_owned()))
     }
 
     /// Makes a change Undo can't take back; `back` says what does. It is written down first, so that it is on the
@@ -586,11 +609,13 @@ impl Found {
         if installed("firefox") {
             settings.extend([Tweak::Firefox, Tweak::UblockOrigin].into_iter().filter_map(|tweak| self.made(tweak)));
         }
-        settings.push(Setting::ByHand(Guide {
-            key: "store-settings",
-            title: "Microsoft Store",
-            text: "Turn off Video autoplay and Personalized experiences.",
-            open: Some("ms-windows-store://settings".to_owned()),
+        settings.push(self.made(Tweak::Store).unwrap_or_else(|| {
+            Setting::ByHand(Guide {
+                key: STORE,
+                title: "Microsoft Store",
+                text: "Turn off Video autoplay and Personalized experiences.",
+                open: Some("ms-windows-store://settings".to_owned()),
+            })
         }));
         if let Some(exe) = self.vendor_app(Vendor::Nvidia) {
             let rewards = self.made(Tweak::NvidiaRewards);
@@ -885,6 +910,10 @@ mod tests {
             vec![(Vendor::Nvidia, PathBuf::from(r"C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe"))];
         let all = ["firefox-settings", "ublock-origin", "store-settings", "nvidia-app-settings", "steam-settings"];
         assert_eq!(keys(&found), all);
+        assert!(matches!(found.app_settings()[2], Setting::ByHand(_)));
+        found.tweaks.push((Tweak::Store, false));
+        assert_eq!(keys(&found), all);
+        assert_eq!(found.app_settings()[2], Setting::Made(Tweak::Store, false));
         // Firefox's and Steam's are made here rather than by hand.
         assert_eq!(found.app_settings()[0], Setting::Made(Tweak::Firefox, false));
         assert_eq!(found.app_settings()[4], Setting::Made(Tweak::Steam, true));

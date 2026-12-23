@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::services::{self, Start};
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
-use crate::{applog, delivery, firewall, machine, night_light, setup, sound};
+use crate::{applog, delivery, firewall, machine, night_light, setup, sound, store};
 
 /// How many changes the list keeps. The oldest that can't be undone go first.
 const KEPT: usize = 300;
@@ -46,6 +46,8 @@ pub enum Step {
     Downloads { before: u8, after: u8 },
     /// The device that is the default for sound or for calls, by its id.
     Sound { kind: sound::Kind, used: sound::Use, before: String, after: String },
+    /// A setting of the Microsoft Store. None where it has written none.
+    Store { setting: store::Setting, before: Option<bool>, after: Option<bool> },
 }
 
 /// A value to set under HKEY_CURRENT_USER, or to delete with None.
@@ -150,6 +152,9 @@ fn there_now(step: &Step, mut task: impl FnMut() -> Option<bool>) -> Option<Step
             let after = sound::default_of(*kind, *used)?;
             Some(Step::Sound { kind: *kind, used: *used, before: before.clone(), after })
         }
+        Step::Store { setting, before, .. } => {
+            Some(Step::Store { setting: *setting, before: *before, after: store::value(*setting).ok()? })
+        }
     }
 }
 
@@ -171,6 +176,7 @@ impl Step {
             Some(Step::Task { before, after, .. } | Step::NightLight { before, after }) => before == after,
             Some(Step::Downloads { before, after }) => before == after,
             Some(Step::Sound { before, after, .. }) => before == after,
+            Some(Step::Store { before, after, .. }) => before == after,
             Some(now @ Step::Firewall { .. }) => now == self,
             None => false,
         }
@@ -194,6 +200,9 @@ impl Step {
             Step::Downloads { before, after } => json!({ "setting": DOWNLOADS, "before": before, "after": after }),
             Step::Sound { kind, used, before, after } => {
                 json!({ "sound": kind.name(), "for": used.name(), "before": before, "after": after })
+            }
+            Step::Store { setting, before, after } => {
+                json!({ "store": setting.name(), "before": before, "after": after })
             }
         }
     }
@@ -221,6 +230,14 @@ impl Step {
         if let Some(kind) = text("sound") {
             let (kind, used) = (sound::Kind::from_name(&kind)?, sound::Use::from_name(&text("for")?)?);
             return Some(Step::Sound { kind, used, before: text("before")?, after: text("after")? });
+        }
+        if let Some(name) = text("store") {
+            let on = |name: &str| match step.get(name)? {
+                Value::Null => Some(None),
+                on => on.as_bool().map(Some),
+            };
+            let setting = store::Setting::from_name(&name)?;
+            return Some(Step::Store { setting, before: on("before")?, after: on("after")? });
         }
         let enabled = |name: &str| step.get(name)?.as_bool();
         let mode = |name: &str| step.get(name)?.as_u64()?.try_into().ok();
@@ -610,6 +627,7 @@ fn make(step: &Step, back: bool) -> io::Result<()> {
         Step::Sound { kind, used, before, after } => {
             sound::make_default(*kind, *used, if back { before } else { after })
         }
+        Step::Store { setting, before, after } => store::set(*setting, if back { *before } else { *after }),
         Step::Service { .. } | Step::Task { .. } | Step::Firewall { .. } | Step::Downloads { .. } => Ok(()),
     }
 }
@@ -857,6 +875,10 @@ mod tests {
         assert_eq!(Step::from_json(&sound.to_json()), Some(sound));
         let unknown = json!({ "sound": "microphones", "for": "games", "before": "{old}", "after": "{new}" });
         assert_eq!(Step::from_json(&unknown), None);
+        let store = Step::Store { setting: store::Setting::Autoplay, before: None, after: Some(false) };
+        assert_eq!(Step::from_json(&store.to_json()), Some(store));
+        assert_eq!(Step::from_json(&json!({ "store": "VideoAutoplay", "after": false })), None);
+        assert_eq!(Step::from_json(&json!({ "store": "VideoAutoplay", "before": 1, "after": false })), None);
         assert_eq!(from_hex("0fF0"), Some(vec![0x0F, 0xF0]));
         assert_eq!(from_hex("0f0"), None);
         assert_eq!(from_hex("zz"), None);

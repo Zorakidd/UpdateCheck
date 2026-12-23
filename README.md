@@ -160,7 +160,8 @@ rest you tick off yourself.
   or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install
   selected** has winget install them one after another in a window of its own.
 - **App settings**: what to set in the Microsoft Store, and in AMD Software, Firefox, NVIDIA App and Steam once
-  they are installed. NVIDIA's notifications about rewards go away with **Turn off**.
+  they are installed. **Turn off** ends the Store's Video autoplay and Personalized experiences, best with the
+  Store closed, and NVIDIA's notifications about rewards.
   Firefox's **Change** needs Firefox closed. It turns on strict tracking protection, HTTPS only and the signal
   that asks websites not to sell your data. Usage data, sponsored shortcuts, stories and suggestions, Firefox
   Suggest and search suggestions in the address bar go off, so the search engine no longer gets what you type
@@ -274,6 +275,8 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   color in it stay, and a value of an unknown form is left alone. Delivery Optimization is read through WMI and
   turned off as administrator with `SetDownloadMode` of `MSFT_DeliveryOptimizationConfig`, which is what
   PowerShell's own `Set-DODownloadMode` calls.
+  The Microsoft Store's settings are `VideoAutoplay` and, in `PersistentSettings`, `PersonalizationEnabled` in its
+  app data, set through Windows' `ApplicationDataManager` and read back afterwards.
   The sound devices are set through `IPolicyConfig`, which Windows' own sound settings use but Microsoft
   doesn't document, for the roles `eConsole`, `eMultimedia` and `eCommunications`.
   The shortcut arrows get `29` in `HKLM\...\CurrentVersion\Explorer\Shell Icons` set to
