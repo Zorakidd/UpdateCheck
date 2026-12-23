@@ -264,7 +264,7 @@ pub fn journal() -> Journal {
 }
 
 /// What the file holds, oldest first.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Saved {
     changes: Vec<Change>,
     /// Entries another version wrote in a way this one can't read. They are not shown or guessed at, but stay in the
@@ -292,9 +292,7 @@ impl Journal {
         };
         let file: Option<Map<String, Value>> = serde_json::from_slice(&bytes).ok();
         let Some(Value::Array(entries)) = file.and_then(|mut file| file.remove("changes")) else {
-            // Damaged. It is kept beside the new one, for whoever can read more from it.
-            std::fs::rename(&self.0, self.0.with_extension("json.bak"))?;
-            return Ok(Saved::default());
+            return self.start_again();
         };
         let mut saved = Saved::default();
         for entry in entries {
@@ -303,6 +301,32 @@ impl Journal {
                 None => saved.unread.push(entry),
             }
         }
+        Ok(saved)
+    }
+
+    /// Begins a new list in place of a damaged one, which is kept beside it for whoever can read more from it. The
+    /// new one says so, as what was on the old one can't be undone here anymore.
+    fn start_again(&self) -> io::Result<Saved> {
+        let kept = |count: u32| match count {
+            1 => self.0.with_extension("json.bak"),
+            _ => self.0.with_extension(format!("json.bak{count}")),
+        };
+        // One kept earlier may be the only way back for what was on it.
+        let kept = (1..).map(kept).find(|path| !path.exists()).unwrap_or_else(|| kept(1));
+        std::fs::rename(&self.0, &kept)?;
+        applog::warning("changes", format!("The list of changes was damaged. It is kept as {}", kept.display()));
+        let name = kept.file_name().unwrap_or_default().to_string_lossy();
+        let note = Change {
+            id: 1,
+            at: state::local_now(),
+            title: "Started a new list".to_owned(),
+            detail: "The list of changes before this one was damaged and couldn't be read.".to_owned(),
+            steps: Vec::new(),
+            lasting: Some(format!("What was on it can't be undone here. It is kept as {name} beside the checklist.")),
+            undone: None,
+        };
+        let saved = Saved { changes: vec![note], unread: Vec::new() };
+        self.write(saved.clone())?;
         Ok(saved)
     }
 
@@ -722,10 +746,18 @@ mod tests {
         journal.forget(first);
         assert_eq!(journal.list().unwrap().len(), 1);
 
-        // A damaged list is kept, and a new one begins.
-        std::fs::write(&journal.0, "{").unwrap();
-        assert!(journal.list().unwrap().is_empty());
-        assert!(dir.join("changes.json.bak").exists());
+        // A damaged list is kept, and a new one begins and says so. One kept earlier isn't lost for it.
+        for (damaged, kept) in [("{", "changes.json.bak"), ("[]", "changes.json.bak2")] {
+            std::fs::write(&journal.0, damaged).unwrap();
+            let list = journal.list().unwrap();
+            assert_eq!(list.len(), 1);
+            assert!(list[0].lasting.as_ref().unwrap().contains(&format!("{kept} ")), "{:?}", list[0].lasting);
+            assert_eq!(std::fs::read_to_string(dir.join(kept)).unwrap(), damaged);
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("changes.json.bak")).unwrap(), "{");
+        assert_eq!(journal.begin("Next", "", Vec::new(), None).unwrap(), 2);
+        journal.retitle(2, "Done");
+        assert_eq!(journal.list().unwrap()[0].title, "Done");
     }
 
     #[test]
