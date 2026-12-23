@@ -82,6 +82,11 @@ impl App {
             self.settings.update_text = Some(match outcome {
                 Some(updater::Outcome::Installed) => ("An update was installed. Restart to use it.".to_owned(), true),
                 Some(updater::Outcome::UpToDate) => ("This is the newest version.".to_owned(), false),
+                Some(updater::Outcome::HeldBack) => (
+                    "There is a newer version, but installing it didn't work on this PC. The log has the details."
+                        .to_owned(),
+                    false,
+                ),
                 Some(updater::Outcome::Failed) | None => {
                     ("Couldn't look for updates. The log has the details.".to_owned(), false)
                 }

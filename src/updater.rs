@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use windows_sys::Win32::Foundation::ERROR_BAD_EXE_FORMAT;
 
 use crate::applog;
 use crate::system::{self, VERSION};
@@ -55,6 +56,8 @@ pub struct Asset {
 pub enum Outcome {
     Installed,
     UpToDate,
+    /// There is a newer one, but installing it came to nothing before, so it isn't tried again.
+    HeldBack,
     Failed,
 }
 
@@ -76,32 +79,26 @@ pub fn self_update(data_dir: &Path) -> Outcome {
     let _ = std::fs::remove_file(with_suffix(&exe, ".old"));
 
     let last = data_dir.join("last-update.txt");
-    let result = (|| -> Result<Option<String>, String> {
-        let Some((tag, asset)) = find_update(VERSION)? else { return Ok(None) };
+    let result = (|| -> Result<Outcome, String> {
+        let Some((tag, asset)) = find_update(VERSION)? else { return Ok(Outcome::UpToDate) };
         if std::fs::read_to_string(&last).is_ok_and(|last| last == marker(&tag, &exe)) {
             // Without this, a release whose .exe reports an older version, or doesn't start, is downloaded every day.
             applog::error(
                 "updater",
                 format!("Not reinstalling {tag}: it was installed before, and this is still version {VERSION}"),
             );
-            return Ok(None);
+            return Ok(Outcome::HeldBack);
         }
         install(&asset, &exe)?;
         let _ = std::fs::write(&last, marker(&tag, &exe));
-        Ok(Some(tag))
+        INSTALLED.store(true, Ordering::SeqCst);
+        applog::info("updater", format!("Updated from {VERSION} to {tag}"));
+        Ok(Outcome::Installed)
     })();
-    match result {
-        Ok(Some(tag)) => {
-            INSTALLED.store(true, Ordering::SeqCst);
-            applog::info("updater", format!("Updated from {VERSION} to {tag}"));
-            Outcome::Installed
-        }
-        Ok(None) => Outcome::UpToDate,
-        Err(error) => {
-            applog::warning("updater", format!("Update failed: {error}"));
-            Outcome::Failed
-        }
-    }
+    result.unwrap_or_else(|error| {
+        applog::warning("updater", format!("Update failed: {error}"));
+        Outcome::Failed
+    })
 }
 
 /// What is written down about the last update. Copies of the app, such as the developer build beside the usual one,
@@ -230,7 +227,17 @@ pub fn restart(args: impl Iterator<Item = OsString>) -> Result<(), String> {
 /// Starts the new version or, where Windows or a virus scanner doesn't let it start, the one before again.
 fn start_or_put_back(exe: &Path, args: &[OsString]) -> Result<(), String> {
     let start = || Command::new(exe).args(args).spawn().map(drop);
-    let Err(error) = start() else { return Ok(()) };
+    // A virus scanner may hold a new file for a moment. One that isn't a program stays that way.
+    let moment = |error: &io::Error| error.raw_os_error() != Some(ERROR_BAD_EXE_FORMAT as i32);
+    let mut started = start();
+    for _ in 0..4 {
+        if !started.as_ref().is_err_and(moment) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        started = start();
+    }
+    let Err(error) = started else { return Ok(()) };
     applog::error("updater", format!("Couldn't start the new version: {error}"));
     let old = with_suffix(exe, ".old");
     std::fs::rename(&old, exe).map_err(|back| {
