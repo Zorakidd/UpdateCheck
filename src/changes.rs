@@ -311,6 +311,15 @@ impl Journal {
         self.update(|changes| changes.retain(|change| change.id != id));
     }
 
+    /// Gives a change the title it has once it is made.
+    pub fn retitle(&self, id: u64, title: &str) {
+        self.update(|changes| {
+            if let Some(change) = changes.iter_mut().find(|change| change.id == id) {
+                change.title = title.to_owned();
+            }
+        });
+    }
+
     /// Writes down what can't be undone. `lasting` says how to get it back, if there is a way.
     pub fn note(&self, title: &str, detail: &str, lasting: &str) {
         if let Err(error) = self.begin(title, detail, Vec::new(), Some(lasting)) {

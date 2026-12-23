@@ -337,7 +337,7 @@ fn run(plans: &[Plan], timeout: Duration) -> Result<Ran, String> {
     }
     let mut message = String::new();
     for plan in plans.iter().filter(|plan| !plan.is_empty()) {
-        for (name, start) in &plan.services {
+        for (name, _, start) in &plan.services {
             sandbox::pretend(&format!("service {name}"), start.sc());
         }
         for task in &plan.tasks {
@@ -370,7 +370,7 @@ fn has_battery() -> bool {
 }
 
 /// Whether each task, by its full path, is enabled: none where it isn't there or Task Scheduler can't say.
-fn tasks_enabled(paths: &[String]) -> Vec<Option<bool>> {
+pub fn tasks_enabled(paths: &[String]) -> Vec<Option<bool>> {
     if paths.is_empty() {
         return Vec::new();
     }
@@ -422,17 +422,17 @@ fn with_scheduler<T>(work: impl FnOnce(&ITaskFolder) -> windows::core::Result<T>
 
 // Changing them.
 
-/// The pieces of a part to turn off, the ones that are there.
+/// The pieces of a part to turn off, the ones that are on.
 struct Plan<'a> {
     key: &'a str,
-    /// Each service with how it is to start.
-    services: Vec<(&'a str, Start)>,
+    /// Each service with how it starts now and how it is to start.
+    services: Vec<(&'a str, Start, Start)>,
     tasks: Vec<&'a str>,
     feature: Option<&'a str>,
 }
 
 impl Plan<'static> {
-    /// What of the part is there now, which is all the script changes. Empty once it all went.
+    /// What of the part is on now, which is all the script changes. Empty once it is all off or gone.
     fn of(part: Part) -> Plan<'static> {
         let spec = part.spec();
         let paths: Vec<String> = spec.tasks.iter().map(|task| format!("{TASKS}{task}")).collect();
@@ -442,10 +442,10 @@ impl Plan<'static> {
             services: spec
                 .services
                 .iter()
-                .filter(|service| service_start(service.name).is_some())
-                .map(|service| (service.name, service.off))
+                .filter_map(|service| Some((service.name, start_of(service.name)?, service.off)))
+                .filter(|(_, now, off)| now.value() < off.value())
                 .collect(),
-            tasks: spec.tasks.iter().zip(tasks).filter(|(_, state)| state.is_some()).map(|(task, _)| *task).collect(),
+            tasks: spec.tasks.iter().zip(tasks).filter(|(_, on)| *on == Some(true)).map(|(task, _)| *task).collect(),
             feature: spec.feature.as_ref().filter(|feature| feature_there(feature)).map(|feature| feature.name),
         }
     }
@@ -456,18 +456,12 @@ impl Plan<'_> {
         self.services.is_empty() && self.tasks.is_empty() && self.feature.is_none()
     }
 
-    /// What of it would be another way than now, for the list of changes.
+    /// What it changes, for the list of changes. A feature isn't among it, as that can't be undone.
     fn steps(&self) -> Vec<Step> {
-        let services = self.services.iter().filter_map(|(name, after)| {
-            let before = start_of(name)?;
-            (before != *after).then(|| Step::Service { name: (*name).to_owned(), before, after: *after })
-        });
-        let paths: Vec<String> = self.tasks.iter().map(|task| format!("{TASKS}{task}")).collect();
-        let states = tasks_enabled(&paths);
-        let tasks = paths.into_iter().zip(states).filter_map(|(path, before)| {
-            (before == Some(true)).then_some(Step::Task { path, before: true, after: false })
-        });
-        services.chain(tasks).collect()
+        let service =
+            |&(name, before, after): &(&str, Start, Start)| Step::Service { name: name.to_owned(), before, after };
+        let task = |task: &&str| Step::Task { path: format!("{TASKS}{task}"), before: true, after: false };
+        self.services.iter().map(service).chain(self.tasks.iter().map(task)).collect()
     }
 }
 
@@ -499,7 +493,7 @@ fn script(plans: &[Plan], message_file: &Path) -> String {
         );
     }
     for plan in plans.iter().filter(|plan| !plan.is_empty()) {
-        let services = plan.services.iter().map(|(name, start)| format!("(S {} {})", quote(name), start.sc()));
+        let services = plan.services.iter().map(|(name, _, start)| format!("(S {} {})", quote(name), start.sc()));
         let tasks = plan.tasks.iter().map(|task| format!("(T {})", quote(task)));
         let feature = plan.feature.map(|feature| format!("(F {})", quote(feature)));
         let calls: Vec<String> = services.chain(tasks).chain(feature).collect();
@@ -575,16 +569,21 @@ pub fn turn_off(parts: &[Part]) -> Vec<Outcome> {
     let journal = changes::journal();
     let mut written = Vec::new();
     for (part, plan) in parts.iter().zip(&plans) {
+        if plan.is_empty() {
+            written.push(None);
+            continue;
+        }
         let lasting = plan.feature.map(|_| "Windows Features in Control Panel installs it again.");
         let title = match plan.feature {
-            Some(_) => removed_title(part.name()),
+            // It is only called removed once DISM says so, as that is what `removed_since` goes by.
+            Some(_) => format!("Removing {}", part.name()),
             None => format!("Turned off {}", part.name()),
         };
         match journal.begin(&title, part.note(), plan.steps(), lasting) {
-            Ok(id) => written.push(id),
+            Ok(id) => written.push(Some(id)),
             Err(error) => {
                 // Those written down before it won't happen either.
-                written.into_iter().for_each(|id| journal.forget(id));
+                written.into_iter().flatten().for_each(|id| journal.forget(id));
                 let reason = format!("Nothing changed: the way back can't be written down. ({error})");
                 return plans.iter().map(|_| Outcome::NotRemoved(reason.clone())).collect();
             }
@@ -594,14 +593,19 @@ pub fn turn_off(parts: &[Part]) -> Vec<Outcome> {
     // DISM can take minutes for a feature.
     let outcomes = outcomes(&plans, run(&plans, Duration::from_secs(600)));
     for ((part, outcome), id) in parts.iter().zip(&outcomes).zip(written) {
+        let Some(id) = id else { continue };
         // One still at work, or one that did half of it, stays on the list: undoing looks at what is there.
         let nothing_done = match outcome {
             Outcome::AlreadyGone => true,
+            Outcome::Removed | Outcome::RemovedAtRestart => {
+                journal.retitle(id, &removed_title(part.name()));
+                false
+            }
             Outcome::NotRemoved(reason) => {
                 applog::warning("services", format!("Couldn't turn off {}: {reason}", part.key()));
                 reason != STILL_RUNNING
             }
-            _ => false,
+            Outcome::TurnedOff => false,
         };
         if nothing_done && !journal.stands(id) {
             journal.forget(id);
@@ -629,7 +633,7 @@ mod tests {
         let spec = part.spec();
         Plan {
             key: spec.key,
-            services: spec.services.iter().map(|service| (service.name, service.off)).collect(),
+            services: spec.services.iter().map(|service| (service.name, Start::Auto, service.off)).collect(),
             tasks: spec.tasks.to_vec(),
             feature: spec.feature.as_ref().map(|feature| feature.name),
         }
@@ -723,6 +727,25 @@ mod tests {
         // Windows restarted since and it is there: someone installed it again.
         assert!(!removed_since(name, &[change("Removed Work Folders", -5)], restart));
         assert!(!removed_since(name, &[change("Removed SMB Direct", 5)], restart));
+        // Cut short, it may not be going at all.
+        assert!(!removed_since(name, &[change("Removing Work Folders", 5)], restart));
+    }
+
+    #[test]
+    fn the_list_of_changes_gets_every_piece_as_it_was() {
+        let telemetry = plan_of(part("DiagTrack"));
+        let steps = telemetry.steps();
+        assert_eq!(steps.len(), 5);
+        assert_eq!(
+            steps[0],
+            Step::Service { name: "DiagTrack".to_owned(), before: Start::Auto, after: Start::Disabled }
+        );
+        assert!(
+            steps[1..]
+                .iter()
+                .all(|step| { matches!(step, Step::Task { path, before: true, after: false } if changes_task(path)) })
+        );
+        assert!(plan_of(part("SmbDirect")).steps().is_empty());
     }
 
     #[test]
@@ -810,7 +833,7 @@ mod tests {
     #[ignore]
     fn services_dry_run() {
         use std::os::windows::process::CommandExt;
-        let missing = ("UpdateCheckNoSuchService", Start::Disabled);
+        let missing = ("UpdateCheckNoSuchService", Start::Auto, Start::Disabled);
         let plans = [
             Plan { key: "a", services: vec![missing], tasks: Vec::new(), feature: None },
             Plan { key: "b", services: Vec::new(), tasks: vec![r"UpdateCheck\NoSuchTask"], feature: None },
