@@ -1272,7 +1272,14 @@ fn process_image_from(process_id: u32, mut room: usize) -> Option<PathBuf> {
     image
 }
 
-/// Bring the window of the copy of this app that is already open to the front.
+/// Whether a program is this app: this very .exe or another copy or build of it, as they share one lock. A
+/// sandboxed copy has a lock of its own and only knows itself.
+fn is_this_app(image: &Path, exe: &Path, sandboxed: bool) -> bool {
+    let name = image.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    image.as_os_str().eq_ignore_ascii_case(exe) || !sandboxed && name.starts_with(&APP_NAME.to_lowercase())
+}
+
+/// Bring the window of the copy of this app that is already open to the front. Returns whether there is one.
 pub fn focus_window(title: &str) -> bool {
     struct Search {
         title: String,
@@ -1291,9 +1298,8 @@ pub fn focus_window(title: &str) -> bool {
         let mut process_id = 0;
         // SAFETY: `process_id` is a local out-parameter, and a window that is gone makes the call fail.
         unsafe { GetWindowThreadProcessId(window, &mut process_id) };
-        let same_program = process_image(process_id)
-            .is_some_and(|image| image.to_string_lossy().eq_ignore_ascii_case(&search.exe.to_string_lossy()));
-        if same_program {
+        let sandboxed = crate::sandbox::on();
+        if process_image(process_id).is_some_and(|image| is_this_app(&image, &search.exe, sandboxed)) {
             search.found = window;
             return 0;
         }
@@ -1571,5 +1577,20 @@ mod tests {
         let real = |path: &Path| path.canonicalize().unwrap();
         assert_eq!(real(&own), real(&std::env::current_exe().unwrap()));
         assert_eq!(process_image_from(std::process::id(), 4), Some(own));
+    }
+
+    #[test]
+    fn every_copy_of_the_app_counts_as_the_one_that_is_running() {
+        let own = Path::new(r"C:\Tools\UpdateCheck.exe");
+        for other in [r"c:\tools\updatecheck.exe", r"D:\Downloads\UpdateCheck (1).exe", r"C:\UpdateCheckDeveloper.exe"]
+        {
+            assert!(is_this_app(Path::new(other), own, false), "{other}");
+        }
+        assert!(!is_this_app(Path::new(r"C:\UpdateCheck\notepad.exe"), own, false));
+        // Renamed, it still knows itself.
+        assert!(is_this_app(Path::new(r"C:\Tools\Check.exe"), Path::new(r"C:\Tools\Check.exe"), false));
+        // A sandboxed copy leaves the real one alone.
+        assert!(is_this_app(own, own, true));
+        assert!(!is_this_app(Path::new(r"D:\Downloads\UpdateCheck.exe"), own, true));
     }
 }

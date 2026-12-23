@@ -7,7 +7,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{SecondsFormat, TimeDelta};
 
@@ -20,11 +20,17 @@ use crate::updater::{self, Outcome};
 /// are then spared the round trip.
 const UPDATE_INTERVAL: TimeDelta = TimeDelta::days(1);
 const MB_ICONERROR: u32 = 0x10;
+const MB_ICONINFORMATION: u32 = 0x40;
+/// How long a start by hand waits for the copy that is running to show its window or to end.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// What start-up found to do.
 pub enum Start {
     /// Nothing more: another copy is open and was brought to the front if wanted, or no reminder is due.
     Done,
+    /// Another copy is running without a window to bring to the front: it is about to open or to end, or a
+    /// background check is downloading a new version.
+    NoWindow,
     /// A newer version was installed, to be started in this one's place.
     Restart,
     /// Open the window, as a reminder or because it was started by hand.
@@ -60,8 +66,9 @@ pub trait Host {
         system::user_is_busy()
     }
 
-    fn focus_window(&mut self) {
-        system::focus_window(system::TITLE);
+    /// Whether there is a window of the copy that is running, which is then in front.
+    fn focus_window(&mut self) -> bool {
+        system::focus_window(system::TITLE)
     }
 }
 
@@ -77,9 +84,28 @@ pub fn run(check_only: bool, open: impl FnOnce(State, PathBuf, bool) -> Result<(
     crate::apps::end_resume_if_off();
     let path = state::data_file();
     let now = state::local_now();
-    let lock = system::claim_single_instance();
-    match prepare(&mut Windows, &path, &now, check_only, lock.is_some()) {
+    let patient_until = Instant::now() + PATIENCE;
+    let (lock, start) = loop {
+        let lock = system::claim_single_instance();
+        let start = prepare(&mut Windows, &path, &now, check_only, lock.is_some());
+        if !matches!(start, Ok(Start::NoWindow)) || Instant::now() >= patient_until {
+            break (lock, start);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    match start {
         Ok(Start::Done) => ExitCode::SUCCESS,
+        Ok(Start::NoWindow) => {
+            applog::warning("startup", "Another copy is running without a window, so this one didn't open");
+            if system::is_release() {
+                system::message_box(
+                    "Update Check is already running in the background, perhaps to download a new version.\n\
+                     Try again in a few minutes.",
+                    MB_ICONINFORMATION,
+                );
+            }
+            ExitCode::SUCCESS
+        }
         Ok(Start::Restart) => {
             // The new version must find the lock free, or it would take itself for a second copy.
             drop(lock);
@@ -115,12 +141,15 @@ pub fn fail(check_only: bool, error: &str) -> ExitCode {
 /// Everything up to opening the window. `first_copy` is whether this copy holds the single-instance lock.
 pub fn prepare(host: &mut impl Host, path: &Path, now: &Now, check_only: bool, first_copy: bool) -> io::Result<Start> {
     if !first_copy {
+        if !check_only {
+            return Ok(if host.focus_window() { Start::Done } else { Start::NoWindow });
+        }
         // The open window saves its own checklist, so it is only read here, to see whether a reminder is due.
-        let due = load(path).map(|mut state| {
+        let due = load(path).is_ok_and(|mut state| {
             state.roll_over(now);
             state.should_remind(now)
         });
-        if !check_only || (due.unwrap_or(false) && !host.user_is_busy()) {
+        if due && !host.user_is_busy() {
             host.focus_window();
         }
         return Ok(Start::Done);
@@ -208,6 +237,7 @@ mod tests {
         asked: usize,
         registered: Vec<bool>,
         focused: usize,
+        no_window: bool,
     }
 
     impl Host for Fake {
@@ -237,8 +267,9 @@ mod tests {
             self.busy
         }
 
-        fn focus_window(&mut self) {
+        fn focus_window(&mut self) -> bool {
             self.focused += 1;
+            !self.no_window
         }
     }
 
@@ -319,6 +350,17 @@ mod tests {
         assert_eq!(opened(&prepare(&mut host, &path, &local_now(), true, true).unwrap()), Some(true));
         assert!(state::load(&path).unwrap().last_reminded.is_some());
         assert!(matches!(prepare(&mut host, &path, &local_now(), true, true).unwrap(), Start::Done));
+    }
+
+    #[test]
+    fn a_start_by_hand_says_so_when_the_running_copy_has_no_window() {
+        let dir = temp_dir("no-window");
+        let path = dir.join("state.json");
+        saved(&path, Some(true));
+        let mut host = Fake { no_window: true, ..Fake::default() };
+        assert!(matches!(prepare(&mut host, &path, &local_now(), false, false).unwrap(), Start::NoWindow));
+        // Nobody waits for a background check.
+        assert!(matches!(prepare(&mut host, &path, &local_now(), true, false).unwrap(), Start::Done));
     }
 
     #[test]
