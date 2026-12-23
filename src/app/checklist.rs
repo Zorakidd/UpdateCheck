@@ -32,7 +32,7 @@ const LOW_SPACE: u64 = 20 * 1024 * 1024 * 1024;
 const ITEMS_SHOWN: usize = 5;
 /// The steps that tick themselves off once their lookup finds nothing waiting. For Windows Update that includes
 /// no restart still to make, for graphics every card's driver known to be up to date, for Microsoft Defender
-/// protection updated within a day, and for Free up space at least `LOW_SPACE` free. The Microsoft Store and
+/// protection updated within a day, and for Free up space at least `LOW_SPACE` free and little to clean up. The Microsoft Store and
 /// backups have nothing the app can look up.
 const TICKED_WHEN_NOTHING_WAITS: &[&str] = &[
     state::WINDOWS_UPDATE_STEP,
@@ -138,8 +138,11 @@ impl App {
                 }
             }
             state::STORAGE_STEP => match &self.storage {
-                Some((_, free, _)) => found(*free >= LOW_SPACE),
-                None => Status::Checking,
+                Some((_, free, _)) if *free < LOW_SPACE => Status::Pending(1),
+                Some(_) if self.found_in(Area::Space).is_some() && !self.tidying_in(Area::Space) => {
+                    found(self.to_clean_up(Area::Space).is_empty())
+                }
+                _ => Status::Checking,
             },
             state::APPS_STEP => match self.apps_meta() {
                 Some((_, tone)) => found(tone == Tone::Good),
