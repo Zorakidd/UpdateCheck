@@ -243,6 +243,10 @@ back, and Ctrl+Z undoes removing a step.
 Turn off the **Automatic reminder** switch at the bottom of the window, which removes Update Check from
 Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in your Downloads folder.
 
+If Game Bar isn't on your PC, the app keeps Windows from asking for an app to open its links with, and that stays
+without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `ms-gamebarservices` and
+`ms-gamingoverlay` under `HKEY_CURRENT_USER\Software\Classes`.
+
 ## For IT
 
 - **Policy.** Set the DWORD `DisableSelfUpdate` to `1` under `HKLM\SOFTWARE\Policies\UpdateCheck`, by Group
