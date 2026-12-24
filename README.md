@@ -291,8 +291,8 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   the folders that become empty. OneDrive goes with the `OneDriveSetup.exe` it registered as `UninstallString` under
   `HKCU\...\CurrentVersion\Uninstall\OneDriveSetup.exe`, if that is its own below `%LOCALAPPDATA%\Microsoft\OneDrive`,
   always with `/uninstall` alone. After that the app deletes `%LOCALAPPDATA%\Microsoft\OneDrive` (files File Explorer
-  still has loaded move to `%TEMP%`), and the OneDrive folder with the `OneDrive` variable of your account if nothing
-  but its `desktop.ini` is in it.
+  still has loaded move to `%LOCALAPPDATA%\Temp`), and the OneDrive folder with the `OneDrive` variable of your account
+  if nothing but its `desktop.ini` is in it.
   On **Set up**, dark mode sets `AppsUseLightTheme` and `SystemUsesLightTheme` in
   `HKCU\...\CurrentVersion\Themes\Personalize` to `0`, the search label `SearchboxTaskbarMode` in
   `HKCU\...\CurrentVersion\Search` to `3`, and Task view `ShowTaskViewButton` in
