@@ -445,9 +445,9 @@ pub fn scan() -> Vec<(Part, State)> {
         .collect()
 }
 
-/// Whether the feature was removed after the last restart. Windows only deletes its files at the next one.
+/// Whether the feature was removed after the last restart, and its files waited for the next one then.
 fn removed_since(name: &str, changes: &[Change], restart: Now) -> bool {
-    let title = removed_title(name);
+    let title = leaving_title(name);
     changes.iter().any(|change| change.title == title && change.at > restart)
 }
 
@@ -455,14 +455,26 @@ fn removed_title(name: &str) -> String {
     format!("Removed {name}")
 }
 
-/// The title until DISM says that the feature is removed, as that is what `removed_since` goes by.
+/// The title of one Windows only deletes at the next restart. One that was gone at once and is there again was
+/// installed anew.
+fn leaving_title(name: &str) -> String {
+    format!("Removed {name}, gone after a restart")
+}
+
+/// The title until DISM says that the feature is removed.
 fn removing_title(name: &str) -> String {
     format!("Removing {name}")
 }
 
 /// Says in the list of changes what became of a feature that was still going when the app stopped waiting for it:
-/// it is removed if it isn't `there` anymore, and never was if it is after a restart.
+/// it is removed if it isn't `there` anymore, and never was if it is after a restart. One that was leaving is gone
+/// by then.
 fn settle(journal: &Journal, changes: &[Change], name: &str, there: bool, restart: Now) {
+    for change in changes.iter().filter(|change| change.title == leaving_title(name)) {
+        if !there || change.at < restart {
+            journal.retitle(change.id, &removed_title(name));
+        }
+    }
     for change in changes.iter().filter(|change| change.title == removing_title(name)) {
         if !there {
             journal.retitle(change.id, &removed_title(name));
@@ -755,6 +767,11 @@ pub struct Done {
     pub spare: Vec<Outcome>,
 }
 
+/// What happened to a part that something else turned off or removed in the meantime.
+fn nothing_to_do(part: Part) -> Outcome {
+    if part.turns_off() { Outcome::TurnedOff } else { Outcome::AlreadyGone }
+}
+
 /// Turns the parts off, or removes them, and removes the `spare` apps Windows keeps for new accounts, all in one
 /// script as administrator.
 pub fn turn_off(parts: &[Part], spare: &[Package]) -> Done {
@@ -767,11 +784,6 @@ pub fn turn_off(parts: &[Part], spare: &[Package]) -> Done {
     let mut written = Vec::new();
     for (part, plan) in parts.iter().zip(&plans) {
         if plan.is_empty() {
-/// What happened to a part that something else turned off or removed in the meantime.
-fn nothing_to_do(part: Part) -> Outcome {
-    if part.turns_off() { Outcome::TurnedOff } else { Outcome::AlreadyGone }
-}
-
             written.push(None);
             continue;
         }
@@ -803,7 +815,11 @@ fn nothing_to_do(part: Part) -> Outcome {
     for (((part, plan), outcome), id) in parts.iter().zip(&plans).zip(&outcomes).zip(written) {
         let Some(id) = id else { continue };
         match outcome {
-            Outcome::Removed | Outcome::RemovedAtRestart => journal.retitle(id, &removed_title(part.name())),
+            Outcome::Removed | Outcome::RemovedAtRestart => {
+                let leaving = plan.feature.is_some_and(feature_there);
+                let title = if leaving { leaving_title(part.name()) } else { removed_title(part.name()) };
+                journal.retitle(id, &title);
+            }
             Outcome::NotRemoved(reason) => {
                 applog::warning("services", format!("Couldn't turn off {}: {reason}", part.key()));
                 // One Windows is still working on may yet be made.
@@ -949,12 +965,20 @@ mod tests {
             undone: None,
         };
         let name = part("WorkFolders-Client").name();
-        assert!(removed_since(name, &[change("Removed Work Folders", 5)], restart));
+        assert!(removed_since(name, &[change("Removed Work Folders, gone after a restart", 5)], restart));
         // Windows restarted since and it is there: someone installed it again.
-        assert!(!removed_since(name, &[change("Removed Work Folders", -5)], restart));
-        assert!(!removed_since(name, &[change("Removed SMB Direct", 5)], restart));
+        assert!(!removed_since(name, &[change("Removed Work Folders, gone after a restart", -5)], restart));
+        // So did someone where it was gone at once.
+        assert!(!removed_since(name, &[change("Removed Work Folders", 5)], restart));
+        assert!(!removed_since(name, &[change("Removed SMB Direct, gone after a restart", 5)], restart));
         // Cut short, it may not be going at all.
         assert!(!removed_since(name, &[change("Removing Work Folders", 5)], restart));
+    }
+
+    #[test]
+    fn a_part_something_else_turned_off_counts_as_off_and_not_as_removed() {
+        assert_eq!(nothing_to_do(part("DiagTrack")), Outcome::TurnedOff);
+        assert_eq!(nothing_to_do(part("SmbDirect")), Outcome::AlreadyGone);
     }
 
     #[test]
@@ -974,13 +998,12 @@ mod tests {
         assert_eq!(settle(false, now - minute), ["Removed Work Folders", "Removing SMB Direct"]);
         journal.note("Removing Work Folders", "", "");
         assert_eq!(settle(true, now + minute), ["Removed Work Folders", "Removing SMB Direct"]);
-    }
-    #[test]
-    fn a_part_something_else_turned_off_counts_as_off_and_not_as_removed() {
-        assert_eq!(nothing_to_do(part("DiagTrack")), Outcome::TurnedOff);
-        assert_eq!(nothing_to_do(part("SmbDirect")), Outcome::AlreadyGone);
-    }
 
+        // Its files wait for the restart, and whatever is there after it came anew.
+        journal.note("Removed Work Folders, gone after a restart", "", "");
+        assert_eq!(settle(true, now - minute)[0], "Removed Work Folders, gone after a restart");
+        assert_eq!(settle(true, now + minute)[0], "Removed Work Folders");
+    }
 
     #[test]
     fn the_list_of_changes_gets_every_piece_as_it_was() {
