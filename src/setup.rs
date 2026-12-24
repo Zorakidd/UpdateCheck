@@ -388,18 +388,25 @@ pub fn raise_rates(displays: &[Display], looks_right: impl FnOnce() -> bool) -> 
         Ok(id) => id,
         Err(error) => {
             // What can't be undone later doesn't stay now.
-            let _ = display::lower(displays, true);
-            return Err(format!("The rate went back, as the way back can't be written down. ({error})"));
+            return Err(format!("The way back can't be written down. {} ({error})", put_back(displays)));
         }
     };
     let kept = displays.iter().zip(rates).try_for_each(|(display, rate)| display::set_rate(&display.id, rate, true));
     kept.map_err(|error| {
         applog::warning("setup", format!("The refresh rate doesn't last: {error}"));
-        let _ = display::lower(displays, true);
+        let back = put_back(displays);
         // Nothing, unless a monitor didn't go back.
         journal.keep_what_changed(id, &steps, |_| (title.to_owned(), detail.clone()));
-        format!("The rate went back, as Windows didn't keep it: {error}")
+        format!("Windows didn't keep the new rate. {back} ({error})")
     })
+}
+
+/// Puts the rates back after a failure and says whether that worked.
+fn put_back(displays: &[Display]) -> &'static str {
+    match display::lower(displays, true) {
+        Ok(()) => "The old one is back.",
+        Err(_) => "The old one didn't come back either, so set it in Settings.",
+    }
 }
 
 /// The device the user picked becomes the default for sound and for calls.
