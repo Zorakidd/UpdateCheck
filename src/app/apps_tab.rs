@@ -501,19 +501,7 @@ impl App {
             ("Nothing selected".to_owned(), "Tick what you don't use.")
         } else {
             let title = if count == 1 { "1 app selected".to_owned() } else { format!("{count} apps selected") };
-            let pc = chosen.iter().filter(|app| app.is_for_whole_pc()).count();
-            let text = match count {
-                _ if pc == count => "For the whole PC, so Windows asks once for administrator rights.",
-                _ if pc > 0 => "Some are for the whole PC, so Windows asks once for administrator rights.",
-                1 if !chosen[0].for_new().is_empty() => {
-                    "Windows asks once for administrator rights, to keep it out of new accounts too."
-                }
-                _ if chosen.iter().any(|app| !app.for_new().is_empty()) => {
-                    "Windows asks once for administrator rights, to keep them out of new accounts too."
-                }
-                _ => "Only your account is affected. You are asked first, and told how to get it back.",
-            };
-            (title, text)
+            (title, what_it_takes(&chosen))
         };
         let label = if count == 0 { "Remove selected".to_owned() } else { format!("Remove selected ({count})") };
         let row = super::button_row(
@@ -528,6 +516,23 @@ impl App {
         if row.clicked() {
             self.actions.push(Action::AskRemoveApps(chosen));
         }
+    }
+}
+
+/// What removing these apps, at least one, asks of the user.
+fn what_it_takes(chosen: &[apps::App]) -> &'static str {
+    let pc = chosen.iter().filter(|app| app.is_for_whole_pc()).count();
+    let for_new = chosen.iter().any(|app| !app.for_new().is_empty());
+    match chosen.len() {
+        _ if chosen.iter().any(apps::App::is_onedrive) => match pc > 0 || for_new {
+            true => "Windows asks for administrator rights, and OneDrive's own uninstaller asks once more.",
+            false => "OneDrive's own uninstaller asks for administrator rights.",
+        },
+        count if pc == count => "For the whole PC, so Windows asks once for administrator rights.",
+        _ if pc > 0 => "Some are for the whole PC, so Windows asks once for administrator rights.",
+        1 if for_new => "Windows asks once for administrator rights, to keep it out of new accounts too.",
+        _ if for_new => "Windows asks once for administrator rights, to keep them out of new accounts too.",
+        _ => "Only your account is affected. You are asked first, and told how to get it back.",
     }
 }
 
@@ -552,4 +557,32 @@ fn ignored_row(ui: &mut Ui, id: Id, name: &str) -> bool {
     let place = Rect::from_min_size(pos2(rect.right() - size.x, rect.center().y - size.y / 2.0), size);
     let button = ui::button_at(ui, place, id, "Show again", Look::Quiet, true);
     button.on_hover_text(format!("Offers {name} again, and counts it")).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::apps::App as Offer;
+    use crate::services::Part;
+
+    #[test]
+    fn the_footer_says_who_asks_for_administrator_rights() {
+        let own = || Offer::listed("Microsoft.BingWeather", false);
+        let spare = || Offer::listed("Microsoft.BingWeather", true);
+        let part = || Offer::of_part(Part::all().next().unwrap());
+        for (chosen, text) in [
+            (vec![own()], "Only your account is affected."),
+            (vec![spare()], "to keep it out of new accounts too."),
+            (vec![own(), spare()], "to keep them out of new accounts too."),
+            (vec![part()], "For the whole PC, so Windows asks once"),
+            (vec![own(), part()], "Some are for the whole PC, so Windows asks once"),
+            (vec![Offer::onedrive()], "OneDrive's own uninstaller asks for administrator rights."),
+            (vec![own(), Offer::onedrive()], "OneDrive's own uninstaller asks for administrator rights."),
+            (vec![spare(), Offer::onedrive()], "OneDrive's own uninstaller asks once more."),
+            (vec![part(), Offer::onedrive()], "OneDrive's own uninstaller asks once more."),
+        ] {
+            let shown = what_it_takes(&chosen);
+            assert!(shown.contains(text), "{shown}");
+        }
+    }
 }
