@@ -95,9 +95,11 @@ so you see at a glance which steps matter this week.
   the games and trials that come with a new PC and what PC makers add to welcome you or register the PC. Their
   tools for drivers, updates, fans or the battery are never offered. Streaming and social apps such as Netflix
   or TikTok are offered, but never picked for you.
-- **Remove selected** asks first, then removes the ticked apps for your account only. The Microsoft Store
-  has most of them if you want one back. It may no longer have those Microsoft has retired, such as Paint 3D;
-  the question names them.
+- **Remove selected** asks first, then removes the ticked apps for your account; other accounts keep theirs.
+  Where Windows also keeps an app ready for new accounts, it is taken out there too, for which Windows asks once
+  for administrator rights. If you decline, the app still goes from your account. The Microsoft Store has most of
+  them if you want one back. It may no longer have those Microsoft has retired, such as Paint 3D; the question
+  names them.
 - **Windows ads** is part of Windows, so ticking it turns off instead, for your account only: ads, tips and
   suggested apps in Start, Settings and File Explorer, and the games Windows quietly installs, so the removed
   ones don't come back, as well as personalized ads in apps, your language list for websites and results from
@@ -111,14 +113,16 @@ so you see at a glance which steps matter this week.
   Microsoft Edge start with Windows, which makes signing in slower. Ticking it turns them off at startup, as
   Task Manager does: they stay installed and still open when you start them. OneDrive is left alone while
   you are signed in to it, since only it can open your files that are online only.
-- **For the whole PC** lists services, scheduled tasks and optional features of Windows that most PCs never
-  need: Telemetry (recommended), Program Compatibility Assistant, Intel's ME WMI provider, the location
+- **For the whole PC** lists services, scheduled tasks, optional features and old extras of Windows that most PCs
+  never need, where the PC has them: Telemetry (recommended), Program Compatibility Assistant, Intel's ME WMI provider, the location
   service (only on desktop PCs, as laptops need it for the time zone and Find my device), Windows'
   AI components (set to start only when a feature asks for them), the search for a mobile data modem, offline
-  maps, Work Folders and SMB Direct. They belong to every account, so Windows asks once for administrator rights,
-  however many are ticked. Services and tasks are turned off and gone from the tab, and **Undo** under Settings >
-  Changes turns them on again; Work Folders and SMB Direct are removed, which Windows finishes at the next restart,
-  and come back in Windows Features. Printing, search, Wi-Fi and the Xbox services are never offered.
+  maps, Work Folders, SMB Direct, PowerShell 2.0 (recommended), SMB 1.0, Internet Explorer 11 (only on Windows 10),
+  Steps Recorder, Windows Media Player Legacy and WordPad. They belong to every account, so Windows asks once for
+  administrator rights, however many are ticked. Services and tasks are turned off and gone from the tab, and
+  **Undo** under Settings > Changes turns them on again. The features and extras are removed, some of them only at
+  the next restart. Windows Features or Optional features in Windows installs them again, as the question says.
+  **Apps for new accounts** are those you don't have but Windows would install in every new account. Printing, search, Wi-Fi and the Xbox services are never offered.
 - Some programs can only be removed in Windows' Settings, so the tab tells you step by step how:
   - Microsoft Edge (where Windows allows it, in the European Economic Area) and OneDrive
   - trial software, and what Windows leaves behind, such as PC Health Check
@@ -264,12 +268,14 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   lists and refuses any other with "The parameter is incorrect". So while the value is `0`, the app ends the
   process at every start. The parts **for the whole PC** are read without administrator rights, from
   `Start` under `HKLM\SYSTEM\CurrentControlSet\Services\<service>`, from the Task Scheduler and from the
-  feature's file in `System32`. Changing them runs one PowerShell script as administrator that calls
+  files a feature brings along; the apps kept for new accounts from
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications`. Changing them runs one PowerShell script as administrator that calls
   Windows' own programs: `sc.exe config` and `stop` (Telemetry, the compatibility assistant, the ME provider,
   location and offline maps to Disabled, the AI components to Manual), `schtasks.exe /Change /DISABLE` (the
   telemetry tasks `Customer Experience Improvement Program\Consolidator` and `UsbCeip`, `Feedback\Siuf\DmClient`
   and `DmClientOnScenarioDownload`, `WwanSvc\OobeDiscovery`, and `Maps\MapsToastTask` and `MapsUpdateTask`) and
-  `Dism.exe /Disable-Feature` for the features. Undo sets each service back to how it was, starts it if it
+  `Dism.exe` with `/Disable-Feature`, `/Remove-Capability` or `/Remove-ProvisionedAppxPackage` for the features,
+  the old extras and the apps for new accounts. Undo sets each service back to how it was, starts it if it
   starts with Windows, and turns the tasks on again. **Clean up** under Free up space leaves `%TEMP%` alone
   unless it is a folder named `Temp` or `Tmp`, or one inside it, and also deletes the folders that become empty.
   On **Set up**, dark mode sets `AppsUseLightTheme` and `SystemUsesLightTheme` in

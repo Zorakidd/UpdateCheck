@@ -137,8 +137,24 @@ Desktop programs, found by the start of their name. The name has to go on with a
 | Offline maps | `MapsBroker` Disabled, tasks `Maps\MapsToastTask` and `MapsUpdateTask` off | Only keeps maps downloaded in Settings up to date. Microsoft lists it as [OK to disable](https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services). |
 | Work Folders | feature `WorkFolders-Client` removed | Syncs with a company's file server. |
 | SMB Direct | feature `SmbDirect` removed | File sharing over servers' RDMA network cards. Normal file sharing stays. |
+| PowerShell 2.0 (recommended) | feature `MicrosoftWindowsPowerShellV2Root` removed | It lacks the protections of later versions, and Microsoft [has removed it](https://support.microsoft.com/en-us/topic/powershell-2-0-removal-from-windows-fe6d1edc-2ed2-4c33-b297-afe82a64200a) from newer versions of Windows. |
+| SMB 1.0 | feature `SMB1Protocol` removed | Not recommended for removal by itself: Windows 10 and later [remove it](https://learn.microsoft.com/en-us/windows-server/storage/file-server/troubleshoot/smbv1-not-installed-by-default-in-windows) when it isn't used for 15 days, so where it is still there, an old network drive or scanner may need it. |
+| Internet Explorer 11 | capability `Browser.InternetExplorer` removed | Only offered on Windows 10. [Edge's Internet Explorer mode](https://learn.microsoft.com/en-us/deployedge/edge-ie-mode) needs it. |
+| Steps Recorder | capability `App.StepsRecorder` removed | Deprecated by Microsoft. |
+| Windows Media Player Legacy | capability `Media.WindowsMediaPlayer` removed | A few old programs play their videos through it. |
+| WordPad | capability `Microsoft.Windows.WordPad` removed | Deprecated by Microsoft. |
+| Apps for new accounts | provisioned packages of the apps on the list that this account doesn't have | See below. |
 
-Turning on sets each service back to how Windows ships it and starts it again, and turns the tasks on. The features come back in Windows Features.
+Turning on sets each service back to how Windows ships it and starts it again, and turns the tasks on. The features come back in Windows Features, the capabilities in Optional features.
+
+### Apps Windows keeps for new accounts
+
+`src/provisioned.rs`. Windows installs its provisioned packages in every new account.
+
+- They are read without administrator rights, from the subkeys of `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications`. `PackageManager.FindProvisionedPackages` would need them.
+- Removing an app removes its provisioned package too, with `Dism.exe /Remove-ProvisionedAppxPackage`. Accounts that already have the app [keep it](https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage).
+- When the administrator rights are declined, the app still goes from the signed-in account.
+- For the signed-in account it changes nothing else: since Windows 10 version 1703 a feature update doesn't bring back an app that was uninstalled there.
 
 ## Still open: needs administrator rights (one UAC prompt, like Clear DNS cache)
 
@@ -174,22 +190,11 @@ Sophia also turns off these tasks (`Consolidator` and `UsbCeip` are built in, wi
 
 Don't turn off **Microsoft Compatibility Appraiser**. Windows Update uses its data to decide whether a PC gets a feature update, so an update app shouldn't touch it.
 
-### For every account, and after feature updates
-
-- The app removes apps for the signed-in account only.
-- Removing the provisioned package as well would keep an app away for new accounts and after feature updates.
-- That takes administrator rights. The calls would be `Remove-AppxProvisionedPackage -Online` or `PackageManager.DeprovisionPackageForAllUsersAsync`.
-
 ### Optional Windows features (DISM)
 
 | Feature | Windows | Note |
 |---|---|---|
-| Steps Recorder (`App.StepsRecorder`) | 10 and 11 | Deprecated by Microsoft. |
-| Windows Media Player Legacy (`Media.WindowsMediaPlayer`) | 10 and 11 | |
-| Internet Explorer 11 (`Browser.InternetExplorer`) | 10 only | |
-| WordPad | 10 only | |
 | XPS Viewer | 10 only | |
-| PowerShell 2.0, SMB1 | 10 only | Removing them also makes the PC safer. |
 | Recall | 11, Copilot+ PCs only | |
 
 ### More settings from Win11Debloat
@@ -210,4 +215,3 @@ Don't turn off **Microsoft Compatibility Appraiser**. Windows Update uses its da
 | Copilot from winget (`XP9CXNGPPJ97XX`) | `Microsoft.Copilot` is already on the list. |
 | `Microsoft.StorePurchaseApp`, `Microsoft.BioEnrollment`, `Microsoft.Appconnector` | Windows needs them. |
 | Adobe AIR, Bonjour | AIR is still kept up to date, by Harman. Printers and iTunes use Bonjour. |
-| SMB1 | Windows 10 and later [remove it by themselves](https://learn.microsoft.com/en-us/windows-server/storage/file-server/troubleshoot/smbv1-not-installed-by-default-in-windows) when it isn't used for 15 days, so where it is still there, an old network drive or scanner probably needs it. |
