@@ -126,21 +126,23 @@ fn clear_programs(programs: &Path, temp: &Path) {
     let Some(inside) = is_folder.then(|| fs::canonicalize(programs).ok()).flatten() else { return };
     let all = SystemTime::now() + Duration::from_hours(24);
     temp_files::walk(programs, &inside, all, Age::Changed, true);
-    set_aside(programs, temp);
+    set_aside(programs, temp, &mut 0);
     if let Err(error) = fs::remove_dir(programs) {
         applog::warning("onedrive", format!("Some of its program folder stays: {error}"));
     }
 }
 
-/// Moves the files left in a folder to `temp`, and removes the folders this empties. Links stay.
-fn set_aside(folder: &Path, temp: &Path) {
+/// Moves the files left in a folder to `temp`, and removes the folders this empties. Links stay. Each gets a number,
+/// as two versions leave files of the same name, and one that is loaded can't be replaced.
+fn set_aside(folder: &Path, temp: &Path, moved: &mut u32) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
-            set_aside(&entry.path(), temp);
+            set_aside(&entry.path(), temp, moved);
             let _ = fs::remove_dir(entry.path());
         } else if kind.is_file() {
-            let name = format!("OneDrive-{}-{}", std::process::id(), entry.file_name().display());
+            *moved += 1;
+            let name = format!("OneDrive-{}-{moved}-{}", std::process::id(), entry.file_name().display());
             let _ = fs::rename(entry.path(), temp.join(name));
         }
     }
@@ -226,22 +228,27 @@ mod tests {
         fs::create_dir_all(&temp).unwrap();
         file(&programs.join(r"26.1\OneDriveSetup.exe"), 10, Duration::ZERO);
         file(&programs.join(r"setup\logs\Uninstall.log"), 10, Duration::ZERO);
-        // As File Explorer has it loaded, which lets others move but not delete it.
-        let library = programs.join(r"25.1\FileSyncShell64.dll");
-        file(&library, 10, Duration::ZERO);
-        fs::copy(r"C:\Windows\System32\version.dll", &library).unwrap();
-        let path: Vec<u16> = library.as_os_str().encode_wide().chain([0]).collect();
-        // SAFETY: The path ends with a zero, and the library is Windows' own.
-        let loaded = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 0) };
-        assert!(!loaded.is_null());
-        assert!(fs::remove_file(&library).is_err());
+        // As File Explorer has them loaded, which lets others move but not delete them: one of each version.
+        let loaded = ["25.1", "26.1"].map(|version| {
+            let library = programs.join(version).join("FileSyncShell64.dll");
+            file(&library, 10, Duration::ZERO);
+            fs::copy(system::system32("version.dll"), &library).unwrap();
+            let path: Vec<u16> = library.as_os_str().encode_wide().chain([0]).collect();
+            // SAFETY: The path ends with a zero, and the library is Windows' own.
+            let loaded = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 0) };
+            assert!(!loaded.is_null());
+            assert!(fs::remove_file(&library).is_err());
+            loaded
+        });
         clear_programs(&programs, &temp);
         assert!(!programs.exists());
         let moved: Vec<_> = fs::read_dir(&temp).unwrap().flatten().map(|entry| entry.file_name()).collect();
-        assert_eq!(moved.len(), 1);
-        assert!(moved[0].to_string_lossy().ends_with("-FileSyncShell64.dll"));
-        // SAFETY: Loaded above, and nothing from it is used.
-        unsafe { FreeLibrary(loaded) };
+        assert_eq!(moved.len(), 2);
+        assert!(moved.iter().all(|name| name.to_string_lossy().ends_with("-FileSyncShell64.dll")));
+        for library in loaded {
+            // SAFETY: Loaded above, and nothing from it is used.
+            unsafe { FreeLibrary(library) };
+        }
         // Nothing there any more.
         clear_programs(&programs, &temp);
         fs::remove_dir_all(&root).unwrap();
