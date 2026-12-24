@@ -9,7 +9,7 @@ so you see at a glance which steps matter this week.
   <a href="https://github.com/Zorakidd/UpdateCheck/releases/latest/download/UpdateCheck.exe"><img src="https://img.shields.io/badge/Download-UpdateCheck.exe-2563eb?style=for-the-badge&logo=windows&logoColor=white" alt="Download UpdateCheck.exe" height="40"></a>
 </p>
 <p align="center">
-  Windows 10 and 11, 64-bit · free and open source · no installer, no account, no admin rights<br>
+  Windows 10 and 11, 64-bit · free and open source · no installer, no account, runs without admin rights<br>
   <a href="https://github.com/Zorakidd/UpdateCheck/releases/latest">What's new</a> ·
   <a href="https://github.com/Zorakidd/UpdateCheck/releases">All versions</a>
 </p>
@@ -122,15 +122,16 @@ so you see at a glance which steps matter this week.
   Task Manager does: they stay installed and still open when you start them. OneDrive is left alone while
   you are signed in to it, since only it can open your files that are online only.
 - **For the whole PC** lists services, scheduled tasks, optional features and old extras of Windows that most PCs
-  never need, where the PC has them: Telemetry (recommended), Program Compatibility Assistant, Intel's ME WMI provider, the location
-  service (only on desktop PCs, as laptops need it for the time zone and Find my device), Windows'
+  never need, where the PC has them: Telemetry (recommended), Program Compatibility Assistant, Intel's ME WMI provider,
+  the location service (only on desktop PCs, as laptops need it for the time zone and Find my device), Windows'
   AI components (set to start only when a feature asks for them), the search for a mobile data modem, offline
   maps, Work Folders, SMB Direct, PowerShell 2.0 (recommended), SMB 1.0, Internet Explorer 11 (only on Windows 10),
   Steps Recorder, Windows Media Player Legacy and WordPad. They belong to every account, so Windows asks once for
   administrator rights, however many are ticked. Services and tasks are turned off and gone from the tab, and
   **Undo** under Settings > Changes turns them on again. The features and extras are removed, some of them only at
   the next restart. Windows Features or Optional features in Windows installs them again, as the question says.
-  **Apps for new accounts** are those you don't have but Windows would install in every new account. Printing, search, Wi-Fi and the Xbox services are never offered.
+  **Apps for new accounts** are those you don't have but Windows would install in every new account. Printing, search,
+  Wi-Fi and the Xbox services are never offered.
 - Some programs can only be removed in Windows' Settings, so the tab tells you step by step how:
   - Microsoft Edge (where Windows allows it, in the European Economic Area), and OneDrive while it is in use
   - trial software, and what Windows leaves behind, such as PC Health Check
@@ -159,10 +160,10 @@ rest you tick off yourself.
   your graphics. winget doesn't have them, so **Download** opens the maker's page.
 - **Windows**, in the order Settings lists them: night light, your monitors' refresh rate, your headphones or
   speakers, your microphone,
-  network, dark mode, the arrows on shortcuts, search on the taskbar as an icon with its label (Windows 11), the Task view button and Delivery
-  Optimization. **Turn on**, **Change** and **Hide** make Night light's schedule, dark mode and the taskbar
-  changes as Settings does, for your account; **Open** opens the page for the others. Windows may only take
-  Night light's schedule up when you sign in again, and where you never used Night light, it is **Open** as
+  network, dark mode, the arrows on shortcuts, search on the taskbar as an icon with its label (Windows 11), the Task
+  view button and Delivery Optimization. **Turn on**, **Change** and **Hide** make Night light's schedule, dark mode
+  and the taskbar changes as Settings does, for your account; **Open** opens the page for the others. Windows may only
+  take Night light's schedule up when you sign in again, and where you never used Night light, it is **Open** as
   well. Hiding the shortcut arrows and **Turn off** for Delivery Optimization take administrator rights and are
   for every account; the arrows are fully gone after you sign in again. With Delivery Optimization off, updates
   come only from Microsoft, and your PC sends none on to others.
@@ -183,8 +184,8 @@ rest you tick off yourself.
   Firefox's **Change** needs Firefox closed. It turns on strict tracking protection, HTTPS only and the signal
   that asks websites not to sell your data. Usage data, sponsored shortcuts, stories and suggestions, Firefox
   Suggest and search suggestions in the address bar go off, so the search engine no longer gets what you type
-  there before you press Enter. All of it is in Firefox's own settings too. **uBlock Origin** opens the add-on's page in Firefox,
-  as only you can add it. It is the only blocker here because
+  there before you press Enter. All of it is in Firefox's own settings too. **uBlock Origin** opens the add-on's page
+  in Firefox, as only you can add it. It is the only blocker here because
   [its makers advise against a second one](https://github.com/gorhill/uBlock#readme).
   Steam's **Change** makes its settings itself, as Steam writes them, for every account
   signed in on the PC: it no longer starts with Windows, Remote Play, Broadcasting, smooth scrolling and the
@@ -249,44 +250,46 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   Policy Preferences, an Intune script or any other way of setting a registry value, to roll out new
   versions yourself. The app then never contacts GitHub, and Settings says that your organization keeps it
   up to date.
-- **Rights.** The app runs without administrator rights. Check system files, Repair Windows, Clear DNS cache, Reset
-  a USB drive, the parts for the whole PC, removing firewall rules and hiding the shortcut arrows ask through UAC.
+- **Rights.** The app runs without administrator rights. Check system files, Repair Windows, Clean up Windows,
+  Clear DNS cache, Reset a USB drive, the parts for the whole PC, the apps for new accounts, removing firewall rules
+  and hiding the shortcut arrows ask through UAC, as does OneDrive's own uninstaller.
   The reminder is a per-user sign-in entry (`HKCU\...\Run`) and a per-user Task Scheduler task,
   `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users on one PC each have their
-  own. The task also runs on battery and catches up after sleep. Both are re-registered if the .exe moves. Apps are only ever removed for the signed-in user. Once Game Bar is
-  gone, the links `ms-gamebar`, `ms-gamebarservices` and `ms-gamingoverlay` under `HKCU\Software\Classes` open
-  `systray.exe`, which ends at once, so that games don't ask for an app to open them with. The next look of the Apps
-  tab after Game Bar is installed again takes that back. **Windows ads** sets `SilentInstalledAppsEnabled`,
+  own. The task also runs on battery and catches up after sleep. Both are re-registered if the .exe moves. Apps are
+  only ever removed for the signed-in user; what new accounts get goes for the whole PC. Once Game Bar is gone, the
+  links `ms-gamebar`, `ms-gamebarservices` and `ms-gamingoverlay` under `HKCU\Software\Classes` open `systray.exe`,
+  which ends at once, so that games don't ask for an app to open them with. The next look of the Apps tab after Game
+  Bar is installed again takes that back. **Windows ads** sets `SilentInstalledAppsEnabled`,
   `OemPreInstalledAppsEnabled` and `PreInstalledAppsEnabled` in
   `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager` to `0`, and the values Win11Debloat's
   `Disable_Windows_Suggestions.reg` sets under `HKCU` (listed in `src/apps.rs`) as well, plus `Enabled` in
   `HKCU\...\CurrentVersion\AdvertisingInfo`, `IsMSACloudSearchEnabled` and `IsAADCloudSearchEnabled` in
   `HKCU\...\CurrentVersion\SearchSettings` to `0` and `HttpAcceptLanguageOptOut` in
   `HKCU\Control Panel\International\User Profile` to `1`, the values Settings writes. Setting them to `1` and
-  deleting `HttpAcceptLanguageOptOut` undoes it. **Startup apps** writes what Task Manager does: for a
-  sign-in entry in `HKCU\...\CurrentVersion\Run`, the binary value of the same name in
-  `HKCU\...\CurrentVersion\Explorer\StartupApproved\Run` (`03 00 00 00` and the time, `02` and zeros to turn
-  it on); for a Store app's startup task, `State` under `HKCU\Software\Classes\Local Settings\...\AppModel\
-  SystemAppData\<package family>\<task>` (`1` off, `2` on). The entries it turned off are listed in
-  `startup-apps.txt` beside the checklist. **Resume** sets `IsResumeAllowed` in
-  `HKCU\Software\Microsoft\Windows\CurrentVersion\CrossDeviceResume\Configuration` to `0` (`1` to turn it on),
-  the value Settings writes. Neither that nor the policy `Connectivity/DisableCrossDeviceResume` keeps Windows
-  from starting `CrossDeviceResume.exe` at sign-in, and nothing can stand in for the program: its package
-  (`MicrosoftWindows.Client.CBS`) uses Trusted Launch, so Windows only runs the programs its signed catalog
-  lists and refuses any other with "The parameter is incorrect". So while the value is `0`, the app ends the
-  process at every start. The parts **for the whole PC** are read without administrator rights, from
-  `Start` under `HKLM\SYSTEM\CurrentControlSet\Services\<service>`, from the Task Scheduler and from the
-  files a feature brings along; the apps kept for new accounts from
-  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications`. Changing them runs one PowerShell script as administrator that calls
-  Windows' own programs: `sc.exe config` and `stop` (Telemetry, the compatibility assistant, the ME provider,
-  location and offline maps to Disabled, the AI components to Manual), `schtasks.exe /Change /DISABLE` (the
-  telemetry tasks `Customer Experience Improvement Program\Consolidator` and `UsbCeip`, `Feedback\Siuf\DmClient`
-  and `DmClientOnScenarioDownload`, `WwanSvc\OobeDiscovery`, and `Maps\MapsToastTask` and `MapsUpdateTask`) and
-  `Dism.exe` with `/Disable-Feature`, `/Remove-Capability` or `/Remove-ProvisionedAppxPackage` for the features,
-  the old extras and the apps for new accounts. Undo sets each service back to how it was, starts it if it
-  starts with Windows, and turns the tasks on again. **Clean up** under Free up space leaves `%TEMP%` alone
-  unless it is a folder named `Temp` or `Tmp`, or one inside it, and also deletes the folders that become empty.
-  OneDrive goes with the `OneDriveSetup.exe` it registered as `UninstallString` under
+  deleting `HttpAcceptLanguageOptOut` undoes it. **Startup apps** writes what Task Manager does: for a sign-in entry in
+  `HKCU\...\CurrentVersion\Run`, the binary value of the same name in
+  `HKCU\...\CurrentVersion\Explorer\StartupApproved\Run` (`03 00 00 00` and the time, `02` and zeros to turn it on);
+  for a Store app's startup task, `State` under
+  `HKCU\Software\Classes\Local Settings\...\AppModel\SystemAppData\<package family>\<task>` (`1` off, `2` on). The
+  entries it turned off are listed in `startup-apps.txt` beside the checklist. **Resume** sets `IsResumeAllowed` in
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\CrossDeviceResume\Configuration` to `0` (`1` to turn it on), the
+  value Settings writes. Neither that nor the policy `Connectivity/DisableCrossDeviceResume` keeps Windows from
+  starting `CrossDeviceResume.exe` at sign-in, and nothing can stand in for the program: its package
+  (`MicrosoftWindows.Client.CBS`) uses Trusted Launch, so Windows only runs the programs its signed catalog lists and
+  refuses any other with "The parameter is incorrect". So while the value is `0`, the app ends the process at every
+  start. The parts **for the whole PC** are read without administrator rights, from `Start` under
+  `HKLM\SYSTEM\CurrentControlSet\Services\<service>`, from the Task Scheduler and from the files a feature brings
+  along; the apps kept for new accounts from
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications`. Changing them runs one
+  PowerShell script as administrator that calls Windows' own programs: `sc.exe config` and `stop` (Telemetry, the
+  compatibility assistant, the ME provider, location and offline maps to Disabled, the AI components to Manual),
+  `schtasks.exe /Change /DISABLE` (the telemetry tasks `Customer Experience Improvement Program\Consolidator` and
+  `UsbCeip`, `Feedback\Siuf\DmClient` and `DmClientOnScenarioDownload`, `WwanSvc\OobeDiscovery`, and
+  `Maps\MapsToastTask` and `MapsUpdateTask`) and `Dism.exe` with `/Disable-Feature`, `/Remove-Capability` or
+  `/Remove-ProvisionedAppxPackage` for the features, the old extras and the apps for new accounts. Undo sets each
+  service back to how it was, starts it if it starts with Windows, and turns the tasks on again. **Clean up** under
+  Free up space leaves `%TEMP%` alone unless it is a folder named `Temp` or `Tmp`, or one inside it, and also deletes
+  the folders that become empty. OneDrive goes with the `OneDriveSetup.exe` it registered as `UninstallString` under
   `HKCU\...\CurrentVersion\Uninstall\OneDriveSetup.exe`, if that is its own below `%LOCALAPPDATA%\Microsoft\OneDrive`,
   always with `/uninstall` alone. After that the app deletes `%LOCALAPPDATA%\Microsoft\OneDrive` (files File Explorer
   still has loaded move to `%TEMP%`), and the OneDrive folder with the `OneDrive` variable of your account if nothing
@@ -297,8 +300,8 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `HKCU\...\CurrentVersion\Explorer\Advanced` to `0`, as is `HideFileExt` for file extensions, each followed
   by the `WM_SETTINGCHANGE` Settings sends.
   Night light's schedule is a switch inside `Data` in
-  `HKCU\...\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.settings`; the hours and the
-  color in it stay, and a value of an unknown form is left alone. Delivery Optimization is read through WMI and
+  `HKCU\...\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.settings`; the hours and
+  the color in it stay, and a value of an unknown form is left alone. Delivery Optimization is read through WMI and
   turned off as administrator with `SetDownloadMode` of `MSFT_DeliveryOptimizationConfig`, which is what
   PowerShell's own `Set-DODownloadMode` calls.
   The Microsoft Store's settings are `VideoAutoplay` and, in `PersistentSettings`, `PersonalizationEnabled` in its
@@ -322,20 +325,20 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `state.json` (the checklist), `changes.json` (what the app changed, with the exact values from before, for
   the Changes page), `window.json` (where the window was last), `update-check.log` (warnings and errors),
   `removed-apps.log` (what the Apps tab removed), `startup-apps.txt` (the startup apps it turned off),
-  `last-checked.txt` (when the app last asked GitHub for a new version) and `last-update.txt` (the version installed last, so that none is
-  installed twice). The logs are kept to about 1 MB and 256 KB, with the previous log beside each as `.log.1`. A
-  checklist or list of changes that is damaged is kept beside the new one as `.bak`.
+  `last-checked.txt` (when the app last asked GitHub for a new version) and `last-update.txt` (the version installed
+  last, so that none is installed twice). The logs are kept to about 1 MB and 256 KB, with the previous log beside each
+  as `.log.1`. A checklist or list of changes that is damaged is kept beside the new one as `.bak`.
 - **Free up space.** Deletes for good, after a question, and only in these folders: what nothing has created, changed
-  or, where Windows keeps track of that, opened in the account's temp folder for a day, what hasn't changed for a week in `%LOCALAPPDATA%\CrashDumps`,
-  `%APPDATA%\Code\Crashpad\reports` and `%APPDATA%\Code\CachedExtensionVSIXs`, and, while Spotify is closed, its
-  `Data` folder in `%LOCALAPPDATA%\Spotify` or in the Store app's `LocalCache\Spotify`. It doesn't follow links out of
-  these folders, and leaves files alone that a program has open. The shader caches of games and graphics drivers are
-  never deleted, as games then take longer to start. The developer build also lists folders of 500 MB and more that
-  only you can judge, such as Downloads, CurseForge or AI models, with their size and an **Open** button. It never
-  deletes anything in those. **Clean up Windows** runs `Dism.exe /Online /Cleanup-Image /StartComponentCleanup` as
-  administrator, without `/ResetBase`, and then deletes the files right in `C:\Windows\Temp` and
-  `C:\Windows\SystemTemp` that were made and last changed more than a week ago. It leaves the folders in there alone, as
-  any account may put a link there.
+  or, where Windows keeps track of that, opened in the account's temp folder for a day, what hasn't changed for a week
+  in `%LOCALAPPDATA%\CrashDumps`, `%APPDATA%\Code\Crashpad\reports` and `%APPDATA%\Code\CachedExtensionVSIXs`, and,
+  while Spotify is closed, its `Data` folder in `%LOCALAPPDATA%\Spotify` or in the Store app's `LocalCache\Spotify`. It
+  doesn't follow links out of these folders, and leaves files alone that a program has open. The shader caches of games
+  and graphics drivers are never deleted, as games then take longer to start. The developer build also lists folders of
+  500 MB and more that only you can judge, such as Downloads, CurseForge or AI models, with their size and an **Open**
+  button. It never deletes anything in those. **Clean up Windows** runs `Dism.exe /Online /Cleanup-Image
+  /StartComponentCleanup` as administrator, without `/ResetBase`, and then deletes the files right in `C:\Windows\Temp`
+  and `C:\Windows\SystemTemp` that were made and last changed more than a week ago. It leaves the folders in there
+  alone, as any account may put a link there.
 - **Privacy page.** For the signed-in user, with the values Windows' Settings writes, never a policy, and
   only after a preview of what happens, what it brings and what is lost: `RestrictImplicitTextCollection`,
   `RestrictImplicitInkCollection` and `TrainedDataStore\HarvestContacts` in
@@ -343,9 +346,10 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `HKCU\Software\Microsoft\Personalization\Settings` (typing and inking), `Start_TrackProgs` in
   `...\Explorer\Advanced` (app launches), `NumberOfSIUFInPeriod` and `PeriodInNanoSeconds` in
   `HKCU\Software\Microsoft\Siuf\Rules` (feedback requests), `IsDynamicSearchBoxEnabled` in
-  `...\CurrentVersion\SearchSettings` (search highlights), `IsWebSuggestionsEnabled` and `IsGlobalWebSearchProviderToggleEnabled` in the same key with
-  `BingSearchEnabled` in `...\CurrentVersion\Search` (web results in search) and `HasAccepted` in
-  `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy` (online speech recognition).
+  `...\CurrentVersion\SearchSettings` (search highlights), `IsWebSuggestionsEnabled` and
+  `IsGlobalWebSearchProviderToggleEnabled` in the same key with `BingSearchEnabled` in `...\CurrentVersion\Search` (web
+  results in search) and `HasAccepted` in `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy` (online
+  speech recognition).
 - **Firewall.** Reads the rules in
   `HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules` and lists those
   that let a program through whose file is gone. It leaves out what is on a drive that isn't there or isn't a
@@ -355,8 +359,8 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
 - **Undo.** Before the app changes a setting, service, scheduled task or firewall rule, it writes down what is
   there. Settings > Changes lists it with an Undo button that puts exactly that back, and leaves alone what was changed
   again since. What the app can't bring back, such as a removed app and its data, the shortcut arrows or the
-  settings of Firefox, NVIDIA App and Steam, is marked there. What a console does, such as an upgrade or an installation, and erasing a USB drive aren't
-  on the list.
+  settings of Firefox, NVIDIA App and Steam, is marked there. What a console does, such as an upgrade or an
+  installation, and erasing a USB drive aren't on the list.
 
 ## Build it yourself
 
