@@ -1133,13 +1133,25 @@ pub fn console_path(path: &Path) -> String {
     marked
 }
 
+/// What is in the quotes if they are around all of `action`, as in a path that File Explorer copied.
+fn unquoted(action: &str) -> &str {
+    let inside = action.strip_prefix('"').and_then(|rest| rest.strip_suffix('"'));
+    inside.filter(|inside| !inside.contains('"')).unwrap_or(action)
+}
+
+/// cmd's arguments for a command. From one that starts with a quote it takes the first and the last away, whatever
+/// they were for, so with /s it gets a pair of its own to take.
+fn for_cmd(switch: &str, command: &str) -> String {
+    format!("/s {switch} \"{command}\"")
+}
+
 /// Do what a step's Open button promises: open a web address, settings page, file or folder, or else run the
 /// action as a command in a console window that stays open, so its output can be read. Returns that console,
 /// so the window can tell when it has been closed.
 pub fn open_action(action: &str) -> Result<Option<Child>, String> {
     let action = action.trim();
-    if opened_by_the_shell(action) || crate::sandbox::on() {
-        return shell_execute("open", action, None).map(|()| None).map_err(error_text);
+    if opened_by_the_shell(unquoted(action)) || crate::sandbox::on() {
+        return shell_execute("open", unquoted(action), None).map(|()| None).map_err(error_text);
     }
     let console = system32("cmd.exe");
     let mut command = if runs_winget(action) {
@@ -1148,7 +1160,7 @@ pub fn open_action(action: &str) -> Result<Option<Child>, String> {
         host
     } else {
         let mut cmd = Command::new(console);
-        cmd.raw_arg(format!("/k {action}"));
+        cmd.raw_arg(for_cmd("/k", action));
         cmd
     };
     command
@@ -1681,6 +1693,28 @@ mod tests {
         assert!(!opened_by_the_shell("Cargo.toml"));
         assert!(opened_by_the_shell(&Path::new("Cargo.toml").canonicalize().unwrap().to_string_lossy()));
         assert!(!opened_by_the_shell("winget upgrade --all"));
+    }
+
+    #[test]
+    fn quotes_in_a_step_s_action_do_no_harm() {
+        assert_eq!(unquoted(r#""C:\Program Files""#), r"C:\Program Files");
+        assert!(opened_by_the_shell(unquoted(&format!("\"{}\"", windows_dir().display()))));
+        for whole in [r"C:\Tools", r#""a.exe" "b.txt""#, r#"echo "hi""#, "\"", ""] {
+            assert_eq!(unquoted(whole), whole);
+        }
+
+        let run = |command: &str| {
+            Command::new(system32("cmd.exe"))
+                .raw_arg(for_cmd("/c", command))
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .unwrap()
+        };
+        let find = format!(r#""{}" "cmd.exe""#, system32("where.exe").display());
+        assert!(run(&find).status.success());
+        assert_eq!(run(&format!(r#"{find} & exit 3"#)).status.code(), Some(3));
+        assert_eq!(run("echo hi").stdout, b"hi\r\n");
+        assert_eq!(run(r#"echo "hi""#).stdout, b"\"hi\"\r\n");
     }
 
     #[test]
