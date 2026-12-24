@@ -153,6 +153,8 @@ pub struct State {
     pub last_done: BTreeMap<String, NaiveDate>,
     /// The first day of each week whose checklist was finished, oldest first.
     pub completed_weeks: Vec<NaiveDate>,
+    /// What counting the latest of them changed. Not saved, so only known until the app closes.
+    credit: Option<Credit>,
     /// The apps the Apps tab no longer offers or counts, by package, or by name for one only Settings removes.
     pub ignored_apps: BTreeSet<String>,
     /// The packages `winget upgrade --all` left alone, as "name installed → available", which Desktop apps names
@@ -178,6 +180,7 @@ impl Default for State {
             offered_steps,
             last_done: BTreeMap::new(),
             completed_weeks: Vec::new(),
+            credit: None,
             ignored_apps: BTreeSet::new(),
             winget_skipped: BTreeSet::new(),
             setup_done: BTreeSet::new(),
@@ -256,25 +259,33 @@ impl State {
             self.count_week(now);
             self.last_completed = Some(*now);
         } else if let Some(start) = self.cycle_start {
-            self.completed_weeks.retain(|week| *week != start);
+            match self.credit.filter(|credit| !done && credit.week == start) {
+                Some(credit) => self.take_back(credit),
+                None => self.completed_weeks.retain(|week| *week != start),
+            }
         }
     }
 
-    /// Count this week as finished if every step is ticked, as it can be once the last open one is removed. Returns
-    /// what to take back should the step return, or None if nothing changed.
-    pub fn count_week(&mut self, now: &Now) -> Option<Credit> {
-        let week = self.cycle_start.filter(|start| self.is_complete() && !self.completed_weeks.contains(start))?;
-        let credit = Credit { week, last_completed: self.last_completed };
+    /// What to take back should this week be counted as finished from here on, or None if it is already.
+    pub fn credit_to_come(&self) -> Option<Credit> {
+        let week = self.cycle_start.filter(|start| !self.completed_weeks.contains(start))?;
+        Some(Credit { week, last_completed: self.last_completed })
+    }
+
+    /// Count this week as finished if every step is ticked, as it can be once the last open one is removed.
+    pub fn count_week(&mut self, now: &Now) {
+        let Some(credit) = self.credit_to_come().filter(|_| self.is_complete()) else { return };
+        self.credit = Some(credit);
         self.last_completed = Some(*now);
-        self.completed_weeks.push(week);
+        self.completed_weeks.push(credit.week);
         let excess = self.completed_weeks.len().saturating_sub(WEEKS_KEPT);
         self.completed_weeks.drain(..excess);
-        Some(credit)
     }
 
     pub fn take_back(&mut self, credit: Credit) {
         self.completed_weeks.retain(|week| *week != credit.week);
         self.last_completed = credit.last_completed;
+        self.credit = None;
     }
 
     /// Keep what `found` says each ticked step has waiting, once for each tick. Returns whether there was
@@ -470,6 +481,7 @@ impl State {
             offered_steps,
             last_done,
             completed_weeks,
+            credit: None,
             ignored_apps: strings("ignored_apps").unwrap_or_default().into_iter().collect(),
             winget_skipped: strings("winget_skipped").unwrap_or_default().into_iter().collect(),
             setup_done: strings("setup_done").unwrap_or_default().into_iter().collect(),
@@ -996,6 +1008,7 @@ pub mod tests {
     #[test]
     fn un_ticking_takes_this_week_back_off_the_streak() {
         let mut state = make_state(0, 10);
+        state.last_completed = Some(at(8, 9, 0));
         state.roll_over(&at(14, 10, 0));
         state.set_done("a", true, &at(14, 11, 0));
         state.set_done("b", true, &at(14, 11, 0));
@@ -1003,6 +1016,15 @@ pub mod tests {
 
         state.set_done("b", false, &at(14, 12, 0));
         assert!(state.completed_weeks.is_empty());
+        assert_eq!(state.last_completed, Some(at(8, 9, 0)), "the checklist wasn't finished today after all");
+
+        // Next week's ticks have nothing to do with this one's.
+        state.set_done("b", true, &at(14, 13, 0));
+        state.roll_over(&at(21, 10, 0));
+        state.set_done("a", true, &at(21, 11, 0));
+        state.set_done("a", false, &at(21, 11, 0));
+        assert_eq!(state.completed_weeks, [date(2026, 9, 14)]);
+        assert_eq!(state.last_completed, Some(at(14, 13, 0)));
     }
 
     #[test]
@@ -1011,13 +1033,16 @@ pub mod tests {
         state.last_completed = Some(at(8, 9, 0));
         state.roll_over(&at(14, 10, 0));
         state.set_done("a", true, &at(14, 11, 0));
-        assert_eq!(state.count_week(&at(14, 11, 0)), None, "one step is still open");
+        state.count_week(&at(14, 11, 0));
+        assert!(state.completed_weeks.is_empty(), "one step is still open");
 
+        let credit = state.credit_to_come().unwrap();
         let removed = state.steps.pop().unwrap();
-        let credit = state.count_week(&at(14, 12, 0)).unwrap();
+        state.count_week(&at(14, 12, 0));
         assert_eq!(state.completed_weeks, [date(2026, 9, 14)]);
         assert_eq!(state.last_completed, Some(at(14, 12, 0)));
-        assert_eq!(state.count_week(&at(14, 13, 0)), None, "it counts once");
+        assert_eq!(state.credit_to_come(), None, "it counts once");
+        state.count_week(&at(14, 13, 0));
         assert_eq!(state.last_completed, Some(at(14, 12, 0)));
 
         state.steps.push(removed);
@@ -1025,8 +1050,21 @@ pub mod tests {
         assert!(state.completed_weeks.is_empty());
         assert_eq!(state.last_completed, Some(at(8, 9, 0)));
 
+        // The same if the last open one was ticked after another was removed.
+        state.set_done("a", false, &at(14, 14, 0));
+        let credit = state.credit_to_come().unwrap();
+        let removed = state.steps.pop().unwrap();
+        state.set_done("a", true, &at(14, 14, 0));
+        assert_eq!(state.completed_weeks, [date(2026, 9, 14)]);
+        state.steps.push(removed);
+        assert!(!state.is_complete());
+        state.take_back(credit);
+        assert!(state.completed_weeks.is_empty());
+        assert_eq!(state.last_completed, Some(at(8, 9, 0)));
+
         state.steps.clear();
-        assert_eq!(state.count_week(&at(14, 14, 0)), None, "no steps, nothing finished");
+        state.count_week(&at(14, 15, 0));
+        assert!(state.completed_weeks.is_empty(), "no steps, nothing finished");
     }
 
     #[test]

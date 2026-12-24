@@ -303,7 +303,7 @@ mod tests {
 
     fn saved(path: &Path, autostart: Option<bool>) {
         let settings = Settings { autostart, ..Settings::default() };
-        state::save(&State { settings, ..State::default() }, path).unwrap();
+        state::save(&State::with_steps(state::default_steps(), settings), path).unwrap();
     }
 
     #[test]
