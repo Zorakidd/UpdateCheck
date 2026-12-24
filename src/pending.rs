@@ -390,11 +390,15 @@ fn search_with_powershell(timeout: Duration) -> Option<WindowsUpdateSearch> {
 /// A search's answer, with when it came.
 type Answer<T> = (Instant, T);
 
-/// The Windows Update search that ran past its time and is still running: COM has no way to call it off.
-static UNFINISHED_SEARCH: Mutex<Option<Receiver<Answer<Option<WindowsUpdateSearch>>>>> = Mutex::new(None);
+/// A search that ran past its time, with the generation it was started for and where its answer will come.
+type Unfinished<T> = Mutex<Option<(u64, Receiver<Answer<T>>)>>;
 
-/// What Windows Update has waiting. A search that hangs is given up on after two minutes.
-pub fn search_windows_update() -> Option<WindowsUpdateSearch> {
+/// The Windows Update search that is still running: COM has no way to call it off.
+static UNFINISHED_SEARCH: Unfinished<Option<WindowsUpdateSearch>> = Mutex::new(None);
+
+/// What Windows Update has waiting. A search that hangs is given up on after two minutes. A higher `generation` than
+/// before means that something was installed since, as far as the caller knows.
+pub fn search_windows_update(generation: u64) -> Option<WindowsUpdateSearch> {
     let started = Instant::now();
     let search = move || match search_with_com() {
         Ok(result) => Some(result),
@@ -410,28 +414,29 @@ pub fn search_windows_update() -> Option<WindowsUpdateSearch> {
             None
         }
     };
-    search_in_time(&UNFINISHED_SEARCH, "windows-update", WINDOWS_UPDATE_TIMEOUT, search).flatten()
+    search_in_time(&UNFINISHED_SEARCH, "windows-update", WINDOWS_UPDATE_TIMEOUT, generation, search).flatten()
 }
 
 /// The answer of `search`, run on a thread of its own and given up on after `timeout`. A search that runs past
 /// its time is kept in `unfinished` and waited for by the next call, rather than started a second time beside
-/// it, where it would only hang the same way.
+/// it, where it would only hang the same way. The answer of one from an earlier `generation` no longer counts.
 fn search_in_time<T: Send + 'static>(
-    unfinished: &Mutex<Option<Receiver<Answer<T>>>>,
+    unfinished: &Unfinished<T>,
     name: &str,
     timeout: Duration,
+    generation: u64,
     search: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     let started = Instant::now();
     let mut unfinished = unfinished.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(earlier) = unfinished.take() {
+    if let Some((of, earlier)) = unfinished.take() {
         match earlier.recv_timeout(timeout) {
             // Where searches take longer than `timeout`, a new one could never answer in time, so an answer that
             // came less than that long ago is the newest there can be. An older one is searched again.
-            Ok((came, answer)) if came.elapsed() < timeout => return Some(answer),
+            Ok((came, answer)) if of == generation && came.elapsed() < timeout => return Some(answer),
             Ok(_) | Err(RecvTimeoutError::Disconnected) => {}
             Err(RecvTimeoutError::Timeout) => {
-                *unfinished = Some(earlier);
+                *unfinished = Some((of, earlier));
                 return None;
             }
         }
@@ -447,14 +452,15 @@ fn search_in_time<T: Send + 'static>(
     match receiver.recv_timeout(timeout.saturating_sub(started.elapsed())) {
         Ok((_, answer)) => Some(answer),
         Err(RecvTimeoutError::Timeout) => {
-            *unfinished = Some(receiver);
+            *unfinished = Some((generation, receiver));
             None
         }
         Err(RecvTimeoutError::Disconnected) => None,
     }
 }
 
-type Search = Box<dyn Fn() -> Option<WindowsUpdateSearch> + Send + Sync>;
+/// Given the generation it is for.
+type Search = Box<dyn Fn(u64) -> Option<WindowsUpdateSearch> + Send + Sync>;
 
 /// Windows Update searched once for every lookup that asks within a minute. A search takes a while, and a
 /// second one started alongside would only wait for the first.
@@ -485,7 +491,7 @@ impl SharedSearch {
         {
             return result.clone();
         }
-        let result = (self.search)();
+        let result = (self.search)(generation);
         *last = Some((Instant::now(), generation, result.clone()));
         result
     }
@@ -1000,7 +1006,7 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
     fn both_windows_update_steps_share_one_search() {
         let searches = Arc::new(Mutex::new(0));
         let counter = searches.clone();
-        let shared = Arc::new(SharedSearch::new(Box::new(move || {
+        let shared = Arc::new(SharedSearch::new(Box::new(move |_| {
             *counter.lock().unwrap() += 1;
             std::thread::sleep(Duration::from_millis(100));
             Some(WindowsUpdateSearch { software: 2, drivers: 1, ..WindowsUpdateSearch::default() })
@@ -1018,7 +1024,7 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
 
     #[test]
     fn windows_updates_are_named_with_the_optional_ones_last() {
-        let search = || {
+        let search = |_| {
             Some(WindowsUpdateSearch {
                 software: 2,
                 drivers: 1,
@@ -1040,7 +1046,7 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
     fn a_while_later_windows_update_is_searched_again() {
         let searches = Arc::new(Mutex::new(0));
         let counter = searches.clone();
-        let mut shared = SharedSearch::new(Box::new(move || {
+        let mut shared = SharedSearch::new(Box::new(move |_| {
             *counter.lock().unwrap() += 1;
             None
         }));
@@ -1052,17 +1058,17 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
 
     #[test]
     fn a_forgotten_search_is_made_again_at_once() {
-        let searches = Arc::new(Mutex::new(0));
+        let searches = Arc::new(Mutex::new(Vec::new()));
         let counter = searches.clone();
-        let shared = SharedSearch::new(Box::new(move || {
-            *counter.lock().unwrap() += 1;
+        let shared = SharedSearch::new(Box::new(move |generation| {
+            counter.lock().unwrap().push(generation);
             None
         }));
         shared.get();
         shared.get();
         shared.forget();
         shared.get();
-        assert_eq!(*searches.lock().unwrap(), 2);
+        assert_eq!(*searches.lock().unwrap(), [0, 1]);
     }
 
     #[test]
@@ -1379,23 +1385,23 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         let starts = Arc::new(AtomicU64::new(0));
         let (open, gate) = channel();
         let short = Duration::from_millis(50);
-        assert_eq!(search_in_time(&unfinished, "test-search", short, gated_search(&starts, gate, 1)), None);
+        assert_eq!(search_in_time(&unfinished, "test-search", short, 0, gated_search(&starts, gate, 1)), None);
         // Still running: asking again waits for that one.
         let (_never, never_opens) = channel();
-        assert_eq!(search_in_time(&unfinished, "test-search", short, gated_search(&starts, never_opens, 2)), None);
+        assert_eq!(search_in_time(&unfinished, "test-search", short, 0, gated_search(&starts, never_opens, 2)), None);
         assert_eq!(starts.load(Ordering::SeqCst), 1);
 
         open.send(()).unwrap();
         let (_never, never_opens) = channel();
         let long = Duration::from_secs(5);
-        assert_eq!(search_in_time(&unfinished, "test-search", long, gated_search(&starts, never_opens, 3)), Some(1));
+        assert_eq!(search_in_time(&unfinished, "test-search", long, 0, gated_search(&starts, never_opens, 3)), Some(1));
         assert_eq!(starts.load(Ordering::SeqCst), 1);
         assert!(unfinished.lock().unwrap().is_none());
 
         // Once that answer is in, the next call searches anew.
         let (open, gate) = channel();
         open.send(()).unwrap();
-        assert_eq!(search_in_time(&unfinished, "test-search", long, gated_search(&starts, gate, 4)), Some(4));
+        assert_eq!(search_in_time(&unfinished, "test-search", long, 0, gated_search(&starts, gate, 4)), Some(4));
         assert_eq!(starts.load(Ordering::SeqCst), 2);
     }
 
@@ -1405,13 +1411,33 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         let starts = Arc::new(AtomicU64::new(0));
         let timeout = Duration::from_millis(300);
         let (open, gate) = channel();
-        assert_eq!(search_in_time(&unfinished, "test-search", timeout, gated_search(&starts, gate, 1)), None);
+        assert_eq!(search_in_time(&unfinished, "test-search", timeout, 0, gated_search(&starts, gate, 1)), None);
         open.send(()).unwrap();
         // The answer comes, then grows older than a search may take.
         std::thread::sleep(2 * timeout);
         let (open, gate) = channel();
         open.send(()).unwrap();
-        assert_eq!(search_in_time(&unfinished, "test-search", timeout, gated_search(&starts, gate, 2)), Some(2));
+        assert_eq!(search_in_time(&unfinished, "test-search", timeout, 0, gated_search(&starts, gate, 2)), Some(2));
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_search_from_before_an_installation_is_waited_for_but_not_believed() {
+        let unfinished = Mutex::new(None);
+        let starts = Arc::new(AtomicU64::new(0));
+        let short = Duration::from_millis(50);
+        let (open, gate) = channel();
+        assert_eq!(search_in_time(&unfinished, "test-search", short, 0, gated_search(&starts, gate, 1)), None);
+        // Still running, so no second one beside it.
+        let (_never, never_opens) = channel();
+        assert_eq!(search_in_time(&unfinished, "test-search", short, 1, gated_search(&starts, never_opens, 2)), None);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+
+        open.send(()).unwrap();
+        let (open, gate) = channel();
+        open.send(()).unwrap();
+        let long = Duration::from_secs(5);
+        assert_eq!(search_in_time(&unfinished, "test-search", long, 1, gated_search(&starts, gate, 3)), Some(3));
         assert_eq!(starts.load(Ordering::SeqCst), 2);
     }
 }
