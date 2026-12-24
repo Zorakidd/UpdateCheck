@@ -1,6 +1,8 @@
 //! NVIDIA App's notifications about rewards, which are advertising. The app keeps that setting in a small file for
 //! the whole PC, one line for each. Its other settings, such as usage data, are in files it guards or writes anew.
 
+use std::fs::File;
+use std::io::ErrorKind::PermissionDenied;
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::UI::Shell::FOLDERID_ProgramData;
@@ -18,10 +20,18 @@ fn file() -> Option<PathBuf> {
     Some(data.join(r"NVIDIA Corporation\NVIDIA App\NvBackend\config.xml"))
 }
 
-/// Whether the notifications are off. None without the file, or with one this app doesn't know its way around in.
+/// Whether the notifications are off. None if this app can't turn them off: without the file, with one it doesn't
+/// know its way around in, or with one that is only for the account that installed the app to change.
 pub fn rewards_off() -> Option<bool> {
-    let text = std::fs::read_to_string(file()?).ok()?;
-    without_rewards(&text).map(|off| off == text)
+    off_in(&file()?)
+}
+
+fn off_in(file: &Path) -> Option<bool> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let off = without_rewards(&text)? == text;
+    // The app may have it open just now, which is no reason not to offer it.
+    let guarded = || File::options().write(true).open(file).is_err_and(|error| error.kind() == PermissionDenied);
+    (off || !guarded()).then_some(off)
 }
 
 /// Turns them off. An error means that nothing was changed.
@@ -85,11 +95,35 @@ mod tests {
         let file = dir.join("config.xml");
         assert!(turn_off_in(&file).is_err());
         assert!(!file.exists());
+        assert_eq!(off_in(&file), None);
         std::fs::write(&file, FILE).unwrap();
+        assert_eq!(off_in(&file), Some(false));
         assert_eq!(turn_off_in(&file), Ok(()));
+        assert_eq!(off_in(&file), Some(true));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), without_rewards(FILE).unwrap());
         std::fs::write(&file, "{}").unwrap();
         assert!(turn_off_in(&file).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+    }
+
+    #[test]
+    fn a_file_that_cant_be_written_is_left_to_the_app_itself() {
+        let dir = crate::state::tests::temp_dir("nvidia-guarded");
+        let file = dir.join("config.xml");
+        let write_only_if = |allowed: bool| {
+            let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+            permissions.set_readonly(!allowed);
+            std::fs::set_permissions(&file, permissions).unwrap();
+        };
+        std::fs::write(&file, FILE).unwrap();
+        write_only_if(false);
+        assert_eq!(off_in(&file), None);
+        write_only_if(true);
+        assert_eq!(off_in(&file), Some(false));
+        // There is nothing left to write once they are off.
+        std::fs::write(&file, without_rewards(FILE).unwrap()).unwrap();
+        write_only_if(false);
+        assert_eq!(off_in(&file), Some(true));
+        write_only_if(true);
     }
 }
