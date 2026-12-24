@@ -9,9 +9,12 @@ use windows::Win32::System::TaskScheduler::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::BSTR;
 
+use crate::applog;
 use crate::system::{self, APP_NAME, Hive};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// Where Task Manager and Settings note which of those entries the user turned off there.
+const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 /// What Task Scheduler is told beyond its usual. By itself it doesn't start a task on battery, ends one when the PC
 /// is unplugged or after three days, with the window it opened, never makes up for a time the PC slept through, and
 /// lets programs run at low priority. While the window of one day is still open, the next day's check runs too and
@@ -61,7 +64,12 @@ pub fn disable() -> Result<(), String> {
     if !enabled() {
         return Ok(());
     }
-    system::delete_reg_value(Hive::CurrentUser, RUN_KEY, APP_NAME).map_err(|error| error.to_string())
+    system::delete_reg_value(Hive::CurrentUser, RUN_KEY, APP_NAME).map_err(|error| error.to_string())?;
+    // Otherwise the entry would come back turned off when the switch is turned on again.
+    if let Err(error) = system::delete_reg_value(Hive::CurrentUser, APPROVED_KEY, APP_NAME) {
+        applog::warning("autostart", format!("Task Manager's note stays: {error}"));
+    }
+    Ok(())
 }
 
 fn exe() -> String {
