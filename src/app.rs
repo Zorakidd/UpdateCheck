@@ -490,6 +490,8 @@ pub struct App {
     registry: Registry,
     /// Whether the app starts with Windows, or is about to while a change is made.
     autostart: bool,
+    /// Whether Task Manager keeps it from that, looked up when the settings open.
+    autostart_held_back: bool,
     /// The change to starting with Windows being made, and whether it turns it on. Task Scheduler can take a
     /// while to answer.
     autostart_change: Option<Task<(bool, Result<(), String>)>>,
@@ -568,6 +570,7 @@ impl App {
             storage: system::system_drive_space(),
             registry: Registry::read(),
             autostart: autostart::enabled(),
+            autostart_held_back: false,
             autostart_change: None,
             autostart_next: None,
             vendor_apps: BTreeMap::new(),
@@ -836,6 +839,7 @@ impl App {
             self.message("Couldn't change the automatic reminder", error);
         }
         self.autostart = autostart::enabled();
+        self.autostart_held_back = autostart::held_back();
         // Remembered so the app doesn't ask again on its next start.
         self.state.settings.autostart = Some(self.autostart);
         self.save();
@@ -870,7 +874,8 @@ impl App {
             Page::Devices => self.devices_visited(),
             Page::Changes => self.changes_visited(),
             Page::Tidy(area) => self.area_visited(area),
-            Page::Main | Page::Settings => {}
+            Page::Settings => self.autostart_held_back = autostart::held_back(),
+            Page::Main => {}
         }
     }
 

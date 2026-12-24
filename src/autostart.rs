@@ -10,6 +10,7 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::core::BSTR;
 
 use crate::applog;
+use crate::startup_apps;
 use crate::system::{self, APP_NAME, Hive};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -31,6 +32,12 @@ const SETTINGS: [&str; 6] = [
 /// Whether the app starts with Windows, which is what the switch in the window shows.
 pub fn enabled() -> bool {
     entry().is_some()
+}
+
+/// Whether the entry is turned off in Task Manager or Settings. The task reminds all the same.
+pub fn held_back() -> bool {
+    let note = system::reg_binary(Hive::CurrentUser, APPROVED_KEY, APP_NAME);
+    enabled() && !startup_apps::approved(note.as_deref())
 }
 
 /// Make starting with Windows match `enabled`, point it at this .exe if it has moved, and bring a task from an

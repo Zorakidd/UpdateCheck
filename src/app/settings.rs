@@ -151,10 +151,13 @@ impl App {
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
                     ui::text(ui, "Automatic reminder", ui::bold(14.0), p.text);
-                    let text = if system::is_release() {
-                        "Starts with Windows and opens the checklist when it is time."
-                    } else {
+                    let text = if !system::is_release() {
                         "Only the installed app can start with Windows."
+                    } else if autostart && self.autostart_held_back {
+                        "Opens the checklist when it is time. Its start with Windows is turned off in Task Manager. \
+                         To bring that back, turn this off and on again."
+                    } else {
+                        "Starts with Windows and opens the checklist when it is time."
                     };
                     ui::text(ui, text, ui::regular(12.0), p.muted);
                 });
