@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, GetLastError, HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0};
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -23,8 +23,8 @@ use windows_sys::Win32::System::Registry::{
     RegGetValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW, WaitForSingleObject,
+    CreateMutexW, GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::Shell::{
@@ -266,16 +266,32 @@ impl Programs {
     /// Whether one is running now, and whether one of those seen running ended with an error. One whose exit code
     /// can't be read counts as an error too.
     pub fn look(&mut self) -> (bool, bool) {
-        let mut now = None;
-        let mut in_host = false;
+        let mut programs = Vec::new();
+        let (mut listed, mut in_host) = (false, false);
         each_process(|id, parent, name| {
             let host = || ["conhost.exe", "OpenConsole.exe"].iter().any(|host| same_name(name, host));
             if id == self.process_id {
-                in_host = host();
+                (listed, in_host) = (true, host());
             } else if parent == self.process_id && !host() {
-                now = Some(id);
+                programs.push(id);
             }
             false
+        });
+        // Without a list there is nothing new to say.
+        if !listed {
+            return (self.running.is_some(), self.failed);
+        }
+        self.follow(programs, in_host)
+    }
+
+    /// Goes by the `programs` that name this process as their parent.
+    fn follow(&mut self, programs: Vec<u32>, in_host: bool) -> (bool, bool) {
+        let followed = self.running.as_ref().map(|(id, _)| *id);
+        // One at a time until it ends, as a command can run two at once.
+        let now = followed.filter(|id| programs.contains(id)).or_else(|| {
+            // Windows gives the number of a process that ended to a new one, so a program that was there first is
+            // some other's.
+            programs.into_iter().rfind(|&id| !started_before(id, self.process_id))
         });
         // Started through the host of its window, the console is what that runs.
         if in_host {
@@ -283,7 +299,7 @@ impl Programs {
             self.process_id = console;
             return self.look();
         }
-        if self.running.as_ref().map(|(id, _)| *id) != now {
+        if followed != now {
             if let Some((_, process)) = self.running.take() {
                 self.failed |= process.as_ref().and_then(exit_code) != Some(0);
             }
@@ -298,6 +314,19 @@ fn open_to_query(process_id: u32) -> Option<OwnedHandle> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
     // SAFETY: An open handle nothing else owns, which is closed with what is returned.
     (!process.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(process) })
+}
+
+/// Whether the process `first` started before `second`, as far as both can be asked.
+fn started_before(first: u32, second: u32) -> bool {
+    let started = |process_id: u32| {
+        let process = open_to_query(process_id)?;
+        let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+        let [created, ended, kernel, user] = &mut times;
+        // SAFETY: The handle is open with the right this needs, and the times are local out-parameters.
+        let ok = unsafe { GetProcessTimes(process.as_raw_handle(), created, ended, kernel, user) } != 0;
+        ok.then_some((created.dwHighDateTime, created.dwLowDateTime))
+    };
+    matches!((started(first), started(second)), (Some(first), Some(second)) if first < second)
 }
 
 /// The code a process ended with, or 259 (STILL_ACTIVE) while it runs.
@@ -1450,6 +1479,31 @@ mod tests {
         console.kill().unwrap();
         console.wait().unwrap();
         (ran, failed)
+    }
+
+    #[test]
+    fn a_program_of_another_is_told_by_its_age_and_two_at_once_are_no_failure() {
+        let waiting = || {
+            let mut cmd = Command::new(system32("cmd.exe"));
+            cmd.raw_arg("/c pause >nul").stdin(Stdio::piped()).creation_flags(CREATE_NO_WINDOW).spawn().unwrap()
+        };
+        let (mut console, mut one, mut two) = (waiting(), waiting(), waiting());
+        let own = std::process::id();
+        assert!(started_before(own, console.id()) && !started_before(console.id(), own));
+
+        let mut programs = Programs::of(console.id());
+        // This test was there before the console, whatever the list says of its parent.
+        assert_eq!(programs.follow(vec![own], false), (false, false));
+        assert_eq!(programs.follow(vec![one.id(), own], false), (true, false));
+        assert_eq!(programs.follow(vec![one.id(), two.id()], false), (true, false));
+        one.kill().unwrap();
+        one.wait().unwrap();
+        // Ended by force, which counts as an error.
+        assert_eq!(programs.follow(vec![two.id()], false), (true, true));
+        for process in [&mut console, &mut two] {
+            process.kill().unwrap();
+            process.wait().unwrap();
+        }
     }
 
     #[test]
