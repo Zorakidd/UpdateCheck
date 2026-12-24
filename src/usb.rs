@@ -109,13 +109,11 @@ const GENERIC_WORDS: [&str; 33] = [
     "volume",
 ];
 
-/// The words of a drive's name that tell it from others: "SanDisk" and "Ultra" in "SanDisk Ultra USB 3.0".
-fn telling_words(name: &str) -> Vec<&str> {
+/// The words of a drive's name that aren't about any drive: "SanDisk", "Ultra" and "3.0" in "SanDisk Ultra USB 3.0".
+fn telling_words(name: &str) -> impl Iterator<Item = &str> {
     name.split(|char: char| char.is_whitespace() || char == '/')
         .map(|word| word.trim_matches(|char: char| !char.is_alphanumeric()))
-        .filter(|word| word.starts_with(char::is_alphabetic))
-        .filter(|word| !GENERIC_WORDS.iter().any(|generic| generic.eq_ignore_ascii_case(word)))
-        .collect()
+        .filter(|word| !word.is_empty() && !GENERIC_WORDS.iter().any(|generic| generic.eq_ignore_ascii_case(word)))
 }
 
 /// Whether a label is that of an installer that was put on the drive, such as "CCCOMA_X64FRE_EN-US_DV9".
@@ -144,13 +142,15 @@ pub fn default_label(disk: &Disk, file_system: FileSystem) -> String {
     let own = disk
         .volumes
         .iter()
-        .filter(|volume| !from_an_installer(&volume.label) && !telling_words(&volume.label).is_empty())
+        .filter(|volume| !from_an_installer(&volume.label) && telling_words(&volume.label).next().is_some())
         .map(|volume| whole_words(volume.label.split_whitespace(), file_system))
         .find(|label| !label.is_empty());
     if let Some(own) = own {
         return own;
     }
-    let name = whole_words(telling_words(&disk.model), file_system);
+    // The numbers in it are versions and model numbers.
+    let maker = telling_words(&disk.model).filter(|word| word.starts_with(char::is_alphabetic));
+    let name = whole_words(maker, file_system);
     if !name.is_empty() {
         return name;
     }
@@ -485,6 +485,9 @@ mod tests {
         assert_eq!(named("Corsair Voyager", "Corsair Voyager 3.0", ntfs), "Corsair Voyager");
         // Only what the name keeps takes up room.
         assert_eq!(named("Anna's keys!", "Corsair Voyager 3.0", exfat), "Annas keys");
+        for label in ["2024", "2TB", "1"] {
+            assert_eq!(named(label, "SanDisk Ultra USB 3.0", ntfs), label);
+        }
         // A name it was given says more than its maker, but not one like these.
         for label in ["", "USB", "NO NAME", "New Volume", "ESD-USB", "CCCOMA_X64FRE_EN-US_DV9", "Ventoy"] {
             assert_eq!(named(label, "SanDisk Ultra USB 3.0", ntfs), "SanDisk Ultra", "{label}");
