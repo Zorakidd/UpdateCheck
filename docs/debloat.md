@@ -156,7 +156,7 @@ Desktop programs, found by the start of their name. The name has to go on with a
 | WordPad | capability `Microsoft.Windows.WordPad` removed | Deprecated by Microsoft. |
 | Apps for new accounts | provisioned packages of the apps on the list that this account doesn't have | See below. |
 
-Turning on sets each service back to how Windows ships it and starts it again, and turns the tasks on. The features come back in Windows Features, the capabilities in Optional features.
+Undo sets each service back to how it was, starts it if it starts with Windows, and turns the tasks on again. The features come back in Windows Features, the capabilities in Optional features.
 
 ### Apps Windows keeps for new accounts
 

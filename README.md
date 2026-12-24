@@ -250,8 +250,8 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   versions yourself. The app then never contacts GitHub, and Settings says that your organization keeps it
   up to date.
 - **Rights.** The app runs without administrator rights. Check system files, Repair Windows, Clean up Windows,
-  Clear DNS cache, Reset a USB drive, the parts for the whole PC, the apps for new accounts, removing firewall rules
-  and hiding the shortcut arrows ask through UAC, as does OneDrive's own uninstaller.
+  Clear DNS cache, Reset a USB drive, the parts for the whole PC, the apps for new accounts, removing firewall rules,
+  hiding the shortcut arrows and turning off Delivery Optimization ask through UAC, as does OneDrive's own uninstaller.
   The reminder is a per-user sign-in entry (`HKCU\...\Run`) and a per-user Task Scheduler task,
   `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users on one PC each have their
   own. The task also runs on battery and catches up after sleep. Both are re-registered if the .exe moves. Apps are
