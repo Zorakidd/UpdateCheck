@@ -409,15 +409,29 @@ fn put_back(displays: &[Display]) -> &'static str {
     }
 }
 
+/// What makes the device the default for everything, None if Windows doesn't say which it is `now`.
+fn steps_to_use(kind: Kind, id: &str, now: impl Fn(Use) -> Option<String>) -> Option<Vec<Step>> {
+    let (sound, media, calls) = (now(Use::Sound)?, now(Use::Media)?, now(Use::Calls)?);
+    // Putting back the device for sound sets the one for media too, so one of its own comes after that.
+    let own_media = media != sound;
+    let step = |used, before| Step::Sound { kind, used, before, after: id.to_owned() };
+    let mut steps = Vec::new();
+    if sound != id {
+        steps.push(step(Use::Sound, sound));
+    }
+    if own_media {
+        steps.push(step(Use::Media, media));
+    }
+    if calls != id {
+        steps.push(step(Use::Calls, calls));
+    }
+    Some(steps)
+}
+
 /// The device the user picked becomes the default for sound and for calls.
 pub fn use_for_all(kind: Kind, device: &Device) -> Result<(), String> {
-    let mut steps = Vec::new();
-    for used in [Use::Sound, Use::Calls] {
-        let before = sound::default_of(kind, used).ok_or("Windows doesn't say which device it uses now.")?;
-        if before != device.id {
-            steps.push(Step::Sound { kind, used, before, after: device.id.clone() });
-        }
-    }
+    let steps = steps_to_use(kind, &device.id, |used| sound::default_of(kind, used))
+        .ok_or("Windows doesn't say which device it uses now.")?;
     if steps.is_empty() {
         return Ok(());
     }
@@ -899,6 +913,34 @@ mod tests {
         // One value of two is not enough for dark mode.
         system::create_reg_dword(Hive::CurrentUser, &under(&root, PERSONALIZE), "SystemUsesLightTheme", 1).unwrap();
         assert!(!is_set_under(Tweak::DarkMode.values(), &root));
+    }
+
+    #[test]
+    fn a_device_of_its_own_for_music_comes_back_too() {
+        let steps = |sound: &str, media: &str, calls: &str| {
+            let now = |used| {
+                Some(match used {
+                    Use::Sound => sound.to_owned(),
+                    Use::Media => media.to_owned(),
+                    Use::Calls => calls.to_owned(),
+                })
+            };
+            let steps = steps_to_use(Kind::Speakers, "new", now).unwrap();
+            let used = steps.into_iter().map(|step| match step {
+                Step::Sound { used, before, after, .. } if after == "new" => (used, before),
+                step => panic!("{step:?}"),
+            });
+            used.collect::<Vec<_>>()
+        };
+        let before = |used, before: &str| (used, before.to_owned());
+        assert_eq!(steps("new", "new", "new"), []);
+        assert_eq!(steps("old", "old", "new"), [before(Use::Sound, "old")]);
+        assert_eq!(steps("old", "old", "old"), [before(Use::Sound, "old"), before(Use::Calls, "old")]);
+        assert_eq!(steps("old", "tv", "new"), [before(Use::Sound, "old"), before(Use::Media, "tv")]);
+        assert_eq!(steps("new", "tv", "new"), [before(Use::Media, "tv")]);
+        // Putting back the old one for sound takes the music along, so it is told where it was.
+        assert_eq!(steps("old", "new", "new"), [before(Use::Sound, "old"), before(Use::Media, "new")]);
+        assert!(steps_to_use(Kind::Speakers, "new", |_| None).is_none());
     }
 
     #[test]

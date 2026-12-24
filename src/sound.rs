@@ -29,7 +29,10 @@ pub enum Kind {
 /// What a device is the default for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Use {
+    /// All but calls. Settings always sets this and `Media` together, and so does the app.
     Sound,
+    /// Music and films alone, which another program may have given a device of their own.
+    Media,
     Calls,
 }
 
@@ -65,10 +68,10 @@ impl Kind {
 }
 
 impl Use {
-    /// Settings always sets the two for sound together.
     fn roles(self) -> &'static [ERole] {
         match self {
             Use::Sound => &[eConsole, eMultimedia],
+            Use::Media => &[eMultimedia],
             Use::Calls => &[eCommunications],
         }
     }
@@ -76,12 +79,13 @@ impl Use {
     pub fn name(self) -> &'static str {
         match self {
             Use::Sound => "sound",
+            Use::Media => "media",
             Use::Calls => "calls",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Use> {
-        [Use::Sound, Use::Calls].into_iter().find(|used| used.name() == name)
+        [Use::Sound, Use::Media, Use::Calls].into_iter().find(|used| used.name() == name)
     }
 }
 
@@ -110,6 +114,9 @@ pub fn default_of(kind: Kind, used: Use) -> Option<String> {
 pub fn make_default(kind: Kind, used: Use, id: &str) -> io::Result<()> {
     if sandbox::on() {
         sandbox::pretend(&pretended(kind, used), id);
+        if used == Use::Sound {
+            sandbox::pretend(&pretended(kind, Use::Media), id);
+        }
         return Ok(());
     }
     // No test may change what this PC plays to.
