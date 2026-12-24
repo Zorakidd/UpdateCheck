@@ -626,6 +626,7 @@ impl App {
         // Walking the temp folder takes a while, so only when the other lookups run again too.
         if ids.iter().any(|id| id == state::STORAGE_STEP) && (recheck || !self.looked_at(Area::Space)) {
             self.look_at(Area::Space);
+            self.look_at(Area::Windows);
         }
         if ids.iter().any(|id| id == state::FIREWALL_STEP) && (recheck || !self.looked_at(Area::Firewall)) {
             self.look_at(Area::Firewall);
@@ -644,6 +645,7 @@ impl App {
             state::STORAGE_STEP => {
                 self.storage = system::system_drive_space();
                 self.look_at(Area::Space);
+                self.look_at(Area::Windows);
             }
             pending::WINDOWS_UPDATE | pending::DRIVERS => {
                 // Both are counted from one search, which installing either may have changed.
@@ -1418,6 +1420,11 @@ impl eframe::App for App {
         if ctx.input(|input| input.viewport().close_requested()) {
             let still = if self.removing_apps() {
                 Some(("Still removing apps", "Wait a moment until it is done, so the log can record what was removed."))
+            } else if self.tidying_in(Area::Windows) {
+                Some((
+                    "Still cleaning up Windows",
+                    "This can take several minutes. You can minimize the window meanwhile.",
+                ))
             } else if self.tidying() {
                 Some(("Still tidying up", "Wait a moment until it is done."))
             } else if self.undoing_change() {
@@ -1683,13 +1690,6 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                     ),
                 );
             }
-            if switches.contains(&apps::Switch::Ads) {
-                notes.push("Windows ads are turned off for your account only.".to_owned());
-            }
-            if switches.contains(&apps::Switch::Startup) {
-                notes.push(
-                    "Startup apps stay installed and still open when you start them. The end of the Apps tab turns \
-                     them on again."
             if apps.iter().any(apps::App::is_onedrive) {
                 notes.push(
                     "OneDrive goes with its own uninstaller, for your account only. Files in your OneDrive folder \
@@ -1697,6 +1697,13 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                         .to_owned(),
                 );
             }
+            if switches.contains(&apps::Switch::Ads) {
+                notes.push("Windows ads are turned off for your account only.".to_owned());
+            }
+            if switches.contains(&apps::Switch::Startup) {
+                notes.push(
+                    "Startup apps stay installed and still open when you start them. The end of the Apps tab turns \
+                     them on again."
                         .to_owned(),
                 );
             }
@@ -2019,13 +2026,6 @@ mod tests {
     }
 
     #[test]
-    fn removing_parts_of_the_pc_says_who_asks_and_how_they_come_back() {
-        use crate::services::Part;
-        let settings = state::Settings::default();
-        let part = |key: &str| apps::App::of_part(Part::all().find(|part| part.key() == key).unwrap());
-        let text = dialog_text(&Dialog::RemoveApps(vec![part("DiagTrack")]), &settings);
-        assert_eq!(text.title, "Turn off Telemetry?");
-    #[test]
     fn removing_onedrive_says_that_files_stay() {
         let text = dialog_text(&Dialog::RemoveApps(vec![apps::App::onedrive()]), &state::Settings::default());
         assert_eq!(text.title, "Remove Microsoft OneDrive?");
@@ -2036,6 +2036,13 @@ mod tests {
         assert_eq!(text.body, format!("\u{2022} Microsoft OneDrive\n\n{notes}"));
     }
 
+    #[test]
+    fn removing_parts_of_the_pc_says_who_asks_and_how_they_come_back() {
+        use crate::services::Part;
+        let settings = state::Settings::default();
+        let part = |key: &str| apps::App::of_part(Part::all().find(|part| part.key() == key).unwrap());
+        let text = dialog_text(&Dialog::RemoveApps(vec![part("DiagTrack")]), &settings);
+        assert_eq!(text.title, "Turn off Telemetry?");
         assert_eq!(text.buttons[0].0, "Turn off");
         let notes = "Telemetry is for every account on this PC, so Windows asks once for administrator rights. Undo \
                      under Settings > Changes turns Telemetry on again.";

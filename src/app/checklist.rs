@@ -188,10 +188,10 @@ impl App {
         let p = ui::palette(ui.ctx());
         let done = self.state.done.contains(&step.id);
         let width = ui.available_width();
-        let area = match step.id.as_str() {
-            state::STORAGE_STEP => Some(Area::Space),
-            state::FIREWALL_STEP => Some(Area::Firewall),
-            _ => None,
+        let areas: &[Area] = match step.id.as_str() {
+            state::STORAGE_STEP => &[Area::Space, Area::Windows],
+            state::FIREWALL_STEP => &[Area::Firewall],
+            _ => &[],
         };
         // From right to left.
         let mut presses = Vec::new();
@@ -201,12 +201,10 @@ impl App {
         if cleanup::DEVELOPER && step.id == state::STORAGE_STEP {
             presses.push(("Big folders", Press::Folders));
         }
-        if let Some(area) = area
-            && !self.tidying()
-        {
-            let items = self.to_clean_up(area);
-            if !items.is_empty() {
-                presses.push(("Clean up", Press::CleanUp(area, items)));
+        for (area, label) in areas.iter().zip(["Clean up", "Clean up Windows"]) {
+            let items = self.to_clean_up(*area);
+            if !items.is_empty() && !self.tidy_waits(*area) {
+                presses.push((label, Press::CleanUp(*area, items)));
             }
         }
         // The button that deals with what waits stands out: Clean up, or else Open.
@@ -228,7 +226,7 @@ impl App {
         if !meta.is_empty() {
             lines.push(painter.layout_job(meta_job(meta, p, text_width)));
         }
-        if let Some(area) = area {
+        for &area in areas {
             if let Some(text) = self.tidied(area) {
                 lines.push(painter.layout(text.to_owned(), ui::regular(12.0), p.success_text, text_width));
             }
@@ -328,7 +326,9 @@ impl App {
                 parts.push((text, if low { Tone::ToDo } else { Tone::Plain }));
             }
             let size = tidy_page::total(&self.to_clean_up(Area::Space));
-            if self.tidying_in(Area::Space) {
+            if self.tidying_in(Area::Windows) {
+                parts.push(("cleaning up Windows, which can take minutes\u{2026}".to_owned(), Tone::Plain));
+            } else if self.tidying_in(Area::Space) {
                 parts.push(("cleaning up\u{2026}".to_owned(), Tone::Plain));
             } else if size > 0 {
                 parts.push((format!("{} to clean up", system::size(size)), Tone::ToDo));

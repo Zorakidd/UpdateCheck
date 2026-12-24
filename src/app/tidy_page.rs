@@ -20,7 +20,7 @@ pub(super) struct TidyPage {
     /// What was last found in each area, or why it couldn't be looked at.
     found: HashMap<Area, Result<Vec<Item>, String>>,
     looking: HashMap<Area, Task<Result<Vec<Item>, String>>>,
-    running: Option<(Area, Task<Result<String, String>>)>,
+    running: HashMap<Area, Task<Result<String, String>>>,
     /// What the last thing done came to, shown where it was done.
     result: Option<(Area, String)>,
     /// What cleaning up had to leave, as programs had it open, which isn't offered again.
@@ -68,8 +68,9 @@ impl App {
 
     /// What was found for the checklist's own steps is out of date, and what programs had open may be free by now.
     pub(super) fn forget_what_the_steps_found(&mut self) {
-        self.tidy.found.remove(&Area::Space);
-        self.tidy.found.remove(&Area::Firewall);
+        for area in [Area::Space, Area::Windows, Area::Firewall] {
+            self.tidy.found.remove(&area);
+        }
         self.tidy.left = 0;
     }
 
@@ -98,27 +99,36 @@ impl App {
     }
 
     pub(super) fn tidying(&self) -> bool {
-        self.tidy.running.is_some()
+        !self.tidy.running.is_empty()
     }
 
     pub(super) fn tidying_in(&self, area: Area) -> bool {
-        self.tidy.running.as_ref().is_some_and(|(now, _)| *now == area)
+        self.tidy.running.contains_key(&area)
+    }
+
+    /// Whether something under way keeps the area from being tidied up. The two that make room measure how much, so
+    /// they go one after the other. The rest needn't wait for Windows, which can take minutes.
+    pub(super) fn tidy_waits(&self, area: Area) -> bool {
+        match area {
+            Area::Space | Area::Windows => self.tidying_in(Area::Space) || self.tidying_in(Area::Windows),
+            area => self.tidying_in(area),
+        }
     }
 
     pub(super) fn ask_tidy(&mut self, area: Area, items: Vec<Item>, on: bool) {
-        if self.tidy.running.is_none() && !items.is_empty() {
+        if !self.tidy_waits(area) && !items.is_empty() {
             self.push_dialog(Dialog::Tidy { area, items, on });
         }
     }
 
     pub(super) fn start_tidying(&mut self, area: Area, items: Vec<Item>, on: bool) {
-        if self.tidy.running.is_none() {
+        if !self.tidy_waits(area) {
             self.tidy.result = None;
             if area == Area::Space {
                 self.tidy.cleaned = Some(items.iter().map(|item| item.id.clone()).collect());
             }
             let task = Task::spawn(&self.ctx, "tidy-up", move || tidy::run(area, &items, on));
-            self.tidy.running = Some((area, task));
+            self.tidy.running.insert(area, task);
         }
     }
 
@@ -146,22 +156,23 @@ impl App {
                 }
             }
         }
-        let Some((area, task)) = self.tidy.running.take() else { return };
-        let mut slot = Some(task);
-        match finished(&mut slot) {
-            None => self.tidy.running = slot.map(|task| (area, task)),
-            Some(result) => {
-                match result.unwrap_or_else(|| Err("It stopped unexpectedly.".to_owned())) {
-                    Ok(text) => self.tidy.result = Some((area, text)),
-                    Err(error) => self.message("That didn't work", error),
-                }
-                if area == Area::Space {
-                    self.storage = system::system_drive_space();
-                }
-                // A look under way may have been before the change.
-                self.tidy.looking.remove(&area);
-                self.look_at(area);
+        for area in Area::ALL {
+            let Some(task) = self.tidy.running.remove(&area) else { continue };
+            let mut slot = Some(task);
+            let Some(result) = finished(&mut slot) else {
+                self.tidy.running.extend(slot.map(|task| (area, task)));
+                continue;
+            };
+            match result.unwrap_or_else(|| Err("It stopped unexpectedly.".to_owned())) {
+                Ok(text) => self.tidy.result = Some((area, text)),
+                Err(error) => self.message("That didn't work", error),
             }
+            if matches!(area, Area::Space | Area::Windows) {
+                self.storage = system::system_drive_space();
+            }
+            // A look under way may have been before the change.
+            self.tidy.looking.remove(&area);
+            self.look_at(area);
         }
     }
 
@@ -196,7 +207,7 @@ impl App {
         let line = ui.painter().layout_no_wrap(area.title().to_owned(), ui::bold(26.0), Color32::WHITE).size().y;
         let place = pos2(ui.max_rect().right() - size.x, title.bottom() - (line + size.y) / 2.0);
         let items = self.recommended_in(area);
-        let enabled = !items.is_empty() && !self.tidying();
+        let enabled = !items.is_empty() && !self.tidy_waits(area);
         let id = Id::unique(("tidy-all", area));
         if ui::button_at(ui, Rect::from_min_size(place, size), id, LABEL, Look::Primary, enabled).clicked() {
             self.actions.push(Action::AskTidy(area, items, false));
@@ -231,7 +242,7 @@ impl App {
             }
             Some(Ok(items)) => items.clone(),
         };
-        let enabled = self.tidy.running.is_none();
+        let enabled = !self.tidy_waits(area);
         let mut ask = None;
         if items.is_empty() {
             ui::text(ui, "There is nothing here.", ui::regular(13.0), p.muted);
@@ -349,6 +360,7 @@ pub(super) fn question(area: Area, items: &[Item], on: bool) -> (String, String)
             let size = system::size(total(items));
             (format!("Clean up {size}?"), format!("Delete {size}"))
         }
+        (Area::Windows, _) => ("Clean up Windows?".to_owned(), "Clean up".to_owned()),
         (Area::Firewall, [one]) => {
             (format!("Remove the firewall rules of \u{201c}{}\u{201d}?", one.name), "Remove".to_owned())
         }

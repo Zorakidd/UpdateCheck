@@ -1,12 +1,14 @@
 //! What the app can tidy up on the PC, by area: things to turn off, remove or clean up, each with what happens, what
 //! it brings, what it costs and the way back, so the window can say all of it before anything is done.
 
-use crate::{cleanup, firewall, options};
+use crate::{cleanup, firewall, old_updates, options};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Area {
     /// What piles up by itself, for the checklist's Free up space.
     Space,
+    /// What Windows' updates left behind, for the same step.
+    Windows,
     /// Big folders to look through, only in the developer build.
     Folders,
     Privacy,
@@ -15,17 +17,17 @@ pub enum Area {
 }
 
 impl Area {
-    pub const ALL: [Area; 4] = [Area::Space, Area::Folders, Area::Privacy, Area::Firewall];
+    pub const ALL: [Area; 5] = [Area::Space, Area::Windows, Area::Folders, Area::Privacy, Area::Firewall];
 
     pub fn title(self) -> &'static str {
         match self {
             Area::Folders => "Big folders",
             Area::Privacy => "Privacy",
-            Area::Space | Area::Firewall => "",
+            Area::Space | Area::Windows | Area::Firewall => "",
         }
     }
 
-    /// What the area's page says at the top. Space and Firewall have none, only their step on the checklist.
+    /// What the area's page says at the top. The checklist's areas have none, only their step.
     pub fn intro(self) -> &'static str {
         match self {
             Area::Folders => {
@@ -36,7 +38,7 @@ impl Area {
                 "What Windows notes down about you or shows you unasked. These are the same switches as in Windows' \
                  Settings, for your account only."
             }
-            Area::Space | Area::Firewall => "",
+            Area::Space | Area::Windows | Area::Firewall => "",
         }
     }
 }
@@ -133,6 +135,7 @@ impl Item {
 pub fn look(area: Area) -> Result<Vec<Item>, String> {
     match area {
         Area::Space => Ok(cleanup::items()),
+        Area::Windows => Ok(old_updates::items()),
         Area::Folders => Ok(cleanup::big_folders()),
         Area::Privacy => Ok(options::items()),
         Area::Firewall => Ok(firewall::items()),
@@ -151,6 +154,7 @@ pub fn privacy_line(items: &[Item]) -> String {
 pub fn run(area: Area, items: &[Item], on: bool) -> Result<String, String> {
     match area {
         Area::Space => cleanup::run(items),
+        Area::Windows => old_updates::run(),
         // They are only opened.
         Area::Folders => Ok(String::new()),
         Area::Privacy => options::run(items, on),
