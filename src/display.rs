@@ -111,8 +111,11 @@ pub fn set_rate(id: &str, rate: u32, lasting: bool) -> io::Result<()> {
     if find_one(id).is_ok_and(|now| size(&now) == size(&before) && now.display.now.abs_diff(rate) <= 1) {
         return Ok(());
     }
-    change(&before, before.display.now, lasting)?;
-    Err(io::Error::other(format!("{} can't do {rate} Hz at this resolution.", before.display.name)))
+    let refused = format!("{} can't do {rate} Hz at this resolution.", before.display.name);
+    Err(io::Error::other(match change(&before, before.display.now, lasting) {
+        Ok(()) => refused,
+        Err(error) => format!("{refused} It didn't go back either: {error}"),
+    }))
 }
 
 /// Where a sandbox keeps the rate the monitor would have.
