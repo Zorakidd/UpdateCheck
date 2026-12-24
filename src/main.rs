@@ -22,6 +22,7 @@ mod http;
 mod machine;
 mod night_light;
 mod nvidia;
+mod onedrive;
 mod options;
 mod pcinfo;
 mod pending;

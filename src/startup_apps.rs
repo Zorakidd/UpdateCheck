@@ -124,6 +124,11 @@ pub fn approval(on: bool, now: SystemTime) -> [u8; 12] {
     bytes
 }
 
+/// Whether someone of this account is signed in to OneDrive.
+pub fn onedrive_signed_in() -> bool {
+    onedrive_in_use(&windows())
+}
+
 /// Whether OneDrive is signed in, so files may be in it that only it can open. Then it stays as it is.
 fn onedrive_in_use(places: &Places) -> bool {
     let accounts = &places.accounts;

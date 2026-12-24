@@ -24,7 +24,7 @@ use crate::changes::{self, Set};
 use crate::provisioned::{self, Package};
 use crate::services::{self, Part};
 use crate::system::{self, Hive};
-use crate::{applog, sandbox, startup_apps};
+use crate::{applog, onedrive, sandbox, startup_apps};
 
 /// An app on the list, by the name of its package.
 pub struct Known {
@@ -322,6 +322,8 @@ enum Removal {
     TurnOff { switch: Switch, startup: Vec<&'static str> },
     /// It belongs to the whole PC, so an administrator turns it off or removes it, with the others chosen.
     Pc(Part),
+    /// Its own uninstaller removes it.
+    OneDrive,
     /// Apps this account doesn't have, but every new one gets, by their families and what they are called.
     NewAccounts { families: Vec<String>, names: Vec<String> },
 }
@@ -337,6 +339,19 @@ impl App {
             merged: Vec::new(),
             spare: false,
             removal: Removal::Pc(part),
+        }
+    }
+
+    /// The entry for OneDrive, where nobody is signed in to it.
+    pub fn onedrive() -> App {
+        App {
+            name: onedrive::NAME.to_owned(),
+            note: "Nobody is signed in to it, so it only starts with Windows.".to_owned(),
+            recommended: true,
+            package: onedrive::NAME.to_owned(),
+            merged: Vec::new(),
+            spare: false,
+            removal: Removal::OneDrive,
         }
     }
 
@@ -387,7 +402,7 @@ impl App {
     /// Whether the app is turned off rather than removed.
     pub fn turns_off(&self) -> bool {
         match self.removal {
-            Removal::Packages(_) | Removal::NewAccounts { .. } => false,
+            Removal::Packages(_) | Removal::OneDrive | Removal::NewAccounts { .. } => false,
             Removal::TurnOff { .. } => true,
             Removal::Pc(part) => part.turns_off(),
         }
@@ -397,7 +412,7 @@ impl App {
     pub fn switch(&self) -> Option<Switch> {
         match self.removal {
             Removal::TurnOff { switch, .. } => Some(switch),
-            Removal::Packages(_) | Removal::Pc(_) | Removal::NewAccounts { .. } => None,
+            _ => None,
         }
     }
 
@@ -405,7 +420,7 @@ impl App {
     pub fn part(&self) -> Option<Part> {
         match self.removal {
             Removal::Pc(part) => Some(part),
-            Removal::Packages(_) | Removal::TurnOff { .. } | Removal::NewAccounts { .. } => None,
+            _ => None,
         }
     }
 
@@ -435,6 +450,11 @@ impl App {
     /// Whether it is an app's packages, which are uninstalled.
     pub fn is_package(&self) -> bool {
         matches!(self.removal, Removal::Packages(_))
+    }
+
+    /// Whether it is OneDrive, which its own uninstaller removes.
+    pub fn is_onedrive(&self) -> bool {
+        matches!(self.removal, Removal::OneDrive)
     }
 
     /// Whether Microsoft gave the app up, so that the Microsoft Store may no longer have it.
@@ -608,6 +628,9 @@ pub fn scan() -> Result<Scan, String> {
             Some((false, _)) => resume_off |= switch == Switch::Resume,
             None => {}
         }
+    }
+    if onedrive::is_removable() {
+        apps.push(App::onedrive());
     }
     let mut pc_leaving = Vec::new();
     for (part, state) in services::scan() {
@@ -1184,6 +1207,7 @@ pub fn remove_all(apps: &[App], progress: impl Fn(usize)) -> Vec<Outcome> {
                 .parts
                 .next()
                 .unwrap_or_else(|| Outcome::NotRemoved("Windows stopped before it got to it.".to_owned())),
+            (_, Removal::OneDrive) => onedrive::remove(),
             (_, Removal::NewAccounts { families, .. }) => pc.get_or_insert_with(change_pc).for_new(families),
             (Ok(manager), Removal::Packages(families)) => {
                 let for_new = app.spare.then(|| pc.get_or_insert_with(change_pc).for_new(families));
@@ -1470,8 +1494,8 @@ pub fn installed_families() -> Vec<String> {
     families
 }
 
-/// The apps on the PC that only Settings can remove: Edge where Windows allows it, OneDrive and the
-/// desktop programs hardly anyone needs.
+/// The apps on the PC that only Settings can remove: Edge where Windows allows it, OneDrive while it is in use or
+/// installed for the whole PC, and the desktop programs hardly anyone needs.
 pub fn guides() -> Vec<Guide> {
     let mut guides = Vec::new();
     let edge = [(Hive::LocalMachine, UNINSTALL_32), (Hive::LocalMachine, UNINSTALL), (Hive::CurrentUser, UNINSTALL)]
@@ -1491,10 +1515,10 @@ pub fn guides() -> Vec<Guide> {
         [(Hive::CurrentUser, UNINSTALL), (Hive::LocalMachine, UNINSTALL), (Hive::LocalMachine, UNINSTALL_32)]
             .iter()
             .any(|(hive, key)| system::reg_key_exists(*hive, &format!(r"{key}\OneDriveSetup.exe")));
-    if onedrive {
+    if onedrive && !onedrive::is_removable() {
         guides.push(Guide {
-            name: "Microsoft OneDrive".to_owned(),
-            steps: steps("Microsoft OneDrive"),
+            name: onedrive::NAME.to_owned(),
+            steps: steps(onedrive::NAME),
             note: "Files that are only online then aren't on this PC, but they stay safe on onedrive.com.",
         });
     }

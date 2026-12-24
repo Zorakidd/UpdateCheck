@@ -1690,6 +1690,13 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 notes.push(
                     "Startup apps stay installed and still open when you start them. The end of the Apps tab turns \
                      them on again."
+            if apps.iter().any(apps::App::is_onedrive) {
+                notes.push(
+                    "OneDrive goes with its own uninstaller, for your account only. Files in your OneDrive folder \
+                     stay, and you can install it again from Microsoft's website."
+                        .to_owned(),
+                );
+            }
                         .to_owned(),
                 );
             }
@@ -2018,6 +2025,17 @@ mod tests {
         let part = |key: &str| apps::App::of_part(Part::all().find(|part| part.key() == key).unwrap());
         let text = dialog_text(&Dialog::RemoveApps(vec![part("DiagTrack")]), &settings);
         assert_eq!(text.title, "Turn off Telemetry?");
+    #[test]
+    fn removing_onedrive_says_that_files_stay() {
+        let text = dialog_text(&Dialog::RemoveApps(vec![apps::App::onedrive()]), &state::Settings::default());
+        assert_eq!(text.title, "Remove Microsoft OneDrive?");
+        assert_eq!(text.buttons[0].0, "Remove");
+        // Neither the Microsoft Store nor an administrator has anything to do with it.
+        let notes = "OneDrive goes with its own uninstaller, for your account only. Files in your OneDrive folder \
+                     stay, and you can install it again from Microsoft's website.";
+        assert_eq!(text.body, format!("\u{2022} Microsoft OneDrive\n\n{notes}"));
+    }
+
         assert_eq!(text.buttons[0].0, "Turn off");
         let notes = "Telemetry is for every account on this PC, so Windows asks once for administrator rights. Undo \
                      under Settings > Changes turns Telemetry on again.";
