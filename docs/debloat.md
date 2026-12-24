@@ -1,6 +1,6 @@
 # Debloat: research and status
 
-As of 23 December 2026. The app list in `src/apps.rs` was compared with:
+As of 24 December 2026. The app list in `src/apps.rs` was compared with:
 
 - [Win11Debloat](https://github.com/Raphire/Win11Debloat) (`Config/Apps.json`, 162 apps, plus `Features.json` and the reg files)
 - [WinUtil](https://github.com/ChrisTitusTech/winutil) (`config/tweaks.json`)
@@ -80,6 +80,10 @@ The installed packages and the services were also checked on a Windows 11 Pro 26
 - Microsoft's games other than Solitaire, Microsoft Rewards, Evernote, One Calendar, AccuWeather and Sony's players.
 - Microsoft To Do stays here until it [ends on June 30, 2027](https://support.microsoft.com/en-us/planner/to-do-to-planner).
 
+### OneDrive
+
+`src/onedrive.rs`. WinUtil and Settings both run Microsoft's `OneDriveSetup.exe /uninstall`, and so does the app. It is only offered while nobody is signed in and Desktop, Documents and Pictures aren't kept in OneDrive. Otherwise the guide for Settings stays.
+
 ### `PROGRAMS` (step-by-step guide for Settings)
 
 Desktop programs, found by the start of their name. The name has to go on with a new word, so "Skype for Business" isn't taken for Skype, nor "DriverUpdater" for DriverUpdate.
@@ -156,6 +160,10 @@ Turning on sets each service back to how Windows ships it and starts it again, a
 - When the administrator rights are declined, the app still goes from the signed-in account.
 - For the signed-in account it changes nothing else: since Windows 10 version 1703 a feature update doesn't bring back an app that was uninstalled there.
 
+### Old Windows updates
+
+`src/old_updates.rs`, the button "Clean up Windows" under Free up space. Windows' own task removes replaced versions of its files only after 30 days and stops after an hour; [`/StartComponentCleanup`](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder) does it at once. The size isn't known beforehand, so the result says how much room it made.
+
 ## Still open: needs administrator rights (one UAC prompt, like Clear DNS cache)
 
 ### Services
@@ -208,6 +216,11 @@ Don't turn off **Microsoft Compatibility Appraiser**. Windows Update uses its da
 |---|---|
 | PC makers' tools: MSI Center, Lenovo Vantage (`E046963F.LenovoCompanion`), MyASUS, Dell SupportAssist, HP Support Assistant, OMEN Gaming Hub | They deliver drivers, BIOS updates, and fan and battery settings. |
 | The system package `MicrosoftWindows.Client.CoreAI` | Removing it, as WinUtil does, changes Windows itself. |
+| `Microsoft.Windows.Photos` | Most people open their pictures with it. WinUtil removes it. |
+| Other services WinUtil changes: `CscService`, `StorSvc`, `SharedAccess`, `WerSvc`, `WSearch` | Most only start when something needs them, so turning them off saves nothing. Search in Start and File Explorer needs `WSearch`. |
+| Hibernation, background apps, `DisableWpbtExecution` (programs PC makers put into the BIOS) | They cost something in daily use, or only matter on a few PCs. |
+| Reserved storage | Windows needs the room for its next big update, and it would have to be turned on again before. |
+| `/ResetBase` when cleaning up after updates | Installed updates could no longer be uninstalled. |
 | Frameworks and extensions: `Microsoft.Advertising.Xaml`, VCLibs, the codec extensions (AV1, HEVC, HEIF and others) | Other apps need them. |
 | Bought games, such as `Microsoft.MinecraftUWP` and the Minecraft Launcher (`Microsoft.4297127D64EC6`) | They were bought. |
 | Dolby Access, Realtek Audio Console, NVIDIA Control Panel | They come with the drivers. |

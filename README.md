@@ -76,7 +76,9 @@ so you see at a glance which steps matter this week.
   what Windows needs to install a new version of itself. **Clean up** deletes the temporary files that haven't changed
   for a day, crash reports and VS Code's extension downloads older than a week, and what Spotify kept from playing.
   It lists all of it and asks first. Songs you downloaded in Spotify stay, and so do files an app still has open and
-  the graphics that games prepare to start faster.
+  the graphics that games prepare to start faster. **Clean up Windows** deletes the old versions of Windows' own files
+  that updates replaced, and what is older than a week in Windows' Temp folders. It needs administrator rights, can
+  take several minutes, and isn't offered again for a month.
 - **Firewall** counts the removed programs that Windows still lets through. **Clean up** names them and takes their
   rules away. Everything that is still there stays allowed.
 - The counts are looked up again when you come back to the window after installing something. Desktop
@@ -109,6 +111,8 @@ so you see at a glance which steps matter this week.
   removed. Ticking it turns it off for your account, as its switch in Settings does, and ends
   `CrossDeviceResume.exe`. Windows starts that again at every sign-in anyway, so the app ends it each time it
   starts with Windows.
+- **OneDrive** can be removed while nobody is signed in to it and none of your folders is kept in it. It goes with
+  Microsoft's own uninstaller, for your account only. Files in the OneDrive folder stay.
 - **Startup apps** lists which of Discord, Steam, Spotify, Ubisoft Connect, OneDrive, Microsoft Teams and
   Microsoft Edge start with Windows, which makes signing in slower. Ticking it turns them off at startup, as
   Task Manager does: they stay installed and still open when you start them. OneDrive is left alone while
@@ -124,7 +128,7 @@ so you see at a glance which steps matter this week.
   the next restart. Windows Features or Optional features in Windows installs them again, as the question says.
   **Apps for new accounts** are those you don't have but Windows would install in every new account. Printing, search, Wi-Fi and the Xbox services are never offered.
 - Some programs can only be removed in Windows' Settings, so the tab tells you step by step how:
-  - Microsoft Edge (where Windows allows it, in the European Economic Area) and OneDrive
+  - Microsoft Edge (where Windows allows it, in the European Economic Area), and OneDrive while it is in use
   - trial software, and what Windows leaves behind, such as PC Health Check
   - programs their makers gave up, such as Flash Player, Silverlight, QuickTime, Skype and old versions of Java
   - programs that come along with other downloads and that Malwarebytes lists as unwanted, such as OneLaunch
@@ -278,6 +282,8 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   the old extras and the apps for new accounts. Undo sets each service back to how it was, starts it if it
   starts with Windows, and turns the tasks on again. **Clean up** under Free up space leaves `%TEMP%` alone
   unless it is a folder named `Temp` or `Tmp`, or one inside it, and also deletes the folders that become empty.
+  OneDrive goes with the `UninstallString` it registered under `HKCU\...\CurrentVersion\Uninstall\OneDriveSetup.exe`,
+  and only if that is its own `OneDriveSetup.exe /uninstall` below `%LOCALAPPDATA%\Microsoft\OneDrive`.
   On **Set up**, dark mode sets `AppsUseLightTheme` and `SystemUsesLightTheme` in
   `HKCU\...\CurrentVersion\Themes\Personalize` to `0`, the search label `SearchboxTaskbarMode` in
   `HKCU\...\CurrentVersion\Search` to `3`, and Task view `ShowTaskViewButton` in
@@ -319,7 +325,10 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   these folders, and leaves files alone that a program has open. The shader caches of games and graphics drivers are
   never deleted, as games then take longer to start. The developer build also lists folders of 500 MB and more that
   only you can judge, such as Downloads, CurseForge or AI models, with their size and an **Open** button. It never
-  deletes anything in those.
+  deletes anything in those. **Clean up Windows** runs `Dism.exe /Online /Cleanup-Image /StartComponentCleanup` as
+  administrator, without `/ResetBase`, and then deletes the files right in `C:\Windows\Temp` and
+  `C:\Windows\SystemTemp` that were made and last changed more than a week ago. It leaves the folders in there alone, as
+  any account may put a link there.
 - **Privacy page.** For the signed-in user, with the values Windows' Settings writes, never a policy, and
   only after a preview of what happens, what it brings and what is lost: `RestrictImplicitTextCollection`,
   `RestrictImplicitInkCollection` and `TrainedDataStore\HarvestContacts` in
@@ -327,7 +336,8 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   `HKCU\Software\Microsoft\Personalization\Settings` (typing and inking), `Start_TrackProgs` in
   `...\Explorer\Advanced` (app launches), `NumberOfSIUFInPeriod` and `PeriodInNanoSeconds` in
   `HKCU\Software\Microsoft\Siuf\Rules` (feedback requests), `IsDynamicSearchBoxEnabled` in
-  `...\CurrentVersion\SearchSettings` (search highlights) and `HasAccepted` in
+  `...\CurrentVersion\SearchSettings` (search highlights), `IsWebSuggestionsEnabled` and `IsGlobalWebSearchProviderToggleEnabled` in the same key with
+  `BingSearchEnabled` in `...\CurrentVersion\Search` (web results in search) and `HasAccepted` in
   `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy` (online speech recognition).
 - **Firewall.** Reads the rules in
   `HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules` and lists those
