@@ -39,6 +39,9 @@ so you see at a glance which steps matter this week.
 - **Tidies up.** Clears out temporary files, old crash reports and Spotify's cache, and what removed programs left
   in the firewall. Shows what Windows notes down about you, each with a switch. Before anything is done it says
   what happens, what it brings and what you lose, and all but deleted files can be brought back.
+- **Tries not to slow your PC down.** Tweak collections such as [WinUtil](https://github.com/ChrisTitusTech/winutil)
+  also have switches that can make a PC slower, for example one for the search index, after which searching takes
+  much longer. Update Check leaves such switches out.
 - **Sets up a new PC** (beta). The drivers for your hardware, dark mode and a tidier taskbar in one click
   each, the usual apps installed with winget, and what to set in Settings and in your apps, ticked off once.
 - **Knows your PC.** Maker and model, processor, memory, graphics, drives, Windows version, BIOS, Secure
