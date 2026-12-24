@@ -28,10 +28,12 @@ const RESTART_PENDING: u32 = 0x800F_0806;
 ///
 /// Every account may put files into Windows' Temp folder, and even turn an empty folder in it into a link to some
 /// other place, so an administrator following it would delete there. So only the files right in the Temp folders go,
-/// never what is in folders of theirs. The open file keeps the Temp folder itself from being empty meanwhile.
+/// never what is in folders of theirs. The open file keeps the Temp folder itself from being empty meanwhile. They
+/// stay if DISM fails, as the app then says that nothing was cleaned up.
 const WORK: &str = "$w=[Environment]::GetFolderPath('Windows');\
     & ($w+'\\System32\\Dism.exe') /Online /NoRestart /Quiet /Cleanup-Image /StartComponentCleanup|Out-Null;\
-    $c=$LASTEXITCODE;if($null -eq $c){$c=2};$o=[DateTime]::UtcNow.AddDays(-7);\
+    $c=$LASTEXITCODE;if($null -eq $c){$c=2};if($c -ne 0 -and $c -ne 3010){exit $c};\
+    $o=[DateTime]::UtcNow.AddDays(-7);\
     foreach($p in ($w+'\\Temp'),($w+'\\SystemTemp')){$g=$null;try{\
     $g=[IO.File]::Create(($p+'\\'+[Guid]::NewGuid()),1,[IO.FileOptions]::DeleteOnClose);\
     if([IO.File]::GetAttributes($p) -band 1024){continue};\
@@ -231,6 +233,17 @@ mod tests {
         assert_eq!(fs::read_dir(inside("SystemTemp")).unwrap().count(), 0);
     }
 
+    #[test]
+    fn nothing_goes_if_dism_fails() {
+        let windows = crate::state::tests::temp_dir("old-updates-failed");
+        fs::create_dir_all(windows.join("Temp")).unwrap();
+        aged(&windows.join(r"Temp\old.log"), 30);
+        // DISM's answer comes back whole, however it looks as a signed number.
+        let (code, said) = run(&windows, "cmd /c exit -2146498554");
+        assert_eq!((code.map(|code| code as u32), said.trim()), (Some(RESTART_PENDING), ""));
+        assert!(windows.join(r"Temp\old.log").exists());
+    }
+
     /// A Temp folder that is a link to somewhere else stays as it is, as does one that isn't there.
     #[test]
     fn a_link_in_place_of_a_temp_folder_is_left_alone() {
@@ -242,9 +255,8 @@ mod tests {
         let args = ["/c", "mklink", "/J", link.to_str().unwrap(), elsewhere.to_str().unwrap()];
         system::run_hidden(&system::system32("cmd.exe"), &args, Duration::from_secs(10)).unwrap();
         assert!(link.join("old.log").exists());
-        // DISM's answer comes back whole, however it looks as a signed number.
-        let (code, said) = run(&windows, "cmd /c exit -2146498554");
-        assert_eq!((code.map(|code| code as u32), said.trim()), (Some(RESTART_PENDING), ""));
+        let (code, said) = run(&windows, "cmd /c exit 0");
+        assert_eq!((code, said.trim()), (Some(0), ""));
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
         fs::remove_dir(&link).unwrap();
     }
