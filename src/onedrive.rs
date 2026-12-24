@@ -61,10 +61,16 @@ fn program(command: &str, programs: &Path) -> Option<PathBuf> {
     (own && matches!(arguments[..], ["/uninstall"] | ["/uninstall", "/removeonedrive"])).then_some(path)
 }
 
-/// Whether someone is signed in, or folders of this account are kept in it.
+/// The folder it keeps files in, which stays noted after signing out.
+fn own_folder() -> Option<PathBuf> {
+    system::reg_string(Hive::CurrentUser, VARIABLES, VARIABLE).map(PathBuf::from)
+}
+
+/// Whether someone is signed in, files are left in its folder, or folders of this account are kept in it.
 fn in_use() -> bool {
     let folders = [FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Pictures];
     startup_apps::onedrive_signed_in()
+        || own_folder().is_some_and(|folder| folder.is_absolute() && holds_files(&folder))
         || folders.iter().filter_map(system::known_folder).any(|folder| is_kept_in_onedrive(&folder))
 }
 
@@ -85,7 +91,7 @@ pub fn remove() -> Outcome {
     }
     let Some(uninstaller) = uninstaller() else { return Outcome::AlreadyGone };
     if in_use() {
-        return Outcome::NotRemoved("Someone signed in to OneDrive in the meantime, so it stays.".to_owned());
+        return Outcome::NotRemoved("OneDrive is in use or has files in its folder, so it stays.".to_owned());
     }
     // Without /removeonedrive, which only takes the sync away and keeps OneDrive's Photos app and 740 MB of files.
     match system::run_hidden(&uninstaller, &["/uninstall"], LIMIT) {
@@ -108,8 +114,7 @@ pub fn remove() -> Outcome {
     if let Some((programs, data)) = programs().zip(system::known_folder(&FOLDERID_LocalAppData)) {
         clear_programs(&programs, &data.join("Temp"));
     }
-    let folder = system::reg_string(Hive::CurrentUser, VARIABLES, VARIABLE).map(PathBuf::from);
-    if folder.is_some_and(|folder| clear_folder(&folder)) {
+    if own_folder().is_some_and(|folder| clear_folder(&folder)) {
         match system::delete_reg_value(Hive::CurrentUser, VARIABLES, VARIABLE) {
             Ok(()) => setup::announce_variables(),
             Err(error) => applog::warning("onedrive", format!("The variable stays: {error}")),
