@@ -1087,6 +1087,23 @@ fn runs_winget(action: &str) -> bool {
     })
 }
 
+/// A program's path the way cmd takes it in a console of Windows' own, which drops the quotes around one without
+/// spaces, so what means something to cmd is marked in it instead.
+pub fn console_path(path: &Path) -> String {
+    let path = path.display().to_string();
+    if path.contains(' ') {
+        return format!("\"{path}\"");
+    }
+    let mut marked = String::with_capacity(path.len());
+    for char in path.chars() {
+        if "&^(),;=".contains(char) {
+            marked.push('^');
+        }
+        marked.push(char);
+    }
+    marked
+}
+
 /// Do what a step's Open button promises: open a web address, settings page, file or folder, or else run the
 /// action as a command in a console window that stays open, so its output can be read. Returns that console,
 /// so the window can tell when it has been closed.
@@ -1454,6 +1471,31 @@ mod tests {
             r#"title Install apps & "C:\Users\Jo Do\WindowsApps\winget.exe" install --id Valve.Steam"#
         ));
         assert!(!runs_winget("ping 127.0.0.1") && !runs_winget("notepad winget.txt"));
+    }
+
+    #[test]
+    fn a_console_of_windows_own_finds_a_program_in_any_folder() {
+        assert_eq!(console_path(Path::new(r"C:\Jo\winget.exe")), r"C:\Jo\winget.exe");
+        assert!(runs_winget(&console_path(Path::new(r"C:\A&B\winget.exe"))));
+        let root = crate::state::tests::temp_dir("console-path");
+        for name in ["Jo", "A&B", "A&B (C)", "A^B,(C);D=E"] {
+            let folder = root.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let program = folder.join("winget.cmd");
+            std::fs::write(&program, "@echo %1>\"%~dp0ran.txt\"\r\n").unwrap();
+            // Without a window. It wants to read from something, too.
+            let line =
+                format!("--headless {} /c title Test & {} it", system32("cmd.exe").display(), console_path(&program));
+            let mut host = Command::new(system32("conhost.exe"));
+            host.raw_arg(line).stdin(Stdio::piped()).stdout(Stdio::piped());
+            let mut host = host.spawn().unwrap();
+            // It ends early once there is nothing more to read.
+            let input = host.stdin.take();
+            host.wait_with_output().unwrap();
+            drop(input);
+            let ran = std::fs::read_to_string(folder.join("ran.txt"));
+            assert_eq!(ran.unwrap_or_default().trim(), "it", "{name}");
+        }
     }
 
     /// A copy of ping under a name of its own, so that nothing else running is touched.

@@ -729,7 +729,7 @@ pub fn has_vendor(devices: &[String], vendor: &str) -> bool {
 /// The command a console runs to install the packages one after another, with winget by its full path. Without
 /// winget, cmd says that it doesn't know the command, which is the truth.
 pub fn install_command(packages: &[String]) -> String {
-    let winget = system::winget().map_or_else(|| "winget".to_owned(), |path| format!("\"{}\"", path.display()));
+    let winget = system::winget().map_or_else(|| "winget".to_owned(), |path| system::console_path(&path));
     let mut parts = vec!["title Install apps".to_owned()];
     for package in packages {
         parts.push(format!(
@@ -1094,7 +1094,7 @@ mod tests {
         let winget = match system::winget() {
             Some(path) => {
                 assert!(path.is_absolute());
-                format!("& \"{}\" install --id ", path.display())
+                format!("& {} install --id ", system::console_path(&path))
             }
             None => "& winget install --id ".to_owned(),
         };
