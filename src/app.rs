@@ -1336,7 +1336,10 @@ impl App {
                     .inner_margin(Margin::symmetric(16, 10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(text).font(ui::regular(13.0)).color(p.bg));
+                            // A step's title can be longer than the window is wide.
+                            let beside = ui::button_size(ui, "Undo", Look::Secondary).x + 12.0 + 32.0 + 2.0 * 16.0;
+                            let room = ctx.content_rect().width() - beside - 2.0 * ui.spacing().item_spacing.x;
+                            ui.label(ui.painter().layout(text, ui::regular(13.0), p.bg, room.max(100.0)));
                             ui.add_space(12.0);
                             if ui::button(ui, "Undo", Look::Secondary).on_hover_text("Ctrl+Z").clicked() {
                                 self.actions.push(Action::Undo);
