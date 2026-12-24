@@ -233,7 +233,8 @@ const PARTS: [Spec; 15] = [
     Spec {
         key: "StepsRecorder",
         name: "Steps Recorder",
-        note: "Records your clicks as a series of pictures. Microsoft has given it up; the Snipping Tool records the screen.",
+        note: "Records your clicks as a series of pictures. Microsoft has given it up; the Snipping Tool records the \
+               screen.",
         recommended: false,
         only: Only::Any,
         services: &[],
@@ -247,7 +248,8 @@ const PARTS: [Spec; 15] = [
     Spec {
         key: "WindowsMediaPlayer",
         name: "Windows Media Player Legacy",
-        note: "The old player beside today's Media Player. Keep it if you burn CDs with it; a few old programs play their videos through it.",
+        note: "The old player beside today's Media Player. Keep it if you burn CDs with it; a few old programs play \
+               their videos through it.",
         recommended: false,
         only: Only::Any,
         services: &[],
@@ -261,7 +263,8 @@ const PARTS: [Spec; 15] = [
     Spec {
         key: "InternetExplorer",
         name: "Internet Explorer 11",
-        note: "Retired by Microsoft and replaced by Edge. Keep it if you open old company sites in Edge's Internet Explorer mode, which needs it.",
+        note: "Retired by Microsoft and replaced by Edge. Keep it if you open old company sites in Edge's Internet \
+               Explorer mode, which needs it.",
         recommended: false,
         only: Only::Windows10,
         services: &[],
@@ -275,7 +278,8 @@ const PARTS: [Spec; 15] = [
     Spec {
         key: "WordPad",
         name: "WordPad",
-        note: "The old text editor, which Microsoft has given up. Keep it if you write with it, or have nothing else that opens .rtf files.",
+        note: "The old text editor, which Microsoft has given up. Keep it if you write with it, or have nothing else \
+               that opens .rtf files.",
         recommended: false,
         only: Only::Any,
         services: &[],
@@ -289,7 +293,8 @@ const PARTS: [Spec; 15] = [
     Spec {
         key: "PowerShellV2",
         name: "PowerShell 2.0",
-        note: "The version from 2009, without the protections of today's. Newer versions of Windows come without it. The PowerShell you use stays.",
+        note: "The version from 2009, without the protections of today's. Newer versions of Windows come without it. \
+               The PowerShell you use stays.",
         recommended: true,
         only: Only::Any,
         services: &[],
@@ -303,7 +308,8 @@ const PARTS: [Spec; 15] = [
     Spec {
         key: "SMB1Protocol",
         name: "SMB 1.0",
-        note: "The first kind of Windows file sharing, which viruses such as WannaCry spread through. Only very old network drives, routers and scanners still need it.",
+        note: "The first kind of Windows file sharing, which viruses such as WannaCry spread through. Only very old \
+               network drives, routers and scanners still need it.",
         recommended: false,
         only: Only::Any,
         services: &[],
