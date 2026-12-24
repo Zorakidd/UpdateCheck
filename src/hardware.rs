@@ -429,6 +429,13 @@ pub struct Volume {
     pub space: Option<(u64, u64)>,
 }
 
+impl Volume {
+    /// Its drive letter, such as "E:".
+    pub fn letter(&self) -> Option<&str> {
+        self.paths.iter().find(|path| path.len() == 3 && path.ends_with(":\\")).map(|path| &path[..2])
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Disk {
     /// The number Disk Management shows, as in "Disk 1".

@@ -271,8 +271,9 @@ const EXIT_READ_ONLY: u32 = 4;
 const EXIT_ERASED: u32 = 5;
 
 /// The PowerShell script that erases the drive and sets it up again. Before it touches anything, it checks
-/// again that the disk is still the USB drive or memory card that was picked, by its number, bus, exact size
-/// and serial number, and that neither Windows nor a protected drive letter is on it. Any error message goes to
+/// again that the disk is still the USB drive or memory card that was picked, by its number, bus, exact size,
+/// serial number and volume, and that neither Windows nor a protected drive letter is on it. Windows' question for
+/// administrator rights can stay open for long, with time to swap the card. Any error message goes to
 /// `message_file`, since a program run as administrator has no output this app can read. It is written as .NET
 /// does, which lets this app go on reading the file meanwhile; Set-Content wouldn't. The disk commands come from
 /// Windows' own modules only, as [`elevated::PREAMBLE`] says why.
@@ -296,6 +297,14 @@ pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[St
     } else {
         String::new()
     };
+    // One volume is enough to tell another card in the reader, and there is no room for more. Windows writes its
+    // number with eight digits, but nothing says it always will.
+    let volume = disk.volumes.iter().find_map(|volume| Some((volume.letter()?, volume.serial?)));
+    let volume = volume.map_or_else(String::new, |(letter, serial)| {
+        format!(
+            " -or (Get-CimInstance Win32_LogicalDisk -Filter 'Name=''{letter}''').VolumeSerialNumber -notmatch '^0*{serial:X}$'"
+        )
+    });
     let (style, mbr_type) = if disk.size > MBR_LIMIT {
         ("GPT", String::new())
     } else {
@@ -305,7 +314,7 @@ pub fn script(disk: &Disk, file_system: FileSystem, label: &str, protected: &[St
     let message_file = quote(&message_file.to_string_lossy());
     format!(
         "{preamble}$ErrorActionPreference='Stop';$n={number};$e={EXIT_FAILED};try{{$d=Get-Disk -Number $n;\
-         if($d.BusType -notin 'USB','SD','MMC' -or $d.Size -ne {size}{serial} -or $d.IsBoot -or $d.IsSystem{protected}){{exit {EXIT_CHANGED}}}\
+         if($d.BusType -notin 'USB','SD','MMC' -or $d.Size -ne {size}{serial} -or $d.IsBoot -or $d.IsSystem{protected}{volume}){{exit {EXIT_CHANGED}}}\
          if($d.IsReadOnly){{try{{Set-Disk -Number $n -IsReadOnly $false}}catch{{}};if((Get-Disk -Number $n).IsReadOnly){{exit {EXIT_READ_ONLY}}}}}\
          if($d.IsOffline){{Set-Disk -Number $n -IsOffline $false}}\
          $e={EXIT_ERASED};if($d.PartitionStyle -ne 'RAW'){{Clear-Disk -Number $n -RemoveData -RemoveOEM -Confirm:$false}}\
@@ -558,9 +567,24 @@ mod tests {
         let text = script_for("4C530001 12'3");
         let check = text.find("((-split $d.SerialNumber) -join ' ') -ne '4C530001 12''3')").unwrap();
         assert!(check < text.find("{exit 3}").unwrap());
-        assert!(!script_for("").contains("SerialNumber"));
-        assert!(!script_for("AB\"CD").contains("SerialNumber"));
-        assert!(!script_for("AB\u{fffd}CD").contains("SerialNumber"));
+        assert!(!script_for("").contains("$d.SerialNumber"));
+        assert!(!script_for("AB\"CD").contains("$d.SerialNumber"));
+        assert!(!script_for("AB\u{fffd}CD").contains("$d.SerialNumber"));
+    }
+
+    #[test]
+    fn the_script_checks_the_volume_again_where_there_is_one() {
+        let script_for = |disk: &Disk| script(disk, FileSystem::ExFat, "", &["C:".to_owned()], Path::new("m.txt"));
+        let text = script_for(&stick("E:"));
+        let check = text.find("-Filter 'Name=''E:''').VolumeSerialNumber -notmatch '^0*1234ABCD$'").unwrap();
+        assert!(check < text.find("{exit 3}").unwrap());
+        // The first with a letter and a number of its own.
+        let mut disk = stick("E:");
+        disk.volumes.insert(0, Volume { serial: None, ..disk.volumes[0].clone() });
+        disk.volumes.insert(0, Volume { paths: vec![r"C:\Card\".to_owned()], ..disk.volumes[1].clone() });
+        assert_eq!(script_for(&disk), text);
+        disk.volumes.truncate(2);
+        assert!(!script_for(&disk).contains("VolumeSerialNumber"));
     }
 
     #[test]
@@ -639,6 +663,8 @@ mod dry_run {
         $global:style = $env:STYLE
         function Note($what) { [IO.File]::AppendAllText($env:NOTES, $what + ' ') }
         function Get-Partition { }
+        function Get-CimInstance($ClassName, $Filter) {
+            if ($Filter -eq 'Name=''E:''') { [pscustomobject]@{ VolumeSerialNumber = $env:VOLUME } } }
         function Get-Disk($Number) {
             [pscustomobject]@{ BusType = 'USB'; Size = 1000000; PartitionStyle = $global:style; IsBoot = $false
                 IsSystem = $false; IsReadOnly = $false; IsOffline = $false; SerialNumber = '' }
@@ -662,9 +688,17 @@ mod dry_run {
             process { Note 'letter' } }
     ";
 
+    /// The number of the volume on the played disk, as Windows writes it.
+    const VOLUME: &str = "0012ABCD";
+
     /// What the script does with a disk of partition style `style` that has the style `cleared` once it is erased,
     /// with its exit code and message. Nothing real is touched: not a disk of that number, nor as administrator.
     fn played(name: &str, style: &str, cleared: &str, fails: bool) -> (Option<i32>, String, String) {
+        played_with(VOLUME, name, style, cleared, fails)
+    }
+
+    /// The same with the volume `volume` in the drive by then.
+    fn played_with(volume: &str, name: &str, style: &str, cleared: &str, fails: bool) -> (Option<i32>, String, String) {
         let disk = crate::hardware::Disk {
             number: 63,
             model: "None".to_owned(),
@@ -673,7 +707,11 @@ mod dry_run {
             bus: crate::hardware::BUS_USB,
             removable_media: true,
             solid_state: None,
-            volumes: Vec::new(),
+            volumes: vec![crate::hardware::Volume {
+                paths: vec!["E:\\".to_owned()],
+                serial: Some(0x0012_ABCD),
+                ..Default::default()
+            }],
         };
         let folder = std::env::temp_dir().join(format!("UpdateCheck-test-usb-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -683,6 +721,7 @@ mod dry_run {
         let script = format!(". {};{script}", crate::elevated::quote(&commands.to_string_lossy()));
         let status = std::process::Command::new(crate::system::powershell())
             .raw_arg(crate::elevated::parameters(&script))
+            .env("VOLUME", volume)
             .env("STYLE", style)
             .env("CLEARED", cleared)
             .env("FAILS", if fails { "1" } else { "" })
@@ -705,6 +744,15 @@ mod dry_run {
         // External hard disks, and a drive without any partition table.
         assert_eq!(played("gone", "MBR", "RAW", false), done("clear initialize partition MBR format exFAT letter"));
         assert_eq!(played("raw", "RAW", "RAW", false), done("initialize partition MBR format exFAT letter"));
+    }
+
+    #[test]
+    fn a_card_swapped_while_windows_asks_is_left_alone() {
+        for (name, other) in [("swapped", "5678ABCD"), ("longer", "10012ABCD"), ("empty", "")] {
+            let changed = (Some(super::EXIT_CHANGED as i32), String::new(), String::new());
+            assert_eq!(played_with(other, name, "MBR", "MBR", false), changed, "{name}");
+        }
+        assert_eq!(played_with("12ABCD", "short", "MBR", "MBR", false).0, Some(super::EXIT_DONE as i32));
     }
 
     #[test]
