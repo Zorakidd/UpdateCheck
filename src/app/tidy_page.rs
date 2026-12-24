@@ -21,8 +21,8 @@ pub(super) struct TidyPage {
     found: HashMap<Area, Result<Vec<Item>, String>>,
     looking: HashMap<Area, Task<Result<Vec<Item>, String>>>,
     running: HashMap<Area, Task<Result<String, String>>>,
-    /// What the last thing done came to, shown where it was done.
-    result: Option<(Area, String)>,
+    /// What the last thing done in each area came to, shown there.
+    results: HashMap<Area, String>,
     /// What cleaning up had to leave, as programs had it open, which isn't offered again.
     left: u64,
     /// The items just cleaned up, of which the next look at the space says what is left.
@@ -31,7 +31,7 @@ pub(super) struct TidyPage {
 
 impl App {
     pub(super) fn area_visited(&mut self, area: Area) {
-        self.tidy.result = None;
+        self.tidy.results.remove(&area);
         self.look_at(area);
     }
 
@@ -57,7 +57,7 @@ impl App {
     pub(super) fn look_again(&mut self, areas: impl IntoIterator<Item = Area>) {
         for area in areas {
             // What was done there may be undone by now.
-            self.tidy.result.take_if(|(done, _)| *done == area);
+            self.tidy.results.remove(&area);
             if self.looked_at(area) {
                 // A look under way may have been before the change.
                 self.tidy.looking.remove(&area);
@@ -86,7 +86,7 @@ impl App {
 
     /// What the last thing done in the area came to.
     pub(super) fn tidied(&self, area: Area) -> Option<&str> {
-        self.tidy.result.as_ref().filter(|(done, _)| *done == area).map(|(_, text)| text.as_str())
+        self.tidy.results.get(&area).map(String::as_str)
     }
 
     /// What the checklist's button would clean up in the area. For space only if it is enough to be worth it, and
@@ -123,7 +123,7 @@ impl App {
 
     pub(super) fn start_tidying(&mut self, area: Area, items: Vec<Item>, on: bool) {
         if !self.tidy_waits(area) {
-            self.tidy.result = None;
+            self.tidy.results.remove(&area);
             if area == Area::Space {
                 self.tidy.cleaned = Some(items.iter().map(|item| item.id.clone()).collect());
             }
@@ -164,7 +164,9 @@ impl App {
                 continue;
             };
             match result.unwrap_or_else(|| Err("It stopped unexpectedly.".to_owned())) {
-                Ok(text) => self.tidy.result = Some((area, text)),
+                Ok(text) => {
+                    self.tidy.results.insert(area, text);
+                }
                 Err(error) => self.message("That didn't work", error),
             }
             if matches!(area, Area::Space | Area::Windows) {
