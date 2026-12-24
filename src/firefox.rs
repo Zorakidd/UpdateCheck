@@ -91,8 +91,8 @@ fn default_profiles(folder: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The profile used last, by when Firefox wrote its settings, and the program that opens it. An earlier Firefox may
-/// have left profiles behind.
+/// Of the profiles Firefox opens by itself, the one used last, by when it wrote its settings, and the program that
+/// opens it. An earlier Firefox may have left some behind. One picked by hand at each start doesn't count.
 fn profile(installs: &[Install]) -> Option<(PathBuf, Option<&PathBuf>)> {
     installs
         .iter()
