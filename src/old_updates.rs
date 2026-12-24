@@ -104,8 +104,10 @@ fn said(code: u32, freed: u64) -> Result<String, String> {
     match code {
         SUCCESS if freed < cleanup::WORTH_IT => Ok("Windows had nothing left to clean up.".to_owned()),
         RESTART_REQUIRED if freed < cleanup::WORTH_IT => Ok("The files go when the PC restarts.".to_owned()),
-        SUCCESS => Ok(format!("Freed {}.", system::size(freed))),
-        RESTART_REQUIRED => Ok(format!("Freed {}. The rest goes when the PC restarts.", system::size(freed))),
+        SUCCESS => Ok(format!("Freed {} of old Windows files.", system::size(freed))),
+        RESTART_REQUIRED => {
+            Ok(format!("Freed {} of old Windows files. The rest goes when the PC restarts.", system::size(freed)))
+        }
         RESTART_PENDING => {
             Err("Windows is waiting for a restart to finish an update. Restart the PC, then try again.".to_owned())
         }
@@ -140,7 +142,7 @@ mod tests {
 
     #[test]
     fn it_says_what_came_of_it() {
-        assert_eq!(said(SUCCESS, 3 << 30).unwrap(), format!("Freed {}.", system::size(3 << 30)));
+        assert_eq!(said(SUCCESS, 3 << 30).unwrap(), "Freed 3 GB of old Windows files.");
         assert_eq!(said(SUCCESS, 1000).unwrap(), "Windows had nothing left to clean up.");
         for freed in [0, 3 << 30] {
             assert!(said(RESTART_REQUIRED, freed).unwrap().ends_with("when the PC restarts."));
