@@ -760,13 +760,18 @@ pub struct Done {
 pub fn turn_off(parts: &[Part], spare: &[Package]) -> Done {
     let plans: Vec<Plan> = parts.iter().map(|part| Plan::of(*part)).collect();
     if spare.is_empty() && plans.iter().all(Plan::is_empty) {
-        return Done { parts: plans.iter().map(|_| Outcome::AlreadyGone).collect(), spare: Vec::new() };
+        return Done { parts: parts.iter().map(|part| nothing_to_do(*part)).collect(), spare: Vec::new() };
     }
     let keys: Vec<&str> = parts.iter().map(|part| part.key()).collect();
     let journal = changes::journal();
     let mut written = Vec::new();
     for (part, plan) in parts.iter().zip(&plans) {
         if plan.is_empty() {
+/// What happened to a part that something else turned off or removed in the meantime.
+fn nothing_to_do(part: Part) -> Outcome {
+    if part.turns_off() { Outcome::TurnedOff } else { Outcome::AlreadyGone }
+}
+
             written.push(None);
             continue;
         }
@@ -790,7 +795,10 @@ pub fn turn_off(parts: &[Part], spare: &[Package]) -> Done {
     // DISM can take minutes for a feature, and is called for each one by itself.
     let dism = spare.len() + plans.iter().filter(|plan| plan.feature.is_some()).count();
     let ran = run(&plans, spare, Duration::from_secs(600 + 60 * dism as u64));
-    let outcomes = outcomes(&plans, &ran, spare.len(), dism_runs());
+    let mut outcomes = outcomes(&plans, &ran, spare.len(), dism_runs());
+    for (part, outcome) in parts.iter().zip(&mut outcomes).filter(|(_, outcome)| **outcome == Outcome::AlreadyGone) {
+        *outcome = nothing_to_do(*part);
+    }
     let left = if spare.is_empty() { Vec::new() } else { provisioned::list() };
     for (((part, plan), outcome), id) in parts.iter().zip(&plans).zip(&outcomes).zip(written) {
         let Some(id) = id else { continue };
@@ -967,6 +975,12 @@ mod tests {
         journal.note("Removing Work Folders", "", "");
         assert_eq!(settle(true, now + minute), ["Removed Work Folders", "Removing SMB Direct"]);
     }
+    #[test]
+    fn a_part_something_else_turned_off_counts_as_off_and_not_as_removed() {
+        assert_eq!(nothing_to_do(part("DiagTrack")), Outcome::TurnedOff);
+        assert_eq!(nothing_to_do(part("SmbDirect")), Outcome::AlreadyGone);
+    }
+
 
     #[test]
     fn the_list_of_changes_gets_every_piece_as_it_was() {
