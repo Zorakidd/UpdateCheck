@@ -1692,8 +1692,9 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             }
             if apps.iter().any(apps::App::is_onedrive) {
                 notes.push(
-                    "OneDrive goes with its own uninstaller, for your account only. Files in your OneDrive folder \
-                     stay, and you can install it again from Microsoft's website."
+                    "OneDrive goes with its own uninstaller, which asks for administrator rights. The OneDrive Photos \
+                     app that newer versions bring along goes too. Windows' own Photos app and the files in your \
+                     OneDrive folder stay. You can install OneDrive again from Microsoft's website."
                         .to_owned(),
                 );
             }
@@ -2030,9 +2031,10 @@ mod tests {
         let text = dialog_text(&Dialog::RemoveApps(vec![apps::App::onedrive()]), &state::Settings::default());
         assert_eq!(text.title, "Remove Microsoft OneDrive?");
         assert_eq!(text.buttons[0].0, "Remove");
-        // Neither the Microsoft Store nor an administrator has anything to do with it.
-        let notes = "OneDrive goes with its own uninstaller, for your account only. Files in your OneDrive folder \
-                     stay, and you can install it again from Microsoft's website.";
+        // The Microsoft Store has nothing to do with it.
+        let notes = "OneDrive goes with its own uninstaller, which asks for administrator rights. The OneDrive Photos \
+                     app that newer versions bring along goes too. Windows' own Photos app and the files in your \
+                     OneDrive folder stay. You can install OneDrive again from Microsoft's website.";
         assert_eq!(text.body, format!("\u{2022} Microsoft OneDrive\n\n{notes}"));
     }
 

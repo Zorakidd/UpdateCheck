@@ -82,7 +82,14 @@ The installed packages and the services were also checked on a Windows 11 Pro 26
 
 ### OneDrive
 
-`src/onedrive.rs`. WinUtil and Settings both run Microsoft's `OneDriveSetup.exe /uninstall`, and so does the app. It is only offered while nobody is signed in and Desktop, Documents and Pictures aren't kept in OneDrive. Otherwise the guide for Settings stays.
+`src/onedrive.rs`. Like WinUtil, the app runs Microsoft's `OneDriveSetup.exe /uninstall`. It is only offered while nobody is signed in, the OneDrive folder is empty, and Desktop, Documents and Pictures aren't kept in OneDrive. Otherwise the guide for Settings stays.
+
+Tried with version 26.218 in December 2026:
+
+- It registers `/uninstall /removeonedrive`, which is what Settings runs. That keeps the OneDrive Photos app, a background process, two scheduled tasks and about 740 MB. `/uninstall` alone removes all of them.
+- The uninstaller asks for administrator rights itself, although OneDrive is installed for one account.
+- It leaves its own folder with its setup, logs and the library File Explorer has loaded, an empty OneDrive folder, and the `OneDrive` variable. The app clears these away. WinUtil does as well, but ends File Explorer for it, which closes its open windows.
+- Its setup already creates `Accounts\Personal` with `UserFolder` before anyone signs in, so that alone doesn't mean someone did.
 
 ### `PROGRAMS` (step-by-step guide for Settings)
 

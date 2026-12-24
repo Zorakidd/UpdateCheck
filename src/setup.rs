@@ -344,6 +344,12 @@ fn sets_under(values: &[(&str, &str, u32)], root: &str) -> Vec<Set> {
     values.iter().map(|&(key, name, data)| Set::dword(&under(root, key), name, data)).collect()
 }
 
+/// Tells every window that a variable of this account changed.
+pub fn announce_variables() {
+    // SAFETY: The text ends with a zero and is part of the program.
+    unsafe { announce(windows_sys::w!("Environment")) };
+}
+
 /// Tells every window that a setting changed, as Settings does. A window that doesn't answer within a second is
 /// left to notice later.
 ///

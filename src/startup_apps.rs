@@ -10,7 +10,7 @@
 
 use std::collections::BTreeSet;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -129,12 +129,21 @@ pub fn onedrive_signed_in() -> bool {
     onedrive_in_use(&windows())
 }
 
-/// Whether OneDrive is signed in, so files may be in it that only it can open. Then it stays as it is.
+/// What OneDrive notes about an account only once someone signed in to it. Its setup already names the folder.
+const SIGNED_IN: [&str; 4] = ["UserEmail", "cid", "UserCid", "ClientEverSignedIn"];
+
+/// Whether OneDrive is signed in or its folder holds files, some of which only it may be able to open. Then it
+/// stays as it is.
 fn onedrive_in_use(places: &Places) -> bool {
-    let accounts = &places.accounts;
-    system::reg_subkeys(Hive::CurrentUser, accounts)
-        .iter()
-        .any(|account| system::reg_string(Hive::CurrentUser, &format!(r"{accounts}\{account}"), "UserFolder").is_some())
+    let signed_in = |value: &String| SIGNED_IN.iter().any(|known| value.eq_ignore_ascii_case(known));
+    system::reg_subkeys(Hive::CurrentUser, &places.accounts).iter().any(|account| {
+        let account = format!(r"{}\{account}", places.accounts);
+        // It takes this away when signing out.
+        system::reg_string(Hive::CurrentUser, &account, "UserFolder").is_some_and(|folder| {
+            system::reg_value_names(Hive::CurrentUser, &account).iter().any(signed_in)
+                || crate::onedrive::holds_files(Path::new(&folder))
+        })
+    })
 }
 
 /// The listed apps' entries, in the list's order.
@@ -339,6 +348,8 @@ pub fn note(names: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::system::TestKey;
 
@@ -482,7 +493,19 @@ mod tests {
         assert_eq!(status_in(&places), status(&[], &["Discord", "OneDrive"]));
 
         let account = format!(r"{}\Personal", places.accounts);
-        system::create_reg_string(USER, &account, "UserFolder", r"C:\Users\Someone\OneDrive").unwrap();
+        let folder = std::env::temp_dir().join(format!("update-check-test-onedrive-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        system::create_reg_string(USER, &account, "UserFolder", folder.to_str().unwrap()).unwrap();
+        system::create_reg_string(USER, &account, "OneDriveDeviceId", "1").unwrap();
+        system::create_reg_string(USER, &account, "ClientNotSignedInBalloonState", "1").unwrap();
+        assert!(!onedrive_in_use(&places), "that much is there before anyone signs in");
+        fs::write(folder.join("Letter.docx"), "").unwrap();
+        assert!(onedrive_in_use(&places), "whatever it notes, there are files in it");
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(!onedrive_in_use(&places));
+        system::create_reg_string(USER, &account, "UserEmail", "someone@example.com").unwrap();
+        assert!(onedrive_in_use(&places));
         assert_eq!(status_in(&places), status(&[], &["Discord", "OneDrive"]));
         turn_on_in(&places).unwrap();
         assert_eq!(status_in(&places), status(&["Discord"], &[]));

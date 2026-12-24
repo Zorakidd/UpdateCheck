@@ -1,23 +1,30 @@
 //! OneDrive installed for this account, which its own uninstaller removes, as Settings does it. While someone is
 //! signed in to it, files may be in it that only it can open, so then the app leaves that to them.
 
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_Pictures};
 
 use crate::apps::Outcome;
 use crate::system::{self, Hive};
-use crate::{applog, changes, sandbox, startup_apps};
+use crate::temp_files::{self, Age};
+use crate::{applog, changes, sandbox, setup, startup_apps};
 
 /// What the apps call it. Ignore sets it aside under this too.
 pub const NAME: &str = "Microsoft OneDrive";
 
 const INSTALLED: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\OneDriveSetup.exe";
-/// How long its uninstaller gets. It takes a few seconds.
+/// How long its uninstaller gets. It takes a few seconds, but asks for administrator rights first, and Windows waits
+/// two minutes for an answer.
 const LIMIT: Duration = Duration::from_mins(3);
 /// How long its entry among the installed apps may take to go after that.
 const SETTLING: Duration = Duration::from_secs(20);
+/// Where OneDrive notes for other programs which folder it keeps files in.
+const VARIABLES: &str = "Environment";
+const VARIABLE: &str = "OneDrive";
 /// What a sandbox pretends: "here" while OneDrive is installed.
 const PRETENDED: &str = "onedrive";
 
@@ -32,12 +39,16 @@ pub fn is_removable() -> bool {
 /// OneDrive's own uninstaller, from its entry among the installed apps of this account.
 fn uninstaller() -> Option<PathBuf> {
     let command = system::reg_string(Hive::CurrentUser, INSTALLED, "UninstallString")?;
-    let programs = system::known_folder(&FOLDERID_LocalAppData)?.join(r"Microsoft\OneDrive");
-    program(&command, &programs).filter(|program| program.is_file())
+    program(&command, &programs()?).filter(|program| program.is_file())
+}
+
+/// Where it is installed for this account.
+fn programs() -> Option<PathBuf> {
+    Some(system::known_folder(&FOLDERID_LocalAppData)?.join(r"Microsoft\OneDrive"))
 }
 
 /// The program of an uninstall command, if it is OneDrive's own in the folder it is installed to and nothing else
-/// that was put there.
+/// that was put there. Newer versions add /removeonedrive to it.
 fn program(command: &str, programs: &Path) -> Option<PathBuf> {
     let (path, arguments) = command.trim().strip_prefix('"')?.split_once('"')?;
     let lower = |path: &Path| path.to_string_lossy().to_lowercase();
@@ -45,7 +56,9 @@ fn program(command: &str, programs: &Path) -> Option<PathBuf> {
     let own = Path::new(&lower(&path)).starts_with(lower(programs))
         && path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("OneDriveSetup.exe"))
         && !path.components().any(|part| part == Component::ParentDir);
-    (own && arguments.trim().eq_ignore_ascii_case("/uninstall")).then_some(path)
+    let arguments = arguments.to_lowercase();
+    let arguments: Vec<&str> = arguments.split_whitespace().collect();
+    (own && matches!(arguments[..], ["/uninstall"] | ["/uninstall", "/removeonedrive"])).then_some(path)
 }
 
 /// Whether someone is signed in, or folders of this account are kept in it.
@@ -63,7 +76,7 @@ fn is_kept_in_onedrive(folder: &Path) -> bool {
     })
 }
 
-/// Removes OneDrive for this account. Nothing but its own uninstaller touches its files.
+/// Removes OneDrive for this account with its own uninstaller, and then what that leaves.
 pub fn remove() -> Outcome {
     if sandbox::on() {
         sandbox::pretend(PRETENDED, "gone");
@@ -74,6 +87,7 @@ pub fn remove() -> Outcome {
     if in_use() {
         return Outcome::NotRemoved("Someone signed in to OneDrive in the meantime, so it stays.".to_owned());
     }
+    // Without /removeonedrive, which only takes the sync away and keeps OneDrive's Photos app and 740 MB of files.
     match system::run_hidden(&uninstaller, &["/uninstall"], LIMIT) {
         Ok(output) if output.code == Some(0) => {}
         Ok(output) => applog::warning("onedrive", format!("The uninstaller ended with {:?}", output.code)),
@@ -84,38 +98,116 @@ pub fn remove() -> Outcome {
     while system::reg_key_exists(Hive::CurrentUser, INSTALLED) {
         if Instant::now() >= settled {
             return Outcome::NotRemoved(
-                "OneDrive's own uninstaller didn't finish. Try it in Settings > Apps > Installed apps.".to_owned(),
+                "OneDrive's own uninstaller didn't finish, maybe because it didn't get administrator rights. Try it \
+                 again, or remove OneDrive in Settings > Apps > Installed apps."
+                    .to_owned(),
             );
         }
         std::thread::sleep(Duration::from_millis(250));
+    }
+    if let Some(programs) = programs() {
+        clear_programs(&programs, &std::env::temp_dir());
+    }
+    let folder = system::reg_string(Hive::CurrentUser, VARIABLES, VARIABLE).map(PathBuf::from);
+    if folder.is_some_and(|folder| clear_folder(&folder)) {
+        match system::delete_reg_value(Hive::CurrentUser, VARIABLES, VARIABLE) {
+            Ok(()) => setup::announce_variables(),
+            Err(error) => applog::warning("onedrive", format!("The variable stays: {error}")),
+        }
     }
     note();
     Outcome::Removed
 }
 
+/// Deletes what the uninstaller leaves of the program: itself, its logs, and what File Explorer still has loaded.
+/// That can't be deleted before the next restart, but it can be moved, so it goes to the temporary files.
+fn clear_programs(programs: &Path, temp: &Path) {
+    let is_folder = fs::symlink_metadata(programs).is_ok_and(|meta| meta.is_dir());
+    let Some(inside) = is_folder.then(|| fs::canonicalize(programs).ok()).flatten() else { return };
+    let all = SystemTime::now() + Duration::from_hours(24);
+    temp_files::walk(programs, &inside, all, Age::Changed, true);
+    set_aside(programs, temp);
+    if let Err(error) = fs::remove_dir(programs) {
+        applog::warning("onedrive", format!("Some of its program folder stays: {error}"));
+    }
+}
+
+/// Moves the files left in a folder to `temp`, and removes the folders this empties. Links stay.
+fn set_aside(folder: &Path, temp: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            set_aside(&entry.path(), temp);
+            let _ = fs::remove_dir(entry.path());
+        } else if kind.is_file() {
+            let name = format!("OneDrive-{}-{}", std::process::id(), entry.file_name().display());
+            let _ = fs::rename(entry.path(), temp.join(name));
+        }
+    }
+}
+
+/// The icon of its folder, which its setup puts there.
+const ICON: &str = "desktop.ini";
+
+/// Whether there is anything in a folder of OneDrive's but its icon, or no telling.
+pub fn holds_files(folder: &Path) -> bool {
+    match fs::read_dir(folder) {
+        Ok(entries) => {
+            entries.into_iter().any(|entry| entry.map_or(true, |entry| !entry.file_name().eq_ignore_ascii_case(ICON)))
+        }
+        Err(error) => error.kind() != ErrorKind::NotFound,
+    }
+}
+
+/// Removes the folder OneDrive kept files in if there are none, and returns whether it is gone.
+fn clear_folder(folder: &Path) -> bool {
+    if !folder.is_absolute() || !is_kept_in_onedrive(folder) {
+        return false;
+    }
+    match fs::symlink_metadata(folder) {
+        Ok(meta) if meta.is_dir() && !holds_files(folder) => {
+            let _ = fs::remove_file(folder.join(ICON));
+            // Only an empty one goes, whatever came in the meantime.
+            fs::remove_dir(folder).is_ok()
+        }
+        Ok(_) => false,
+        Err(error) => error.kind() == ErrorKind::NotFound,
+    }
+}
+
 fn note() {
     changes::journal().note(
         &format!("Removed {NAME}"),
-        "Its own uninstaller removed it for your account. Files in your OneDrive folder stay.",
+        "Its own uninstaller removed it for your account, with the Photos app newer versions bring along. Files in your \
+         OneDrive folder stay.",
         "You can install it again from Microsoft's website.",
     );
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryExW;
+
     use super::*;
+    use crate::temp_files::tests::file;
 
     #[test]
     fn only_onedrives_own_uninstaller_is_run() {
         let programs = Path::new(r"C:\Users\Someone\AppData\Local\Microsoft\OneDrive");
         let own = r"C:\Users\Someone\AppData\Local\Microsoft\OneDrive\25.1.2.3\OneDriveSetup.exe";
-        assert_eq!(program(&format!(r#""{own}"  /uninstall "#), programs), Some(PathBuf::from(own)));
+        let run = |arguments: &str| program(&format!(r#""{own}"{arguments}"#), programs);
+        assert_eq!(run("  /uninstall "), Some(PathBuf::from(own)));
+        assert_eq!(run("  /uninstall  /removeonedrive "), Some(PathBuf::from(own)));
         assert!(program(&format!(r#""{}" /uninstall"#, own.to_uppercase()), programs).is_some());
         for other in [
             own.to_owned(),
             format!("{own} /uninstall"),
             format!(r#""{own}""#),
             format!(r#""{own}" /uninstall /allusers"#),
+            format!(r#""{own}" /removeonedrive"#),
             r#""C:\Program Files\Microsoft OneDrive\25.1.2.3\OneDriveSetup.exe" /uninstall"#.to_owned(),
             r#""C:\Users\Someone\AppData\Local\Microsoft\OneDriveX\OneDriveSetup.exe" /uninstall"#.to_owned(),
             r#""C:\Users\Someone\AppData\Local\Microsoft\OneDrive\..\Temp\OneDriveSetup.exe" /uninstall"#.to_owned(),
@@ -124,6 +216,59 @@ mod tests {
         ] {
             assert_eq!(program(&other, programs), None, "{other}");
         }
+    }
+
+    #[test]
+    fn what_the_uninstaller_leaves_goes() {
+        let root = std::env::temp_dir().join(format!("update-check-test-onedrive-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (programs, temp) = (root.join("programs"), root.join("temp"));
+        fs::create_dir_all(&temp).unwrap();
+        file(&programs.join(r"26.1\OneDriveSetup.exe"), 10, Duration::ZERO);
+        file(&programs.join(r"setup\logs\Uninstall.log"), 10, Duration::ZERO);
+        // As File Explorer has it loaded, which lets others move but not delete it.
+        let library = programs.join(r"25.1\FileSyncShell64.dll");
+        file(&library, 10, Duration::ZERO);
+        fs::copy(r"C:\Windows\System32\version.dll", &library).unwrap();
+        let path: Vec<u16> = library.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: The path ends with a zero, and the library is Windows' own.
+        let loaded = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 0) };
+        assert!(!loaded.is_null());
+        assert!(fs::remove_file(&library).is_err());
+        clear_programs(&programs, &temp);
+        assert!(!programs.exists());
+        let moved: Vec<_> = fs::read_dir(&temp).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        assert_eq!(moved.len(), 1);
+        assert!(moved[0].to_string_lossy().ends_with("-FileSyncShell64.dll"));
+        // SAFETY: Loaded above, and nothing from it is used.
+        unsafe { FreeLibrary(loaded) };
+        // Nothing there any more.
+        clear_programs(&programs, &temp);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_onedrive_folder_goes_only_without_files() {
+        let root = std::env::temp_dir().join(format!("update-check-test-onedrive-folder-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = root.join("OneDrive");
+        file(&folder.join("desktop.ini"), 10, Duration::ZERO);
+        file(&folder.join("Letter.docx"), 10, Duration::ZERO);
+        assert!(!clear_folder(&folder));
+        assert!(folder.join("desktop.ini").exists() && folder.join("Letter.docx").exists());
+        fs::remove_file(folder.join("Letter.docx")).unwrap();
+        fs::create_dir(folder.join("Pictures")).unwrap();
+        assert!(!clear_folder(&folder), "a folder in it counts as well");
+        fs::remove_dir(folder.join("Pictures")).unwrap();
+        assert!(clear_folder(&folder));
+        assert!(!folder.exists());
+        assert!(clear_folder(&folder), "it is gone already");
+        // A folder the variable shouldn't name.
+        let other = root.join("Other");
+        fs::create_dir(&other).unwrap();
+        assert!(!clear_folder(&other) && !clear_folder(Path::new("OneDrive")));
+        assert!(other.exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

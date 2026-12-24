@@ -111,8 +111,9 @@ so you see at a glance which steps matter this week.
   removed. Ticking it turns it off for your account, as its switch in Settings does, and ends
   `CrossDeviceResume.exe`. Windows starts that again at every sign-in anyway, so the app ends it each time it
   starts with Windows.
-- **OneDrive** can be removed while nobody is signed in to it and none of your folders is kept in it. It goes with
-  Microsoft's own uninstaller, for your account only. Files in the OneDrive folder stay.
+- **OneDrive** can be removed while nobody is signed in to it and no files are kept in it. It goes with Microsoft's
+  own uninstaller, which asks for administrator rights, together with the OneDrive Photos app that newer versions
+  bring along. The app then clears away what the uninstaller leaves behind.
 - **Startup apps** lists which of Discord, Steam, Spotify, Ubisoft Connect, OneDrive, Microsoft Teams and
   Microsoft Edge start with Windows, which makes signing in slower. Ticking it turns them off at startup, as
   Task Manager does: they stay installed and still open when you start them. OneDrive is left alone while
@@ -282,8 +283,11 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   the old extras and the apps for new accounts. Undo sets each service back to how it was, starts it if it
   starts with Windows, and turns the tasks on again. **Clean up** under Free up space leaves `%TEMP%` alone
   unless it is a folder named `Temp` or `Tmp`, or one inside it, and also deletes the folders that become empty.
-  OneDrive goes with the `UninstallString` it registered under `HKCU\...\CurrentVersion\Uninstall\OneDriveSetup.exe`,
-  and only if that is its own `OneDriveSetup.exe /uninstall` below `%LOCALAPPDATA%\Microsoft\OneDrive`.
+  OneDrive goes with the `OneDriveSetup.exe` it registered as `UninstallString` under
+  `HKCU\...\CurrentVersion\Uninstall\OneDriveSetup.exe`, if that is its own below `%LOCALAPPDATA%\Microsoft\OneDrive`,
+  always with `/uninstall` alone. After that the app deletes `%LOCALAPPDATA%\Microsoft\OneDrive` (files File Explorer
+  still has loaded move to `%TEMP%`), and the OneDrive folder with the `OneDrive` variable of your account if nothing
+  but its `desktop.ini` is in it.
   On **Set up**, dark mode sets `AppsUseLightTheme` and `SystemUsesLightTheme` in
   `HKCU\...\CurrentVersion\Themes\Personalize` to `0`, the search label `SearchboxTaskbarMode` in
   `HKCU\...\CurrentVersion\Search` to `3`, and Task view `ShowTaskViewButton` in
