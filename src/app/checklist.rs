@@ -29,6 +29,8 @@ const GAP: f32 = 2.0;
 const LOW_SPACE: u64 = 20 * 1024 * 1024 * 1024;
 /// How many of the upgrades waiting a card names before it only counts the rest.
 const ITEMS_SHOWN: usize = 5;
+/// The least width a card's text gets beside several buttons. With less, they go below it.
+const BESIDE_BUTTONS: f32 = 200.0;
 /// The steps that tick themselves off once their lookup finds nothing waiting. For Windows Update that includes
 /// no restart still to make, for graphics every card's driver known to be up to date, for Microsoft Defender
 /// protection updated within a day, and for Free up space at least `LOW_SPACE` free and nothing left to clean
@@ -215,7 +217,9 @@ impl App {
         let sizes: Vec<Vec2> =
             presses.iter().zip(&looks).map(|((text, _), look)| ui::button_size(ui, text, *look)).collect();
         let buttons = if sizes.is_empty() { 0.0 } else { 8.0 + sizes.iter().map(|size| size.x + 8.0).sum::<f32>() };
-        let text_width = (width - LEFT - 16.0 - buttons).max(80.0);
+        let full = width - LEFT - 16.0;
+        let below = sizes.len() > 1 && full - buttons < BESIDE_BUTTONS;
+        let text_width = if below { full } else { full - buttons }.max(80.0);
         let painter = ui.painter().clone();
 
         let title = painter.layout(step.title.clone(), ui::bold(15.0), if done { p.muted } else { p.text }, text_width);
@@ -267,7 +271,8 @@ impl App {
         }
         let content = title.size().y + lines.iter().map(|line| 2.0 + line.size().y).sum::<f32>();
         let tallest = sizes.iter().map(|size| size.y).fold(0.0, f32::max);
-        let height = (content + 2.0 * PAD).max(tallest + 2.0 * PAD);
+        let inside = if below { content + 8.0 + tallest } else { content.max(tallest) };
+        let height = inside + 2.0 * PAD;
 
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
         let response = self.tick_on_click(ui, response, step, done);
@@ -284,9 +289,10 @@ impl App {
             painter.galley(pos2(x, y), line, p.text);
             y += line_height;
         }
+        let middle = if below { rect.bottom() - PAD - tallest / 2.0 } else { rect.center().y };
         let mut right = rect.right() - 16.0;
         for (((text, press), size), look) in presses.into_iter().zip(sizes).zip(looks) {
-            let place = Rect::from_min_size(pos2(right - size.x, rect.center().y - size.y / 2.0), size);
+            let place = Rect::from_min_size(pos2(right - size.x, middle - size.y / 2.0), size);
             right = place.left() - 8.0;
             let id = ui.scope_id().with((text, &step.id));
             if ui::button_at(ui, place, id, text, look, true).clicked() {
