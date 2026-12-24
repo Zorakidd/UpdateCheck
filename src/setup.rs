@@ -372,22 +372,34 @@ pub fn raise_rates(displays: &[Display], looks_right: impl FnOnce() -> bool) -> 
         applog::info("setup", "The refresh rate goes back.");
         return display::lower(displays, false).map_err(|error| error.to_string());
     }
-    let steps = displays
-        .iter()
-        .map(|display| {
-            // As Windows gives it now, which may be 1 Hz beside what it was asked for.
-            let after = display::rate_of(&display.id).unwrap_or(display.best);
-            Step::RefreshRate { display: display.id.clone(), before: display.now, after }
-        })
-        .collect();
+    // As Windows gives it now, which may be 1 Hz beside what it was asked for.
+    let rate = |display: &Display| display::rate_of(&display.id).unwrap_or(display.best);
+    let rates: Vec<u32> = displays.iter().map(rate).collect();
+    let step = |(display, &after): (&Display, &u32)| {
+        let (display, before) = (display.id.clone(), display.now);
+        Step::RefreshRate { display, before, after }
+    };
+    let steps: Vec<Step> = displays.iter().zip(&rates).map(step).collect();
     let raised = |display: &Display| format!("{} from {} to {} Hz", display.name, display.now, display.best);
+    let title = "Raised the refresh rate";
     let detail = format!("{}.", displays.iter().map(raised).collect::<Vec<_>>().join(", "));
-    let kept = changes::journal().apply(steps, |_| ("Raised the refresh rate".to_owned(), detail.clone()));
-    if kept.is_err() {
-        // What can't be undone later doesn't stay now.
+    let journal = changes::journal();
+    let id = match journal.begin(title, &detail, steps.clone(), None) {
+        Ok(id) => id,
+        Err(error) => {
+            // What can't be undone later doesn't stay now.
+            let _ = display::lower(displays, true);
+            return Err(format!("The rate went back, as the way back can't be written down. ({error})"));
+        }
+    };
+    let kept = displays.iter().zip(rates).try_for_each(|(display, rate)| display::set_rate(&display.id, rate, true));
+    kept.map_err(|error| {
+        applog::warning("setup", format!("The refresh rate doesn't last: {error}"));
         let _ = display::lower(displays, true);
-    }
-    kept
+        // Nothing, unless a monitor didn't go back.
+        journal.keep_what_changed(id, &steps, |_| (title.to_owned(), detail.clone()));
+        format!("The rate went back, as Windows didn't keep it: {error}")
+    })
 }
 
 /// The device the user picked becomes the default for sound and for calls.
