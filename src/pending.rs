@@ -671,12 +671,13 @@ impl PendingChecks {
             if self.recheck_after.remove(&step_id) {
                 again.push(step_id.clone());
             }
-            let before = self.before.remove(&step_id);
             match &result {
                 Lookup::Failed | Lookup::Found(None) => self.note_failure(&step_id),
                 Lookup::Found(Some(found)) => {
                     self.failed.remove(&step_id);
                     if names_all(found) {
+                        // Kept until a lookup can tell, not only until one fails.
+                        let before = self.before.remove(&step_id);
                         let skipped = self.skipped.entry(step_id.clone()).or_default();
                         skipped.extend(before.into_iter().flatten().filter(|item| found.items.contains(item)));
                         // Whatever is no longer waiting, or now waits with a newer version, needn't be remembered.
@@ -1174,6 +1175,25 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         assert_eq!(checks.items(WINGET), [newer_epic, newer_firefox]);
         assert_eq!(checks.skipped(WINGET), [TEAMSPEAK]);
         assert_eq!(checks.remembered_skips(WINGET), BTreeSet::from([TEAMSPEAK.to_owned()]));
+    }
+
+    #[test]
+    fn a_lookup_that_fails_doesn_t_forget_what_the_command_was_to_upgrade() {
+        let answer = Arc::new(Mutex::new(Some(upgrades(&[EPIC, FIREFOX]))));
+        let shown = answer.clone();
+        let mut checks = checks(WINGET, move || Ok(shown.lock().unwrap().clone()));
+        let mut answers = |found: Option<Found>| {
+            *answer.lock().unwrap() = found;
+            checks.refresh([WINGET], true);
+            wait_for(&mut checks);
+            if checks.status(WINGET) == Status::Pending(2) {
+                checks.compare_next_lookup(WINGET, vec![EPIC.to_owned(), FIREFOX.to_owned()]);
+            }
+            (checks.status(WINGET), checks.skipped(WINGET).into_iter().map(str::to_owned).collect::<Vec<_>>())
+        };
+        assert_eq!(answers(Some(upgrades(&[EPIC, FIREFOX]))), (Status::Pending(2), vec![]));
+        assert_eq!(answers(None), (Status::CheckFailed, vec![]));
+        assert_eq!(answers(Some(upgrades(&[EPIC]))), (Status::NothingPending, vec![EPIC.to_owned()]));
     }
 
     #[test]
