@@ -18,6 +18,18 @@ const fn value(key: &'static str, value: &'static str, off: u32, on: Option<u32>
     Value { key, value, off, on }
 }
 
+/// Which of a switch's values say whether it is on.
+#[derive(Clone, Copy)]
+enum Decides {
+    /// All of them: it is off once each has the value that turns it off.
+    All,
+    /// The first alone, whatever the others say.
+    First,
+    /// Any of them: one that turns it off is enough. For what Windows keeps in different places by version and
+    /// country.
+    Any,
+}
+
 struct Switch {
     id: &'static str,
     name: &'static str,
@@ -28,8 +40,7 @@ struct Switch {
     /// Where Windows' own Settings has it.
     place: &'static str,
     values: &'static [Value],
-    /// Whether the first value alone turns it off, whatever the others say.
-    first_decides: bool,
+    decides: Decides,
     /// Whether Windows has it on where none of the values is there.
     on_by_default: bool,
 }
@@ -37,8 +48,9 @@ struct Switch {
 const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const TYPING: &str = r"Software\Microsoft\InputPersonalization";
 const FEEDBACK: &str = r"Software\Microsoft\Siuf\Rules";
+const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\SearchSettings";
 
-const SWITCHES: [Switch; 5] = [
+const SWITCHES: [Switch; 6] = [
     // Microsoft names these values in "Manage connections from Windows operating system components".
     Switch {
         id: "typing",
@@ -54,7 +66,7 @@ const SWITCHES: [Switch; 5] = [
             value(r"Software\Microsoft\InputPersonalization\TrainedDataStore", "HarvestContacts", 0, Some(1)),
             value(r"Software\Microsoft\Personalization\Settings", "AcceptedPrivacyPolicy", 0, Some(1)),
         ],
-        first_decides: false,
+        decides: Decides::All,
         on_by_default: false,
     },
     Switch {
@@ -67,7 +79,7 @@ const SWITCHES: [Switch; 5] = [
         cost: "Start no longer shows your most used apps, and the Run box (Windows key + R) forgets past entries.",
         place: "Privacy & security > General",
         values: &[value(EXPLORER, "Start_TrackProgs", 0, Some(1))],
-        first_decides: false,
+        decides: Decides::All,
         on_by_default: true,
     },
     Switch {
@@ -79,7 +91,7 @@ const SWITCHES: [Switch; 5] = [
         cost: "Nothing. You can still send feedback in the Feedback Hub.",
         place: "Privacy & security > Diagnostics & feedback",
         values: &[value(FEEDBACK, "NumberOfSIUFInPeriod", 0, None), value(FEEDBACK, "PeriodInNanoSeconds", 0, None)],
-        first_decides: true,
+        decides: Decides::First,
         on_by_default: true,
     },
     Switch {
@@ -90,13 +102,28 @@ const SWITCHES: [Switch; 5] = [
         gain: "A calmer search that doesn't load pictures and news from the internet.",
         cost: "Only the pictures and news.",
         place: "Privacy & security > Search permissions",
-        values: &[value(
-            r"Software\Microsoft\Windows\CurrentVersion\SearchSettings",
-            "IsDynamicSearchBoxEnabled",
-            0,
-            Some(1),
-        )],
-        first_decides: false,
+        values: &[value(SEARCH, "IsDynamicSearchBoxEnabled", 0, Some(1))],
+        decides: Decides::All,
+        on_by_default: true,
+    },
+    Switch {
+        id: "web-results",
+        name: "Web results in search",
+        about: "What you type in Start or the search box is sent to Bing, and websites show up among your own apps and \
+                files.",
+        happens: "Search in Start finds only what is on this PC and no longer asks Bing.",
+        gain: "Your apps and files come up without websites in between, and what you type stays on this PC.",
+        cost: "Start no longer finds websites or answers questions; use your browser for that. It can take until you \
+               sign in again.",
+        place: "Privacy & security > Search",
+        values: &[
+            // The switch Settings has since build 26300.8697, and the one it has in the European Economic Area.
+            value(SEARCH, "IsWebSuggestionsEnabled", 0, Some(1)),
+            value(SEARCH, "IsGlobalWebSearchProviderToggleEnabled", 0, Some(1)),
+            // What search goes by where Settings has neither.
+            value(r"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", 0, Some(1)),
+        ],
+        decides: Decides::Any,
         on_by_default: true,
     },
     Switch {
@@ -108,20 +135,23 @@ const SWITCHES: [Switch; 5] = [
         cost: "Dictation with Windows key + H and apps that rely on the online service stop understanding you.",
         place: "Privacy & security > Speech",
         values: &[value(r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", 0, Some(1))],
-        first_decides: false,
+        decides: Decides::All,
         on_by_default: false,
     },
 ];
 
 impl Switch {
-    /// Whether it is on: any of its values isn't the one that turns it off, or isn't there and Windows takes that
-    /// for on.
+    /// Whether it is on. A value that isn't there is what Windows takes it for.
     fn on(&self, read: impl Fn(&str, &str) -> Option<u32>) -> bool {
-        let deciding = if self.first_decides { 1 } else { self.values.len() };
-        self.values.iter().take(deciding).any(|value| match read(value.key, value.value) {
+        let on = |value: &Value| match read(value.key, value.value) {
             Some(now) => now != value.off,
             None => self.on_by_default,
-        })
+        };
+        match self.decides {
+            Decides::All => self.values.iter().any(on),
+            Decides::First => self.values.first().is_some_and(on),
+            Decides::Any => self.values.iter().all(on),
+        }
     }
 
     fn item(&self) -> Item {
@@ -219,6 +249,16 @@ mod tests {
         };
         assert!(!on(Some(0), None) && !on(Some(0), Some(0)));
         assert!(on(None, None) && on(Some(1), None) && on(None, Some(100_000_000)));
+    }
+
+    #[test]
+    fn web_results_are_off_whichever_switch_turned_them_off() {
+        let web = SWITCHES.iter().find(|switch| switch.id == "web-results").unwrap();
+        for off in web.values {
+            let set = |value: &str| if value == off.value { Some(0) } else { Some(1) };
+            assert!(!web.on(|_, value| set(value)), "{} alone", off.value);
+            assert!(!web.on(|_, value| set(value).filter(|&now| now == 0)), "{} without the others", off.value);
+        }
     }
 
     #[test]
