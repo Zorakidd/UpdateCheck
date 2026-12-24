@@ -58,13 +58,16 @@ impl FileSystem {
     }
 }
 
-/// A name the file system takes: letters, digits, spaces, dashes and underscores, as long as it allows, and
-/// in capitals for FAT32, which stores them that way.
-pub fn clean_label(text: &str, file_system: FileSystem) -> String {
+/// What every file system takes of a name: letters, digits, dashes and underscores, with one space between words.
+fn allowed(text: &str) -> String {
     let kept: String =
         text.chars().filter(|char| char.is_ascii_alphanumeric() || matches!(char, ' ' | '_' | '-')).collect();
-    let words = kept.split_whitespace().collect::<Vec<_>>().join(" ");
-    let label: String = words.chars().take(file_system.label_limit()).collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A name the file system takes, as long as it allows, and in capitals for FAT32, which stores them that way.
+pub fn clean_label(text: &str, file_system: FileSystem) -> String {
+    let label: String = allowed(text).chars().take(file_system.label_limit()).collect();
     let label = label.trim_end().to_owned();
     if file_system == FileSystem::Fat32 { label.to_ascii_uppercase() } else { label }
 }
@@ -126,7 +129,7 @@ fn from_an_installer(label: &str) -> bool {
 fn whole_words<'a>(words: impl IntoIterator<Item = &'a str>, file_system: FileSystem) -> String {
     let mut name = String::new();
     for word in words {
-        let longer = if name.is_empty() { word.to_owned() } else { format!("{name} {word}") };
+        let longer = allowed(&format!("{name} {word}"));
         if !name.is_empty() && longer.len() > file_system.label_limit() {
             break;
         }
@@ -480,6 +483,8 @@ mod tests {
         assert_eq!(named("My stick!", "SanDisk Ultra", fat32), "MY STICK");
         assert_eq!(named("Corsair Voyager", "Corsair Voyager 3.0", exfat), "Corsair");
         assert_eq!(named("Corsair Voyager", "Corsair Voyager 3.0", ntfs), "Corsair Voyager");
+        // Only what the name keeps takes up room.
+        assert_eq!(named("Anna's keys!", "Corsair Voyager 3.0", exfat), "Annas keys");
         // A name it was given says more than its maker, but not one like these.
         for label in ["", "USB", "NO NAME", "New Volume", "ESD-USB", "CCCOMA_X64FRE_EN-US_DV9", "Ventoy"] {
             assert_eq!(named(label, "SanDisk Ultra USB 3.0", ntfs), "SanDisk Ultra", "{label}");
