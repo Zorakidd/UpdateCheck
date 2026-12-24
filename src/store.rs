@@ -6,7 +6,8 @@ use std::io;
 use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Management::Core::ApplicationDataManager;
 use windows::Storage::{ApplicationData, ApplicationDataContainer, ApplicationDataCreateDisposition};
-use windows::core::{HSTRING, Interface};
+use windows::core::{HRESULT, HSTRING, Interface};
+use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 
 use crate::{applog, sandbox};
 
@@ -59,7 +60,10 @@ pub fn value(setting: Setting) -> io::Result<Option<bool>> {
         return Ok(text.parse().ok());
     }
     read(setting).map_err(|error| {
-        applog::warning("store", format!("Couldn't read {}: {error}", setting.name()));
+        // Without the Store there is nothing to read, which is no fault.
+        if error.code() != HRESULT::from_win32(ERROR_FILE_NOT_FOUND) {
+            applog::warning("store", format!("Couldn't read {}: {error}", setting.name()));
+        }
         error.into()
     })
 }
