@@ -7,14 +7,13 @@
 //! Only what is on the list below is ever offered, and only while it is on. Reading what is on needs no
 //! administrator rights.
 
-use std::cell::OnceCell;
 use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::applog;
 use crate::apps::Outcome;
-use crate::changes::{self, Change, Step};
+use crate::changes::{self, Change, Journal, Step};
 use crate::elevated::Ran;
 use crate::machine::{self, NO_RIGHTS, STILL_RUNNING};
 use crate::programs;
@@ -425,9 +424,9 @@ pub fn scan() -> Vec<(Part, State)> {
     let paths: Vec<String> =
         parts.iter().flat_map(|part| part.spec().tasks).map(|task| format!("{TASKS}{task}")).collect();
     let mut tasks = tasks_enabled(&paths).into_iter();
-    // Read once, and only if a feature is there.
-    let changes = OnceCell::new();
-    let changes = || changes.get_or_init(|| changes::journal().list().unwrap_or_default());
+    let journal = changes::journal();
+    let changes = journal.list().unwrap_or_default();
+    let restart = last_restart();
     parts
         .into_iter()
         .filter_map(|part| {
@@ -437,7 +436,10 @@ pub fn scan() -> Vec<(Part, State)> {
                 tasks: spec.tasks.iter().map(|_| tasks.next().flatten()).collect(),
                 feature: spec.feature.as_ref().is_some_and(feature_there),
             };
-            let leaving = pieces.feature && removed_since(part.name(), changes(), last_restart());
+            if spec.feature.is_some() {
+                settle(&journal, &changes, part.name(), pieces.feature, restart);
+            }
+            let leaving = pieces.feature && removed_since(part.name(), &changes, restart);
             is_on(spec, &pieces).then_some((part, if leaving { State::Leaving } else { State::On }))
         })
         .collect()
@@ -451,6 +453,23 @@ fn removed_since(name: &str, changes: &[Change], restart: Now) -> bool {
 
 fn removed_title(name: &str) -> String {
     format!("Removed {name}")
+}
+
+/// The title until DISM says that the feature is removed, as that is what `removed_since` goes by.
+fn removing_title(name: &str) -> String {
+    format!("Removing {name}")
+}
+
+/// Says in the list of changes what became of a feature that was still going when the app stopped waiting for it:
+/// it is removed if it isn't `there` anymore, and never was if it is after a restart.
+fn settle(journal: &Journal, changes: &[Change], name: &str, there: bool, restart: Now) {
+    for change in changes.iter().filter(|change| change.title == removing_title(name)) {
+        if !there {
+            journal.retitle(change.id, &removed_title(name));
+        } else if change.at < restart {
+            journal.forget(change.id);
+        }
+    }
 }
 
 /// When Windows last started afresh. Shutting down with fast startup on isn't that, and doesn't count here either.
@@ -636,10 +655,10 @@ fn failure(code: i64, doing: &str) -> String {
     }
 }
 
-/// What a part's code says, as the Apps tab and its log tell it.
-fn outcome(code: Option<i64>, feature: bool) -> Outcome {
+/// What a part's code says, as the Apps tab and its log tell it. Without one, `unfinished` says why.
+fn outcome(code: Option<i64>, feature: bool, unfinished: &str) -> Outcome {
     match code {
-        None => Outcome::NotRemoved("Windows stopped before it got to it.".to_owned()),
+        None => Outcome::NotRemoved(unfinished.to_owned()),
         Some(0) if feature => Outcome::Removed,
         Some(0) => Outcome::TurnedOff,
         Some(RESTART) if feature => Outcome::RemovedAtRestart,
@@ -650,17 +669,24 @@ fn outcome(code: Option<i64>, feature: bool) -> Outcome {
 /// Why the script wrote nothing about anything it was to do: none if it ran.
 fn not_run(ran: &Result<Ran, String>) -> Option<String> {
     match ran {
-        Ok(Ran::Done(..)) => None,
+        Ok(Ran::Done(..) | Ran::TimedOut(_)) => None,
         Ok(Ran::Cancelled) => Some(NO_RIGHTS.to_owned()),
-        Ok(Ran::TimedOut) => Some(STILL_RUNNING.to_owned()),
         Err(error) => Some(format!("Windows couldn't start: {error}")),
     }
 }
 
 fn codes(ran: &Result<Ran, String>) -> Vec<i64> {
     match ran {
-        Ok(Ran::Done(_, message)) => machine::codes(message),
+        Ok(Ran::Done(_, message) | Ran::TimedOut(message)) => machine::codes(message),
         _ => Vec::new(),
+    }
+}
+
+/// Why the script wrote nothing about something it was to do, although it ran.
+fn unfinished(ran: &Result<Ran, String>) -> &'static str {
+    match ran {
+        Ok(Ran::TimedOut(_)) => STILL_RUNNING,
+        _ => "Windows stopped before it got to it.",
     }
 }
 
@@ -692,7 +718,7 @@ fn outcomes(plans: &[Plan], ran: &Result<Ran, String>, before: usize, dism: bool
         .map(|(index, (plan, code))| match plan.feature {
             _ if plan.is_empty() => Outcome::AlreadyGone,
             Some(_) if dism && ended_at == Some(index) => Outcome::NotRemoved(STILL_RUNNING.to_owned()),
-            feature => outcome(code, feature.is_some()),
+            feature => outcome(code, feature.is_some(), unfinished(ran)),
         })
         .collect()
 }
@@ -705,7 +731,7 @@ fn spare_outcomes(spare: &[Package], ran: &Result<Ran, String>, left: &[Package]
         _ if !left.contains(package) => Outcome::Removed,
         // Something else went all the same, so not that nothing changed.
         Some(reason) => Outcome::NotRemoved(reason.trim_start_matches("Nothing changed: ").to_owned()),
-        None => match outcome(codes.get(index).copied(), true) {
+        None => match outcome(codes.get(index).copied(), true, unfinished(ran)) {
             Outcome::NotRemoved(reason) => Outcome::NotRemoved(reason),
             _ => Outcome::NotRemoved("Windows said it was done, but still keeps it.".to_owned()),
         },
@@ -746,8 +772,7 @@ pub fn turn_off(parts: &[Part], spare: &[Package]) -> Done {
         }
         let lasting = plan.feature.map(|feature| feature.kind.way_back("it", "it"));
         let title = match plan.feature {
-            // It is only called removed once DISM says so, as that is what `removed_since` goes by.
-            Some(_) => format!("Removing {}", part.name()),
+            Some(_) => removing_title(part.name()),
             None => turned_off_title(part.name(), 1, 1),
         };
         match journal.begin(&title, part.past_note(), plan.steps(), lasting.as_deref()) {
@@ -762,8 +787,9 @@ pub fn turn_off(parts: &[Part], spare: &[Package]) -> Done {
         }
     }
     applog::info("services", format!("Turning off {:?}, and {} apps for new accounts", keys, spare.len()));
-    // DISM can take minutes for a feature.
-    let ran = run(&plans, spare, Duration::from_secs(600));
+    // DISM can take minutes for a feature, and is called for each one by itself.
+    let dism = spare.len() + plans.iter().filter(|plan| plan.feature.is_some()).count();
+    let ran = run(&plans, spare, Duration::from_secs(600 + 60 * dism as u64));
     let outcomes = outcomes(&plans, &ran, spare.len(), dism_runs());
     let left = if spare.is_empty() { Vec::new() } else { provisioned::list() };
     for (((part, plan), outcome), id) in parts.iter().zip(&plans).zip(&outcomes).zip(written) {
@@ -924,6 +950,25 @@ mod tests {
     }
 
     #[test]
+    fn a_removal_nobody_waited_for_is_settled_later() {
+        let folder = crate::state::tests::temp_dir("settle");
+        let journal = Journal(folder.join("changes.json"));
+        let titles = || journal.list().unwrap().into_iter().map(|change| change.title).collect::<Vec<_>>();
+        let settle = |there: bool, restart: Now| {
+            super::settle(&journal, &journal.list().unwrap(), "Work Folders", there, restart);
+            titles()
+        };
+        let (now, minute) = (state::local_now(), chrono::Duration::minutes(1));
+        journal.note("Removing SMB Direct", "", "");
+        journal.note("Removing Work Folders", "", "");
+        // DISM may still be at it, until Windows restarts.
+        assert_eq!(settle(true, now - minute), ["Removing Work Folders", "Removing SMB Direct"]);
+        assert_eq!(settle(false, now - minute), ["Removed Work Folders", "Removing SMB Direct"]);
+        journal.note("Removing Work Folders", "", "");
+        assert_eq!(settle(true, now + minute), ["Removed Work Folders", "Removing SMB Direct"]);
+    }
+
+    #[test]
     fn the_list_of_changes_gets_every_piece_as_it_was() {
         let telemetry = plan_of(part("DiagTrack"));
         let steps = telemetry.steps();
@@ -1024,6 +1069,10 @@ mod tests {
             ended(&[feature(), service(), feature()], 0, true),
             [Outcome::Removed, never.clone(), never.clone()]
         );
+        // What was done before the app stopped waiting counts, and the rest is still to come.
+        let late = outcomes(&plans, &Ok(Ran::TimedOut("0\n5\n".to_owned())), 0, true);
+        let refused = Outcome::NotRemoved("Windows doesn't let even an administrator remove it. (error 5)".to_owned());
+        assert_eq!(late, [Outcome::Removed, refused, working.clone()]);
         // It ended at an app for new accounts, or right after the only one.
         assert_eq!(ended(&[feature()], 2, true), [never]);
         assert_eq!(ended(&[feature()], 1, true), [working]);
@@ -1031,12 +1080,11 @@ mod tests {
 
     #[test]
     fn what_windows_still_keeps_for_new_accounts_counts_more_than_what_dism_said() {
-        let [clock, tips, paint] = ["A.Clock", "A.Tips", "A.Paint"].map(provisioned::tests::package);
-        let spare = [clock.clone(), tips.clone(), paint.clone()];
+        let spare = ["A.Clock", "A.Tips", "A.Paint"].map(provisioned::tests::package);
         let kept = |reason: &str| Outcome::NotRemoved(reason.to_owned());
         let done = |message: &str| Ok(Ran::Done(0, message.to_owned()));
         assert_eq!(
-            spare_outcomes(&spare, &done("5\n0\n5\n"), &[tips.clone(), paint]),
+            spare_outcomes(&spare, &done("5\n0\n5\n"), &spare[1..]),
             [
                 Outcome::Removed,
                 kept("Windows said it was done, but still keeps it."),
@@ -1045,7 +1093,9 @@ mod tests {
         );
         let cancelled = spare_outcomes(&spare[..1], &Ok(Ran::Cancelled), &spare);
         assert_eq!(cancelled, [kept("Windows didn't get administrator rights.")]);
-        assert_eq!(spare_outcomes(&[tips], &Ok(Ran::TimedOut), &[]), [Outcome::Removed]);
+        let late = spare_outcomes(&spare, &Ok(Ran::TimedOut("0\n5\n".to_owned())), &spare[1..]);
+        let refused = kept("Windows doesn't let even an administrator remove it. (error 5)");
+        assert_eq!(late, [Outcome::Removed, refused, kept(STILL_RUNNING)]);
     }
 
     #[test]

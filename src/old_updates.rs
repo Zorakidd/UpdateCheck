@@ -88,7 +88,7 @@ pub fn run() -> Result<String, String> {
     let code = match ran {
         Ok(Ran::Done(code, _)) => code,
         Ok(Ran::Cancelled) => return Err(machine::NO_RIGHTS.to_owned()),
-        Ok(Ran::TimedOut) => return Err(machine::STILL_RUNNING.to_owned()),
+        Ok(Ran::TimedOut(_)) => return Err(machine::STILL_RUNNING.to_owned()),
         Err(error) => return Err(format!("Windows couldn't start cleaning up: {error}")),
     };
     applog::info("old-updates", format!("DISM ended with 0x{code:08X}, {freed} bytes more are free"));

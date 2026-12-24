@@ -119,7 +119,7 @@ pub fn run_with(purpose: &str, timeout: Duration, work: &str, data: &Value) -> R
     let data =
         Data::new(&std::env::temp_dir(), purpose, data.to_string().as_bytes()).map_err(|error| error.to_string())?;
     let ran = run(purpose, timeout, |message_file| with_data(work, &data, message_file));
-    if matches!(ran, Ok(Ran::TimedOut)) {
+    if matches!(ran, Ok(Ran::TimedOut(_))) {
         // The script may yet read it.
         std::mem::forget(data);
     }
@@ -139,9 +139,9 @@ pub enum Ran {
     Done(u32, String),
     /// The user said no to administrator rights.
     Cancelled,
-    /// Still running after the time it was given. Its message file stays open, and in its place, for as long as
-    /// this app runs, since the script may yet write to it.
-    TimedOut,
+    /// Still running after the time it was given, with what it wrote until then. Its message file stays open, and
+    /// in its place, for as long as this app runs, since the script may yet write to it.
+    TimedOut(String),
 }
 
 /// Runs the script `script` makes, as administrator, and waits up to `timeout` for it. `script` gets the path
@@ -158,8 +158,9 @@ pub fn run(purpose: &str, timeout: Duration, script: impl FnOnce(&Path) -> Strin
     let ran = match result {
         Ok(Some(code)) => Ok(Ran::Done(code, read_message(&mut message_file))),
         Ok(None) => {
+            let message = read_message(&mut message_file);
             std::mem::forget(message_file);
-            return Ok(Ran::TimedOut);
+            return Ok(Ran::TimedOut(message));
         }
         Err(Some(system::ERROR_CANCELLED)) => Ok(Ran::Cancelled),
         Err(Some(error)) => Err(system::error_text(error)),

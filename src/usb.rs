@@ -368,7 +368,7 @@ pub fn reset(picked: &Disk, file_system: FileSystem, label: &str) -> Result<Rese
             applog::info("usb", "No administrator rights, so nothing was erased");
             return Ok(ResetOutcome::Cancelled);
         }
-        Ok(Ran::TimedOut) => {
+        Ok(Ran::TimedOut(_)) => {
             return Err("Windows doesn't say whether the drive is done. Leave it plugged in until its light stops \
                         blinking, then look for it in File Explorer."
                 .to_owned());

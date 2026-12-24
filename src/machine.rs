@@ -105,7 +105,7 @@ pub fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
     let message = match ran {
         Ok(Ran::Done(_, message)) => message,
         Ok(Ran::Cancelled) => return Err(NO_RIGHTS.to_owned()),
-        Ok(Ran::TimedOut) => return Err(STILL_RUNNING.to_owned()),
+        Ok(Ran::TimedOut(_)) => return Err(STILL_RUNNING.to_owned()),
         Err(error) => return Err(format!("Windows couldn't start: {error}")),
     };
     let codes = codes(&message);
