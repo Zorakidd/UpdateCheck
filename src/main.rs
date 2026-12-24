@@ -26,6 +26,7 @@ mod options;
 mod pcinfo;
 mod pending;
 mod programs;
+mod provisioned;
 mod sandbox;
 mod services;
 mod setup;

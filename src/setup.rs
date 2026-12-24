@@ -726,10 +726,7 @@ pub fn install_command(packages: &[String]) -> String {
 /// Looks at the PC. Takes some milliseconds, and wakes no drive.
 pub fn look() -> Found {
     // Windows 10 has no label beside the search icon.
-    let windows_11 =
-        system::reg_string(Hive::LocalMachine, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild")
-            .and_then(|build| build.parse::<u32>().ok())
-            .is_some_and(|build| build >= 22000);
+    let windows_11 = system::windows_build().is_some_and(|build| build >= system::WINDOWS_11);
     let tweaks = Tweak::ALL
         .into_iter()
         .filter(|tweak| windows_11 || *tweak != Tweak::SearchLabel)

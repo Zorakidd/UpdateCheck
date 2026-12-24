@@ -1,21 +1,24 @@
 //! Services, scheduled tasks and optional features of Windows that most PCs never need. They belong to the whole
 //! PC rather than to one account, so only an administrator can change them: everything chosen goes into one
 //! script, and Windows asks once. Services and tasks are turned off, and undoing the change turns them on again;
-//! features are removed, and Windows Features installs them again.
+//! features are removed, and Windows installs them again where it lists them. The apps Windows keeps for new
+//! accounts, in [`crate::provisioned`], go in the same script.
 //!
 //! Only what is on the list below is ever offered, and only while it is on. Reading what is on needs no
 //! administrator rights.
 
 use std::cell::OnceCell;
-use std::path::Path;
 use std::time::Duration;
+
+use serde_json::Value;
 
 use crate::applog;
 use crate::apps::Outcome;
 use crate::changes::{self, Change, Step};
-use crate::elevated::{self, Ran, quote};
-use crate::machine::{NO_RIGHTS, STILL_RUNNING};
+use crate::elevated::Ran;
+use crate::machine::{self, NO_RIGHTS, STILL_RUNNING};
 use crate::programs;
+use crate::provisioned::{self, Package};
 use crate::sandbox;
 use crate::state::{self, Now};
 use crate::system::{self, Hive};
@@ -62,10 +65,48 @@ struct Service {
     off: Start,
 }
 
-/// An optional feature of Windows, by its name and a file in System32 only it has.
+/// An optional feature of Windows, by its name and files only it has, any of which means it is there.
 struct Feature {
     name: &'static str,
-    file: &'static str,
+    kind: Kind,
+    files: &'static [(Folder, &'static str)],
+}
+
+/// The two kinds of optional features Windows has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// One that Windows Features in Control Panel lists.
+    Feature,
+    /// One that Optional features in Settings lists.
+    Capability,
+}
+
+impl Kind {
+    /// How what was removed comes back. `them` stands for it: "it" or "them".
+    pub fn way_back(self, what: &str, them: &str) -> String {
+        match self {
+            Kind::Feature => format!("Windows Features in Control Panel installs {what} again."),
+            Kind::Capability => format!(
+                "Optional features in Windows Settings installs {what} again for as long as Microsoft offers {them}."
+            ),
+        }
+    }
+}
+
+/// The folder a feature's file is in.
+#[derive(Clone, Copy)]
+enum Folder {
+    System32,
+    Windows,
+    ProgramFiles,
+}
+
+/// The PCs that are offered a part, if they have it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Only {
+    Any,
+    Desktop,
+    Windows10,
 }
 
 struct Spec {
@@ -74,22 +115,21 @@ struct Spec {
     name: &'static str,
     note: &'static str,
     recommended: bool,
-    /// Whether only desktop PCs are offered it.
-    desktop_only: bool,
+    only: Only,
     services: &'static [Service],
     /// Below \Microsoft\Windows\ in Task Scheduler.
     tasks: &'static [&'static str],
     feature: Option<Feature>,
 }
 
-const PARTS: [Spec; 9] = [
+const PARTS: [Spec; 15] = [
     Spec {
         key: "DiagTrack",
         name: "Telemetry",
         note: "Sends Microsoft data about how the PC is used, and asks for feedback now and then. Windows works the \
                same without it.",
         recommended: true,
-        desktop_only: false,
+        only: Only::Any,
         services: &[Service { name: "DiagTrack", off: Start::Disabled }],
         tasks: &[
             r"Customer Experience Improvement Program\Consolidator",
@@ -105,7 +145,7 @@ const PARTS: [Spec; 9] = [
         note: "Watches the programs you start, to offer other settings when an old one seems to fail. Programs run \
                the same without it.",
         recommended: false,
-        desktop_only: false,
+        only: Only::Any,
         services: &[Service { name: "PcaSvc", off: Start::Disabled }],
         tasks: &[],
         feature: None,
@@ -116,7 +156,7 @@ const PARTS: [Spec; 9] = [
         note: "Lets software that manages a company's PCs read Intel's Management Engine. Hardly anyone at home \
                uses it.",
         recommended: false,
-        desktop_only: false,
+        only: Only::Any,
         services: &[Service { name: "WMIRegistrationService", off: Start::Disabled }],
         tasks: &[],
         feature: None,
@@ -127,7 +167,7 @@ const PARTS: [Spec; 9] = [
         note: "Tells apps and websites where the PC is. A desktop PC rarely needs that: weather and maps ask for \
                your town instead.",
         recommended: false,
-        desktop_only: true,
+        only: Only::Desktop,
         services: &[Service { name: "lfsvc", off: Start::Disabled }],
         tasks: &[],
         feature: None,
@@ -137,7 +177,7 @@ const PARTS: [Spec; 9] = [
         name: "Windows AI components",
         note: "Starts with Windows to host its built-in AI features. Set to start only when something asks for it.",
         recommended: false,
-        desktop_only: false,
+        only: Only::Any,
         services: &[Service { name: "WSAIFabricSvc", off: Start::Manual }],
         tasks: &[],
         feature: None,
@@ -147,7 +187,7 @@ const PARTS: [Spec; 9] = [
         name: "Offline maps",
         note: "Keeps maps downloaded for use without internet up to date. Maps in the browser don't need it.",
         recommended: false,
-        desktop_only: false,
+        only: Only::Any,
         services: &[Service { name: "MapsBroker", off: Start::Disabled }],
         tasks: &[r"Maps\MapsToastTask", r"Maps\MapsUpdateTask"],
         feature: None,
@@ -157,7 +197,7 @@ const PARTS: [Spec; 9] = [
         name: "Mobile broadband search",
         note: "Looks for a mobile data modem. Only PCs with a SIM card need it.",
         recommended: false,
-        desktop_only: false,
+        only: Only::Any,
         services: &[],
         tasks: &[r"WwanSvc\OobeDiscovery"],
         feature: None,
@@ -167,20 +207,112 @@ const PARTS: [Spec; 9] = [
         name: "Work Folders",
         note: "Syncs files with a company's file server. Hardly anyone at home uses it.",
         recommended: false,
-        desktop_only: false,
+        only: Only::Any,
         services: &[],
         tasks: &[],
-        feature: Some(Feature { name: "WorkFolders-Client", file: "WorkFolders.exe" }),
+        feature: Some(Feature {
+            name: "WorkFolders-Client",
+            kind: Kind::Feature,
+            files: &[(Folder::System32, "WorkFolders.exe")],
+        }),
     },
     Spec {
         key: "SmbDirect",
         name: "SMB Direct",
         note: "File sharing over the RDMA network cards of servers. Normal file sharing stays.",
         recommended: false,
-        desktop_only: false,
+        only: Only::Any,
         services: &[],
         tasks: &[],
-        feature: Some(Feature { name: "SmbDirect", file: r"drivers\smbdirect.sys" }),
+        feature: Some(Feature {
+            name: "SmbDirect",
+            kind: Kind::Feature,
+            files: &[(Folder::System32, r"drivers\smbdirect.sys")],
+        }),
+    },
+    Spec {
+        key: "StepsRecorder",
+        name: "Steps Recorder",
+        note: "Records your clicks as a series of pictures. Microsoft has given it up; the Snipping Tool records the screen.",
+        recommended: false,
+        only: Only::Any,
+        services: &[],
+        tasks: &[],
+        feature: Some(Feature {
+            name: "App.StepsRecorder~~~~0.0.1.0",
+            kind: Kind::Capability,
+            files: &[(Folder::System32, "psr.exe")],
+        }),
+    },
+    Spec {
+        key: "WindowsMediaPlayer",
+        name: "Windows Media Player Legacy",
+        note: "The old player beside today's Media Player. Keep it if you burn CDs with it; a few old programs play their videos through it.",
+        recommended: false,
+        only: Only::Any,
+        services: &[],
+        tasks: &[],
+        feature: Some(Feature {
+            name: "Media.WindowsMediaPlayer~~~~0.0.12.0",
+            kind: Kind::Capability,
+            files: &[(Folder::ProgramFiles, r"Windows Media Player\wmplayer.exe")],
+        }),
+    },
+    Spec {
+        key: "InternetExplorer",
+        name: "Internet Explorer 11",
+        note: "Retired by Microsoft and replaced by Edge. Keep it if you open old company sites in Edge's Internet Explorer mode, which needs it.",
+        recommended: false,
+        only: Only::Windows10,
+        services: &[],
+        tasks: &[],
+        feature: Some(Feature {
+            name: "Browser.InternetExplorer~~~~0.0.11.0",
+            kind: Kind::Capability,
+            files: &[(Folder::ProgramFiles, r"Internet Explorer\iexplore.exe")],
+        }),
+    },
+    Spec {
+        key: "WordPad",
+        name: "WordPad",
+        note: "The old text editor, which Microsoft has given up. Keep it if you write with it, or have nothing else that opens .rtf files.",
+        recommended: false,
+        only: Only::Any,
+        services: &[],
+        tasks: &[],
+        feature: Some(Feature {
+            name: "Microsoft.Windows.WordPad~~~~0.0.1.0",
+            kind: Kind::Capability,
+            files: &[(Folder::ProgramFiles, r"Windows NT\Accessories\wordpad.exe")],
+        }),
+    },
+    Spec {
+        key: "PowerShellV2",
+        name: "PowerShell 2.0",
+        note: "The version from 2009, without the protections of today's. Newer versions of Windows come without it. The PowerShell you use stays.",
+        recommended: true,
+        only: Only::Any,
+        services: &[],
+        tasks: &[],
+        feature: Some(Feature {
+            name: "MicrosoftWindowsPowerShellV2Root",
+            kind: Kind::Feature,
+            files: &[(Folder::Windows, r"assembly\GAC_MSIL\System.Management.Automation")],
+        }),
+    },
+    Spec {
+        key: "SMB1Protocol",
+        name: "SMB 1.0",
+        note: "The first kind of Windows file sharing, which viruses such as WannaCry spread through. Only very old network drives, routers and scanners still need it.",
+        recommended: false,
+        only: Only::Any,
+        services: &[],
+        tasks: &[],
+        feature: Some(Feature {
+            name: "SMB1Protocol",
+            kind: Kind::Feature,
+            files: &[(Folder::System32, r"drivers\mrxsmb10.sys"), (Folder::System32, r"drivers\srv.sys")],
+        }),
     },
 ];
 
@@ -215,13 +347,24 @@ impl Part {
         self.spec().note
     }
 
+    /// The note for the list of changes, where it is too late to advise keeping it.
+    fn past_note(self) -> &'static str {
+        let note = self.note();
+        note.split_once(" Keep it if").map_or(note, |(what, _)| what)
+    }
+
     pub fn recommended(self) -> bool {
         self.spec().recommended
     }
 
     /// Whether it is turned off rather than removed.
     pub fn turns_off(self) -> bool {
-        self.spec().feature.is_none()
+        self.kind().is_none()
+    }
+
+    /// For a feature, which kind it is.
+    pub fn kind(self) -> Option<Kind> {
+        self.spec().feature.as_ref().map(|feature| feature.kind)
     }
 }
 
@@ -237,7 +380,7 @@ const DESKTOP_CASES: [u32; 12] = [3, 4, 5, 6, 7, 13, 15, 16, 17, 23, 24, 35];
 const NO_BATTERY: u8 = 128;
 
 /// What the PC says about a part's pieces, in the order the list names them: each service's Start value, and
-/// whether each task is enabled. None where a piece isn't there. `feature` is whether the feature's file is.
+/// whether each task is enabled. None where a piece isn't there. `feature` is whether any of the feature's files is.
 #[derive(Default)]
 struct Pieces {
     services: Vec<Option<u32>>,
@@ -263,10 +406,16 @@ pub enum State {
 }
 
 /// The parts that are on, or still there until Windows restarts. Location is left out unless the PC is surely a
-/// desktop, as a laptop needs it on the way.
+/// desktop, as a laptop needs it on the way. Windows 11 has Internet Explorer's file too, but only to open Edge.
 pub fn scan() -> Vec<(Part, State)> {
     let desktop = is_desktop(system::reg_dword(Hive::LocalMachine, BIOS, "EnclosureType"), has_battery());
-    let parts: Vec<Part> = Part::all().filter(|part| desktop || !part.spec().desktop_only).collect();
+    let windows_10 = system::windows_build().is_some_and(|build| build < system::WINDOWS_11);
+    let offered = |part: &Part| match part.spec().only {
+        Only::Any => true,
+        Only::Desktop => desktop,
+        Only::Windows10 => windows_10,
+    };
+    let parts: Vec<Part> = Part::all().filter(offered).collect();
     let paths: Vec<String> =
         parts.iter().flat_map(|part| part.spec().tasks).map(|task| format!("{TASKS}{task}")).collect();
     let mut tasks = tasks_enabled(&paths).into_iter();
@@ -324,26 +473,47 @@ pub fn start_of(name: &str) -> Option<Start> {
     }
 }
 
-/// Runs the script for the plans as administrator, or, in a sandbox, only writes down what it would have done.
-fn run(plans: &[Plan], timeout: Duration) -> Result<Ran, String> {
+/// The calls that remove what Windows keeps for new accounts, and then those of the plans.
+fn calls(plans: &[Plan], spare: &[Package]) -> Vec<Value> {
+    spare.iter().map(Package::removal).chain(plans.iter().flat_map(Plan::calls)).collect()
+}
+
+/// Makes the calls as administrator, or, in a sandbox, only writes down what they would have done.
+fn run(plans: &[Plan], spare: &[Package], timeout: Duration) -> Result<Ran, String> {
     if !sandbox::on() {
-        return elevated::run("services", timeout, |message_file| script(plans, message_file));
+        return machine::run("services", timeout, calls(plans, spare));
     }
-    let mut message = String::new();
-    for plan in plans.iter().filter(|plan| !plan.is_empty()) {
+    provisioned::pretend_removed(spare);
+    let mut codes = vec![0; spare.len()];
+    for plan in plans {
         for (name, _, start) in &plan.services {
             sandbox::pretend(&format!("service {name}"), start.sc());
         }
         for task in &plan.tasks {
             sandbox::pretend(&format!("task {TASKS}{task}"), "off");
         }
-        message.push_str(&format!("{} 0\n", plan.key));
+        codes.resize(codes.len() + plan.services.len() + plan.tasks.len(), 0);
+        if let Some(feature) = plan.feature {
+            let stays = feature.kind == Kind::Feature;
+            sandbox::pretend(&format!("feature {}", feature.name), if stays { "on" } else { "off" });
+            codes.push(if stays { RESTART } else { 0 });
+        }
     }
-    Ok(Ran::Done(0, message))
+    Ok(Ran::Done(0, codes.iter().map(|code| format!("{code}\n")).collect()))
 }
 
 fn feature_there(feature: &Feature) -> bool {
-    system::system32(feature.file).exists()
+    if let Some(state) = sandbox::pretended(&format!("feature {}", feature.name)) {
+        return state == "on";
+    }
+    feature.files.iter().any(|(folder, file)| {
+        let folder = match folder {
+            Folder::System32 => system::windows_dir().join("System32"),
+            Folder::Windows => system::windows_dir(),
+            Folder::ProgramFiles => system::program_files_dir(),
+        };
+        folder.join(file).exists()
+    })
 }
 
 /// Whether the PC is a desktop, by the case its maker put into the BIOS. No battery alone doesn't make it one, as
@@ -392,22 +562,20 @@ pub fn tasks_enabled(paths: &[String]) -> Vec<Option<bool>> {
 // Changing them.
 
 /// The pieces of a part to turn off, the ones that are on.
-struct Plan<'a> {
-    key: &'a str,
+struct Plan {
     /// Each service with how it starts now and how it is to start.
-    services: Vec<(&'a str, Start, Start)>,
-    tasks: Vec<&'a str>,
-    feature: Option<&'a str>,
+    services: Vec<(&'static str, Start, Start)>,
+    tasks: Vec<&'static str>,
+    feature: Option<&'static Feature>,
 }
 
-impl Plan<'static> {
+impl Plan {
     /// What of the part is on now, which is all the script changes. Empty once it is all off or gone.
-    fn of(part: Part) -> Plan<'static> {
+    fn of(part: Part) -> Plan {
         let spec = part.spec();
         let paths: Vec<String> = spec.tasks.iter().map(|task| format!("{TASKS}{task}")).collect();
         let tasks = tasks_enabled(&paths);
         Plan {
-            key: spec.key,
             services: spec
                 .services
                 .iter()
@@ -415,12 +583,10 @@ impl Plan<'static> {
                 .filter(|(_, now, off)| now.value() < off.value())
                 .collect(),
             tasks: spec.tasks.iter().zip(tasks).filter(|(_, on)| *on == Some(true)).map(|(task, _)| *task).collect(),
-            feature: spec.feature.as_ref().filter(|feature| feature_there(feature)).map(|feature| feature.name),
+            feature: spec.feature.as_ref().filter(|feature| feature_there(feature)),
         }
     }
-}
 
-impl Plan<'_> {
     fn is_empty(&self) -> bool {
         self.services.is_empty() && self.tasks.is_empty() && self.feature.is_none()
     }
@@ -432,54 +598,23 @@ impl Plan<'_> {
         let task = |task: &&str| Step::Task { path: format!("{TASKS}{task}"), before: true, after: false };
         self.services.iter().map(service).chain(self.tasks.iter().map(task)).collect()
     }
+
+    /// The calls that bring it about. A service is stopped as well, also one that may start when it is asked for.
+    fn calls(&self) -> Vec<Value> {
+        let services = self.services.iter().map(|(name, _, start)| machine::service(name, *start, "stop"));
+        let tasks = self.tasks.iter().map(|task| machine::task(&format!("{TASKS}{task}"), false));
+        let feature = self.feature.map(|feature| match feature.kind {
+            Kind::Feature => machine::dism("/Disable-Feature", "/FeatureName:", feature.name),
+            Kind::Capability => machine::dism("/Remove-Capability", "/CapabilityName:", feature.name),
+        });
+        services.chain(tasks).chain(feature).collect()
+    }
 }
 
 /// What DISM says when a feature goes at the next restart.
 const RESTART: i64 = 3010;
 /// What `sc` says of a service that isn't there, which is as good as off.
 const NO_SERVICE: i64 = 1060;
-
-/// The script that turns the parts off as administrator. For each part it writes a line into `message_file`: the
-/// part's key and the first code that wasn't success, or 0. Windows' programs are called by their full path, and
-/// only with single quotes, as the script goes on the command line in double quotes. The short names of its
-/// functions mustn't be aliases, which PowerShell runs first: `R` is Invoke-History.
-fn script(plans: &[Plan], message_file: &Path) -> String {
-    let mut script = format!(
-        "{}$w=[Environment]::SystemDirectory;$m={};$x={};\
-         function W($k,$c){{[IO.File]::AppendAllText($m,$k+' '+$c+[char]10)}}\
-         function C{{foreach($c in $args){{if($c -ne 0 -and $c -ne {NO_SERVICE}){{return $c}}}};0}}\
-         function S($n,$t){{& ($w+'\\sc.exe') config $n start= $t|Out-Null;$c=$LASTEXITCODE;\
-         & ($w+'\\sc.exe') stop $n|Out-Null;$c}}\
-         function T($p){{& ($w+'\\schtasks.exe') /Change /TN ($x+$p) /DISABLE|Out-Null;$LASTEXITCODE}}",
-        elevated::PREAMBLE,
-        quote(&message_file.to_string_lossy()),
-        quote(TASKS),
-    );
-    if plans.iter().any(|plan| plan.feature.is_some()) {
-        script.push_str(
-            "function F($f){& ($w+'\\Dism.exe') /Online /Disable-Feature ('/FeatureName:'+$f) /NoRestart /Quiet\
-             |Out-Null;$LASTEXITCODE}",
-        );
-    }
-    for plan in plans.iter().filter(|plan| !plan.is_empty()) {
-        let services = plan.services.iter().map(|(name, _, start)| format!("(S {} {})", quote(name), start.sc()));
-        let tasks = plan.tasks.iter().map(|task| format!("(T {})", quote(task)));
-        let feature = plan.feature.map(|feature| format!("(F {})", quote(feature)));
-        let calls: Vec<String> = services.chain(tasks).chain(feature).collect();
-        script.push_str(&format!("W {} (C {});", quote(plan.key), calls.join(" ")));
-    }
-    script
-}
-
-/// The code the script wrote for each part, by its key.
-fn codes(message: &str) -> Vec<(&str, i64)> {
-    message
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .filter_map(|line| line.trim().split_once(' '))
-        .filter_map(|(key, code)| Some((key, code.trim().parse().ok()?)))
-        .collect()
-}
 
 /// A code in the form Windows' documentation gives it: a number, or for an HRESULT its hex.
 fn code_text(code: i64) -> String {
@@ -506,28 +641,70 @@ fn outcome(code: Option<i64>, feature: bool) -> Outcome {
     }
 }
 
-/// What happened to each plan, from what the script said. `dism` is whether DISM still runs now that the script has
-/// ended: something may have stopped only the script, and DISM goes on removing the feature it was at.
-fn outcomes(plans: &[Plan], ran: Result<Ran, String>, dism: bool) -> Vec<Outcome> {
-    let failed = |reason: String| plans.iter().map(|_| Outcome::NotRemoved(reason.clone())).collect();
-    let message = match ran {
-        Ok(Ran::Done(_, message)) => message,
-        Ok(Ran::Cancelled) => return failed(NO_RIGHTS.to_owned()),
-        Ok(Ran::TimedOut) => return failed(STILL_RUNNING.to_owned()),
-        Err(error) => return failed(format!("Windows couldn't start: {error}")),
-    };
-    let codes = codes(&message);
-    let code = |plan: &Plan| codes.iter().find(|(key, _)| *key == plan.key).map(|(_, code)| *code);
-    let ended_at = plans.iter().position(|plan| !plan.is_empty() && code(plan).is_none());
+/// Why the script wrote nothing about anything it was to do: none if it ran.
+fn not_run(ran: &Result<Ran, String>) -> Option<String> {
+    match ran {
+        Ok(Ran::Done(..)) => None,
+        Ok(Ran::Cancelled) => Some(NO_RIGHTS.to_owned()),
+        Ok(Ran::TimedOut) => Some(STILL_RUNNING.to_owned()),
+        Err(error) => Some(format!("Windows couldn't start: {error}")),
+    }
+}
+
+fn codes(ran: &Result<Ran, String>) -> Vec<i64> {
+    match ran {
+        Ok(Ran::Done(_, message)) => machine::codes(message),
+        _ => Vec::new(),
+    }
+}
+
+/// What happened to each plan, from what the script said after `before` other calls. `dism` is whether DISM still
+/// runs now that the script has ended: something may have stopped only the script, and DISM goes on removing the
+/// feature it was at.
+fn outcomes(plans: &[Plan], ran: &Result<Ran, String>, before: usize, dism: bool) -> Vec<Outcome> {
+    if let Some(reason) = not_run(ran) {
+        return plans.iter().map(|_| Outcome::NotRemoved(reason.clone())).collect();
+    }
+    let codes = codes(ran);
+    let mut next = before;
+    // The first code of a plan's calls that isn't success, or none if the script didn't get through them.
+    let of_plans: Vec<Option<i64>> = plans
+        .iter()
+        .map(|plan| {
+            let first = next;
+            next += plan.calls().len();
+            let own = codes.get(first..next)?;
+            Some(own.iter().copied().find(|code| ![0, NO_SERVICE].contains(code)).unwrap_or(0))
+        })
+        .collect();
+    let ended_at = plans.iter().zip(&of_plans).position(|(plan, code)| !plan.is_empty() && code.is_none());
+    let ended_at = ended_at.filter(|_| codes.len() >= before);
     plans
         .iter()
+        .zip(of_plans)
         .enumerate()
-        .map(|(index, plan)| match plan.feature {
+        .map(|(index, (plan, code))| match plan.feature {
             _ if plan.is_empty() => Outcome::AlreadyGone,
             Some(_) if dism && ended_at == Some(index) => Outcome::NotRemoved(STILL_RUNNING.to_owned()),
-            feature => outcome(code(plan), feature.is_some()),
+            feature => outcome(code, feature.is_some()),
         })
         .collect()
+}
+
+/// What happened to each app Windows kept for new accounts. Whether it is among those Windows still keeps, `left`,
+/// counts more than what DISM said, whose code only tells why.
+fn spare_outcomes(spare: &[Package], ran: &Result<Ran, String>, left: &[Package]) -> Vec<Outcome> {
+    let codes = codes(ran);
+    let outcome = |(index, package): (usize, &Package)| match not_run(ran) {
+        _ if !left.contains(package) => Outcome::Removed,
+        // Something else went all the same, so not that nothing changed.
+        Some(reason) => Outcome::NotRemoved(reason.trim_start_matches("Nothing changed: ").to_owned()),
+        None => match outcome(codes.get(index).copied(), true) {
+            Outcome::NotRemoved(reason) => Outcome::NotRemoved(reason),
+            _ => Outcome::NotRemoved("Windows said it was done, but still keeps it.".to_owned()),
+        },
+    };
+    spare.iter().enumerate().map(outcome).collect()
 }
 
 fn dism_runs() -> bool {
@@ -539,11 +716,19 @@ fn turned_off_title(name: &str, done: usize, all: usize) -> String {
     format!("Turned off {}{name}", if done < all { "part of " } else { "" })
 }
 
-/// Turns the parts off, or removes them, in one script as administrator, and says what happened to each.
-pub fn turn_off(parts: &[Part]) -> Vec<Outcome> {
+/// What happened to each part, and to each app Windows kept for new accounts.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Done {
+    pub parts: Vec<Outcome>,
+    pub spare: Vec<Outcome>,
+}
+
+/// Turns the parts off, or removes them, and removes the `spare` apps Windows keeps for new accounts, all in one
+/// script as administrator.
+pub fn turn_off(parts: &[Part], spare: &[Package]) -> Done {
     let plans: Vec<Plan> = parts.iter().map(|part| Plan::of(*part)).collect();
-    if plans.iter().all(Plan::is_empty) {
-        return plans.iter().map(|_| Outcome::AlreadyGone).collect();
+    if spare.is_empty() && plans.iter().all(Plan::is_empty) {
+        return Done { parts: plans.iter().map(|_| Outcome::AlreadyGone).collect(), spare: Vec::new() };
     }
     let keys: Vec<&str> = parts.iter().map(|part| part.key()).collect();
     let journal = changes::journal();
@@ -553,26 +738,28 @@ pub fn turn_off(parts: &[Part]) -> Vec<Outcome> {
             written.push(None);
             continue;
         }
-        let lasting = plan.feature.map(|_| "Windows Features in Control Panel installs it again.");
+        let lasting = plan.feature.map(|feature| feature.kind.way_back("it", "it"));
         let title = match plan.feature {
             // It is only called removed once DISM says so, as that is what `removed_since` goes by.
             Some(_) => format!("Removing {}", part.name()),
             None => turned_off_title(part.name(), 1, 1),
         };
-        match journal.begin(&title, part.note(), plan.steps(), lasting) {
+        match journal.begin(&title, part.past_note(), plan.steps(), lasting.as_deref()) {
             Ok(id) => written.push(Some(id)),
             Err(error) => {
                 // Those written down before it won't happen either.
                 written.into_iter().flatten().for_each(|id| journal.forget(id));
                 let reason = format!("Nothing changed: the way back can't be written down. ({error})");
-                return plans.iter().map(|_| Outcome::NotRemoved(reason.clone())).collect();
+                let failed = |count| vec![Outcome::NotRemoved(reason.clone()); count];
+                return Done { parts: failed(parts.len()), spare: failed(spare.len()) };
             }
         }
     }
-    applog::info("services", format!("Turning off {}", keys.join(", ")));
+    applog::info("services", format!("Turning off {:?}, and {} apps for new accounts", keys, spare.len()));
     // DISM can take minutes for a feature.
-    let ran = run(&plans, Duration::from_secs(600));
-    let outcomes = outcomes(&plans, ran, dism_runs());
+    let ran = run(&plans, spare, Duration::from_secs(600));
+    let outcomes = outcomes(&plans, &ran, spare.len(), dism_runs());
+    let left = if spare.is_empty() { Vec::new() } else { provisioned::list() };
     for (((part, plan), outcome), id) in parts.iter().zip(&plans).zip(&outcomes).zip(written) {
         let Some(id) = id else { continue };
         match outcome {
@@ -583,14 +770,14 @@ pub fn turn_off(parts: &[Part]) -> Vec<Outcome> {
                 if reason != STILL_RUNNING {
                     let steps = plan.steps();
                     journal.keep_what_changed(id, &steps, |done| {
-                        (turned_off_title(part.name(), done.len(), steps.len()), part.note().to_owned())
+                        (turned_off_title(part.name(), done.len(), steps.len()), part.past_note().to_owned())
                     });
                 }
             }
-            Outcome::TurnedOff | Outcome::AlreadyGone => {}
+            Outcome::TurnedOff | Outcome::AlreadyGone | Outcome::RemovedHere(_) => {}
         }
     }
-    outcomes
+    Done { parts: outcomes, spare: spare_outcomes(spare, &ran, &left) }
 }
 
 /// Whether the app ever changes this service, for checking what the list of changes names.
@@ -606,17 +793,20 @@ pub fn changes_task(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
-    fn plan_of(part: Part) -> Plan<'static> {
+    fn plan_of(part: Part) -> Plan {
         let spec = part.spec();
         Plan {
-            key: spec.key,
             services: spec.services.iter().map(|service| (service.name, Start::Auto, service.off)).collect(),
             tasks: spec.tasks.to_vec(),
-            feature: spec.feature.as_ref().map(|feature| feature.name),
+            feature: spec.feature.as_ref(),
         }
     }
+
+    const NOTHING: Plan = Plan { services: Vec::new(), tasks: Vec::new(), feature: None };
 
     fn part(key: &str) -> Part {
         Part::all().find(|part| part.key() == key).unwrap()
@@ -628,10 +818,14 @@ mod tests {
         for (index, key) in keys.iter().enumerate() {
             assert!(!keys[index + 1..].contains(key), "{key} is listed twice");
         }
-        // Only telemetry is picked for you; the rest depends on what the PC is used for.
-        assert_eq!(Part::all().filter(|part| part.recommended()).collect::<Vec<_>>(), [part("DiagTrack")]);
-        // Location is never offered on a laptop.
-        assert_eq!(Part::all().filter(|part| part.spec().desktop_only).collect::<Vec<_>>(), [part("lfsvc")]);
+        // Only telemetry and the PowerShell without protections are picked for you; the rest depends on what the PC
+        // is used for.
+        let picked: Vec<&str> = Part::all().filter(|part| part.recommended()).map(Part::key).collect();
+        assert_eq!(picked, ["DiagTrack", "PowerShellV2"]);
+        // Location is never offered on a laptop, and Internet Explorer not where its file only opens Edge.
+        let only = |only: Only| Part::all().filter(|part| part.spec().only == only).map(Part::key).collect::<Vec<_>>();
+        assert_eq!(only(Only::Desktop), ["lfsvc"]);
+        assert_eq!(only(Only::Windows10), ["InternetExplorer"]);
         for part in Part::all() {
             let spec = part.spec();
             assert!(!spec.name.is_empty() && !spec.note.is_empty(), "{part:?}");
@@ -640,9 +834,22 @@ mod tests {
             // A feature is removed, never turned off, so it stands alone.
             assert!(spec.feature.is_none() || pieces == 1, "{part:?}");
             assert_eq!(part.turns_off(), spec.feature.is_none());
+            if let Some(feature) = &spec.feature {
+                assert!(!feature.files.is_empty(), "{part:?}");
+                // Capabilities have a version in their name, and features don't.
+                assert_eq!(feature.name.contains("~~~~"), feature.kind == Kind::Capability, "{part:?}");
+            }
             for task in spec.tasks {
                 assert!(!task.starts_with('\\') && !task.ends_with('\\'), "{task}");
             }
+        }
+    }
+
+    #[test]
+    fn the_list_of_changes_doesnt_advise_keeping_what_is_gone() {
+        assert_eq!(part("WindowsMediaPlayer").past_note(), "The old player beside today's Media Player.");
+        for part in Part::all() {
+            assert!(part.past_note().ends_with('.') && !part.past_note().contains("Keep it"), "{}", part.key());
         }
     }
 
@@ -728,33 +935,22 @@ mod tests {
     }
 
     #[test]
-    fn the_script_turns_off_only_what_is_there_with_windows_own_programs() {
-        let message = Path::new(r"C:\Users\O'Brien\AppData\Local\Temp\UpdateCheck-services-0123456789abcdef.txt");
-        let plans: Vec<Plan> = Part::all().map(plan_of).collect();
-        let text = script(&plans, message);
-        assert!(text.starts_with(elevated::PREAMBLE));
-        // PowerShell gets the script as one word in double quotes, which one in it would end.
-        assert!(!text.contains('"'), "{text}");
-        assert!(text.len() <= elevated::LONGEST_SCRIPT, "{} characters is too long for ShellExecute", text.len());
-        assert!(text.contains(r"$m='C:\Users\O''Brien\AppData\Local\Temp\UpdateCheck-services-0123456789abcdef.txt'"));
-        assert!(text.contains("$w=[Environment]::SystemDirectory;") && text.contains(r"$x='\Microsoft\Windows\';"));
-        assert!(text.contains(r"& ($w+'\sc.exe') config $n start= $t") && text.contains(r"& ($w+'\schtasks.exe')"));
-        assert!(text.contains("/DISABLE"));
-        assert!(text.contains(
-            "W 'DiagTrack' (C (S 'DiagTrack' disabled) \
-             (T 'Customer Experience Improvement Program\\Consolidator') \
-             (T 'Customer Experience Improvement Program\\UsbCeip') (T 'Feedback\\Siuf\\DmClient') \
-             (T 'Feedback\\Siuf\\DmClientOnScenarioDownload'));"
-        ));
-        assert!(text.contains("W 'WSAIFabricSvc' (C (S 'WSAIFabricSvc' demand));"));
-        assert!(text.contains("W 'lfsvc' (C (S 'lfsvc' disabled));"));
-        assert!(text.contains("W 'OobeDiscovery' (C (T 'WwanSvc\\OobeDiscovery'));"));
-        assert!(text.contains("W 'SmbDirect' (C (F 'SmbDirect'));"));
-        assert!(text.contains(r"& ($w+'\Dism.exe') /Online /Disable-Feature ('/FeatureName:'+$f) /NoRestart /Quiet"));
-        // What isn't there anymore isn't in it, and without a feature DISM isn't either.
-        let empty = Plan { key: "PcaSvc", services: Vec::new(), tasks: Vec::new(), feature: None };
-        let text = script(&[empty, plan_of(part("lfsvc"))], message);
-        assert!(!text.contains("PcaSvc") && text.contains("'lfsvc'") && !text.contains("Dism"));
+    fn the_calls_change_only_what_is_there_and_new_accounts_come_first() {
+        let calls_of = |key: &str| plan_of(part(key)).calls();
+        let telemetry = calls_of("DiagTrack");
+        assert_eq!(telemetry[0], json!({ "do": "S", "with": ["DiagTrack", "disabled", "stop"] }));
+        let task = r"\Microsoft\Windows\Customer Experience Improvement Program\Consolidator";
+        assert_eq!(telemetry[1], json!({ "do": "T", "with": [task, "/DISABLE"] }));
+        assert_eq!(telemetry.len(), 5);
+        assert_eq!(calls_of("WSAIFabricSvc")[0]["with"][1], "demand");
+        let one = |option: &str, name: &str| vec![json!({ "do": "F", "with": [option, name] })];
+        assert_eq!(calls_of("SmbDirect"), one("/Disable-Feature", "/FeatureName:SmbDirect"));
+        let recorder = "/CapabilityName:App.StepsRecorder~~~~0.0.1.0";
+        assert_eq!(calls_of("StepsRecorder"), one("/Remove-Capability", recorder));
+
+        let clock = provisioned::tests::package("Microsoft.WindowsAlarms");
+        let all = calls(&[NOTHING, plan_of(part("SmbDirect"))], std::slice::from_ref(&clock));
+        assert_eq!(all, [clock.removal(), calls_of("SmbDirect").remove(0)]);
     }
 
     #[test]
@@ -766,49 +962,84 @@ mod tests {
         assert_eq!(Start::from_sc("boot"), None);
     }
 
+    /// What the script writes when every call of the plan goes well but the last, which ends with `code`.
+    fn lines(plan: &Plan, code: i64) -> String {
+        "0\r\n".repeat(plan.calls().len() - 1) + &format!("{code}\r\n")
+    }
+
     #[test]
     fn each_part_gets_what_the_script_said_of_it() {
-        let plans: Vec<Plan> = ["DiagTrack", "PcaSvc", "WorkFolders-Client", "SmbDirect", "lfsvc", "OobeDiscovery"]
-            .map(|key| plan_of(part(key)))
-            .into();
-        let gone = Plan { key: "WSAIFabricSvc", services: Vec::new(), tasks: Vec::new(), feature: None };
-        let plans: Vec<Plan> = plans.into_iter().chain([gone]).collect();
-        let message = "\u{feff}DiagTrack 0\r\nPcaSvc 5\nWorkFolders-Client 3010\nSmbDirect -2146498548\nlfsvc 1072\n";
-        let said = outcomes(&plans, Ok(Ran::Done(0, message.to_owned())), false);
-        assert_eq!(
-            said,
-            [
-                Outcome::TurnedOff,
-                Outcome::NotRemoved("Windows doesn't let even an administrator turn it off. (error 5)".to_owned()),
-                Outcome::RemovedAtRestart,
-                Outcome::NotRemoved("Windows couldn't remove it. (error 0x800F080C)".to_owned()),
-                Outcome::NotRemoved("Windows couldn't turn it off. (error 1072)".to_owned()),
-                Outcome::NotRemoved("Windows stopped before it got to it.".to_owned()),
-                Outcome::AlreadyGone,
-            ]
-        );
-        let cancelled = outcomes(&plans[..2], Ok(Ran::Cancelled), false);
+        let keys = ["DiagTrack", "PcaSvc", "WorkFolders-Client", "SmbDirect", "lfsvc", "OobeDiscovery"];
+        let mut plans: Vec<Plan> = keys.map(|key| plan_of(part(key))).into();
+        let codes = [NO_SERVICE, 5, RESTART, -2146498548, 1072];
+        let message: String = plans.iter().zip(codes).map(|(plan, code)| lines(plan, code)).collect();
+        // What is gone already isn't in the script, and so takes no line of it.
+        plans.insert(1, NOTHING);
+        let said = outcomes(&plans, &Ok(Ran::Done(0, message.clone())), 0, false);
+        let expected = [
+            Outcome::TurnedOff,
+            Outcome::AlreadyGone,
+            Outcome::NotRemoved("Windows doesn't let even an administrator turn it off. (error 5)".to_owned()),
+            Outcome::RemovedAtRestart,
+            Outcome::NotRemoved("Windows couldn't remove it. (error 0x800F080C)".to_owned()),
+            Outcome::NotRemoved("Windows couldn't turn it off. (error 1072)".to_owned()),
+            Outcome::NotRemoved("Windows stopped before it got to it.".to_owned()),
+        ];
+        assert_eq!(said, expected);
+        // The same after the lines of two apps for new accounts, whatever those say.
+        assert_eq!(outcomes(&plans, &Ok(Ran::Done(0, format!("5\n0\n{message}"))), 2, false), expected);
+        let cancelled = outcomes(&plans[2..4], &Ok(Ran::Cancelled), 0, false);
         assert_eq!(cancelled, [Outcome::NotRemoved(NO_RIGHTS.to_owned()), Outcome::NotRemoved(NO_RIGHTS.to_owned())]);
         assert_eq!(code_text(-2146498548), "0x800F080C");
         assert_eq!(code_text(3010), "3010");
     }
 
     #[test]
+    fn a_part_is_only_off_once_every_call_of_it_went_well() {
+        let telemetry = [plan_of(part("DiagTrack"))];
+        let said = |message: &str| outcomes(&telemetry, &Ok(Ran::Done(0, message.to_owned())), 0, false).remove(0);
+        assert_eq!(said("0\n0\n0\n0\n0\n"), Outcome::TurnedOff);
+        assert!(matches!(said("0\n1\n0\n0\n0\n"), Outcome::NotRemoved(reason) if reason.contains("(error 1)")));
+        assert_eq!(said("0\n0\n0\n0\n"), Outcome::NotRemoved("Windows stopped before it got to it.".to_owned()));
+    }
+
+    #[test]
     fn a_feature_dism_still_removes_isnt_called_untouched() {
-        let plan = |key, feature| Plan {
-            key,
-            services: if feature { Vec::new() } else { vec![("A", Start::Auto, Start::Disabled)] },
-            tasks: Vec::new(),
-            feature: feature.then_some(key),
-        };
-        let ended = |plans: &[Plan], dism| outcomes(plans, Ok(Ran::Done(1, "one 0\n".to_owned())), dism);
+        let feature = || plan_of(part("WorkFolders-Client"));
+        let service = || Plan { services: vec![("A", Start::Auto, Start::Disabled)], ..NOTHING };
+        let ended = |plans: &[Plan], before, dism| outcomes(plans, &Ok(Ran::Done(1, "0\n".to_owned())), before, dism);
         let working = Outcome::NotRemoved(STILL_RUNNING.to_owned());
         let never = Outcome::NotRemoved("Windows stopped before it got to it.".to_owned());
-        let plans = [plan("one", true), plan("two", true), plan("three", true)];
-        assert_eq!(ended(&plans, true), [Outcome::Removed, working, never.clone()]);
-        assert_eq!(ended(&plans, false), [Outcome::Removed, never.clone(), never.clone()]);
+        let plans = [feature(), feature(), feature()];
+        assert_eq!(ended(&plans, 0, true), [Outcome::Removed, working.clone(), never.clone()]);
+        assert_eq!(ended(&plans, 0, false), [Outcome::Removed, never.clone(), never.clone()]);
         // It ended at a service, so DISM is at work for something else.
-        assert_eq!(ended(&[plan("two", false), plan("three", true)], true), [never.clone(), never]);
+        assert_eq!(
+            ended(&[feature(), service(), feature()], 0, true),
+            [Outcome::Removed, never.clone(), never.clone()]
+        );
+        // It ended at an app for new accounts, or right after the only one.
+        assert_eq!(ended(&[feature()], 2, true), [never]);
+        assert_eq!(ended(&[feature()], 1, true), [working]);
+    }
+
+    #[test]
+    fn what_windows_still_keeps_for_new_accounts_counts_more_than_what_dism_said() {
+        let [clock, tips, paint] = ["A.Clock", "A.Tips", "A.Paint"].map(provisioned::tests::package);
+        let spare = [clock.clone(), tips.clone(), paint.clone()];
+        let kept = |reason: &str| Outcome::NotRemoved(reason.to_owned());
+        let done = |message: &str| Ok(Ran::Done(0, message.to_owned()));
+        assert_eq!(
+            spare_outcomes(&spare, &done("5\n0\n5\n"), &[tips.clone(), paint]),
+            [
+                Outcome::Removed,
+                kept("Windows said it was done, but still keeps it."),
+                kept("Windows doesn't let even an administrator remove it. (error 5)"),
+            ]
+        );
+        let cancelled = spare_outcomes(&spare[..1], &Ok(Ran::Cancelled), &spare);
+        assert_eq!(cancelled, [kept("Windows didn't get administrator rights.")]);
+        assert_eq!(spare_outcomes(&[tips], &Ok(Ran::TimedOut), &[]), [Outcome::Removed]);
     }
 
     #[test]
@@ -826,44 +1057,5 @@ mod tests {
         for (part, on) in scan() {
             println!("{:<24} {on:?}", part.key());
         }
-    }
-
-    /// Runs the script the way turning off does, but without administrator rights and only for a service and a
-    /// task that don't exist, so it changes nothing and shows that PowerShell takes the script and that every
-    /// part reports back: `cargo test services_dry_run -- --ignored --nocapture`. DISM is left out, as tests
-    /// never run it.
-    #[test]
-    #[ignore]
-    fn services_dry_run() {
-        use std::os::windows::process::CommandExt;
-        let missing = ("UpdateCheckNoSuchService", Start::Auto, Start::Disabled);
-        let plans = [
-            Plan { key: "a", services: vec![missing], tasks: Vec::new(), feature: None },
-            Plan { key: "b", services: Vec::new(), tasks: vec![r"UpdateCheck\NoSuchTask"], feature: None },
-            Plan { key: "c", services: vec![missing], tasks: vec![r"UpdateCheck\NoSuchTask"], feature: None },
-        ];
-        let folder =
-            std::env::temp_dir().join(format!("UpdateCheck-test-services-{} O\u{2019}Brien", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let (message_path, mut message_file) = elevated::message_file(&folder, "services").unwrap();
-        let text = script(&plans, &message_path);
-        let status = std::process::Command::new(system::powershell())
-            .raw_arg(elevated::parameters(&text))
-            .creation_flags(system::CREATE_NO_WINDOW)
-            .status()
-            .unwrap();
-        let message = elevated::read_message(&mut message_file);
-        drop(message_file);
-        let _ = std::fs::remove_dir_all(&folder);
-        println!("exit {:?}\n{message}", status.code());
-        let codes = codes(&message);
-        let keys: Vec<&str> = codes.iter().map(|(key, _)| *key).collect();
-        assert_eq!(keys, ["a", "b", "c"], "{message}");
-        // A service that isn't there is as good as off, and a task that isn't there fails, also after one that
-        // went well.
-        assert!(!text.contains("Dism"));
-        assert_eq!(codes[0].1, 0, "{message}");
-        assert_ne!(codes[1].1, 0, "{message}");
-        assert_eq!(codes[2].1, codes[1].1, "{message}");
     }
 }

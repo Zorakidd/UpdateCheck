@@ -31,6 +31,7 @@ use egui::{
 use crate::display::Display;
 use crate::graphics::{DriverChecks, Vendor, VendorApp};
 use crate::pending::{self, PendingChecks, SharedSearch, Status};
+use crate::services::Kind;
 use crate::state::{self, Now, State, Step};
 use crate::tidy::{self, Area};
 use crate::ui::{self, Look};
@@ -1701,26 +1702,60 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             }
             // Services and features belong to the whole PC.
             let parts: Vec<_> = apps.iter().filter_map(apps::App::part).collect();
+            let mut pc_notes = Vec::new();
             if !parts.is_empty() {
                 let names: Vec<&str> = parts.iter().map(|part| part.name()).collect();
                 let is = if parts.len() == 1 { "is" } else { "are" };
-                notes.push(format!(
+                pc_notes.push(format!(
                     "{} {is} for every account on this PC, so Windows asks once for administrator rights.",
                     apps::and_list(&names)
                 ));
-                let (services, features): (Vec<_>, Vec<_>) = names.iter().zip(&parts).partition(|(_, p)| p.turns_off());
-                let services: Vec<&str> = services.into_iter().map(|(name, _)| *name).collect();
-                let features: Vec<&str> = features.into_iter().map(|(name, _)| *name).collect();
+                let of_kind = |kind: Option<Kind>| -> Vec<&str> {
+                    parts.iter().filter(|part| part.kind() == kind).map(|part| part.name()).collect()
+                };
+                let services = of_kind(None);
                 if !services.is_empty() {
-                    notes.push(format!("Undo under Settings > Changes turns {} on again.", apps::and_list(&services)));
+                    pc_notes
+                        .push(format!("Undo under Settings > Changes turns {} on again.", apps::and_list(&services)));
                 }
-                if !features.is_empty() {
-                    notes.push(format!("Windows Features installs {} again.", apps::and_list(&features)));
+                for kind in [Kind::Feature, Kind::Capability] {
+                    let features = of_kind(Some(kind));
+                    if !features.is_empty() {
+                        let them = if features.len() == 1 { "it" } else { "them" };
+                        pc_notes.push(kind.way_back(&apps::and_list(&features), them));
+                    }
+                }
+            }
+            // The rest of what needs an administrator: Windows installs these in new accounts too.
+            let mut new_notes = Vec::new();
+            let for_new: Vec<&str> = apps.iter().flat_map(|app| app.for_new()).map(String::as_str).collect();
+            if !for_new.is_empty() {
+                let which = match for_new.len() {
+                    1..=5 => apps::and_list(&for_new),
+                    count => format!("{count} apps"),
+                };
+                new_notes.push(format!(
+                    "Windows no longer installs {which} in new accounts on this PC, and other accounts keep what they have."
+                ));
+                if parts.is_empty() {
+                    new_notes.push("Windows asks once for administrator rights for that.".to_owned());
+                }
+                // The note on the Store above is only on this account's apps.
+                if !apps.iter().any(apps::App::is_package) {
+                    let them = if for_new.len() == 1 { "it" } else { "them" };
+                    new_notes.push(format!(
+                        "Any account can still install {them} from the Microsoft Store for as long as it offers {them}."
+                    ));
                 }
             }
             DialogText {
                 title,
-                body: format!("{}\n\n{}", names.join("\n"), notes.join(" ")),
+                // What is only this account's, what is the whole PC's and what new accounts get, each on its own.
+                body: [names.join("\n"), notes.join(" "), pc_notes.join(" "), new_notes.join(" ")]
+                    .into_iter()
+                    .filter(|paragraph| !paragraph.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
                 buttons: vec![(button, Look::Danger), ("Cancel".to_owned(), Look::Secondary)],
                 focus: 1,
                 ..Default::default()
@@ -1960,7 +1995,7 @@ mod tests {
     fn removing_apps_says_which_may_not_come_back() {
         let settings = state::Settings::default();
         let notes = |packages: &[&str]| {
-            let apps = packages.iter().map(|package| apps::App::listed(package)).collect();
+            let apps = packages.iter().map(|package| apps::App::listed(package, false)).collect();
             let body = dialog_text(&Dialog::RemoveApps(apps), &settings).body;
             body.split_once("\n\n").unwrap().1.to_owned()
         };
@@ -1991,7 +2026,32 @@ mod tests {
         assert_eq!(text.title, "Remove 2 apps?");
         let notes = "Telemetry and Work Folders are for every account on this PC, so Windows asks once for \
                      administrator rights. Undo under Settings > Changes turns Telemetry on again. Windows \
-                     Features installs Work Folders again.";
+                     Features in Control Panel installs Work Folders again.";
         assert_eq!(text.body, format!("\u{2022} Telemetry (turned off)\n\u{2022} Work Folders\n\n{notes}"));
+        let body = dialog_text(&Dialog::RemoveApps(vec![part("WordPad"), part("StepsRecorder")]), &settings).body;
+        assert!(body.ends_with(
+            "Optional features in Windows Settings installs WordPad and Steps Recorder again for as long as Microsoft \
+             offers them."
+        ));
+    }
+
+    #[test]
+    fn removing_an_app_new_accounts_get_too_says_what_the_administrator_rights_are_for() {
+        use crate::services::Part;
+        let settings = state::Settings::default();
+        let notes = |apps: Vec<apps::App>| {
+            let body = dialog_text(&Dialog::RemoveApps(apps), &settings).body;
+            body.split_once("\n\n").unwrap().1.to_owned()
+        };
+        let weather = || apps::App::listed("Microsoft.BingWeather", true);
+        let store = "You can install it again from the Microsoft Store for as long as it offers it.";
+        let new =
+            "Windows no longer installs Weather in new accounts on this PC, and other accounts keep what they have.";
+        let asks = "Windows asks once for administrator rights for that.";
+        assert_eq!(notes(vec![weather()]), format!("{store}\n\n{new} {asks}"));
+        // With a part of the whole PC, that already says so.
+        let telemetry = apps::App::of_part(Part::all().next().unwrap());
+        let both = notes(vec![weather(), telemetry]);
+        assert!(both.ends_with(new) && both.matches("administrator rights").count() == 1, "{both}");
     }
 }

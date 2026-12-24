@@ -1,6 +1,6 @@
 //! The Apps tab: the apps that came with Windows or the PC and can still go, ticked off and removed for this
-//! account in one go, and how to remove the few that only Settings can. Services and features of the whole PC
-//! go with them, as administrator.
+//! account in one go, and how to remove the few that only Settings can. Services and features of the whole PC,
+//! and what Windows installs in new accounts, go with them, as administrator.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -326,7 +326,7 @@ impl App {
         };
         let mut ignore = None;
         let (pc, account): (Vec<apps::App>, Vec<apps::App>) =
-            scan.apps.into_iter().partition(|app| app.part().is_some());
+            scan.apps.into_iter().partition(apps::App::is_for_whole_pc);
         let (recommended, others): (Vec<apps::App>, Vec<apps::App>) =
             account.into_iter().partition(|app| app.recommended);
         if !recommended.is_empty() {
@@ -341,8 +341,8 @@ impl App {
         }
         if !pc.is_empty() {
             ui::section(ui, "For the whole PC", 18.0);
-            let text = "Services and features of Windows that every account on this PC shares. Windows asks once \
-                        for administrator rights.";
+            let text = "Services, features and apps for every account on this PC. Windows asks once for \
+                        administrator rights.";
             ui::text(ui, text, ui::regular(12.0), p.muted);
             ui.add_space(6.0);
             ignore = ignore.or(self.app_list(ui, &pc, !removing));
@@ -501,10 +501,16 @@ impl App {
             ("Nothing selected".to_owned(), "Tick what you don't use.")
         } else {
             let title = if count == 1 { "1 app selected".to_owned() } else { format!("{count} apps selected") };
-            let pc = chosen.iter().filter(|app| app.part().is_some()).count();
+            let pc = chosen.iter().filter(|app| app.is_for_whole_pc()).count();
             let text = match count {
                 _ if pc == count => "For the whole PC, so Windows asks once for administrator rights.",
                 _ if pc > 0 => "Some are for the whole PC, so Windows asks once for administrator rights.",
+                1 if !chosen[0].for_new().is_empty() => {
+                    "Windows asks once for administrator rights, to keep it out of new accounts too."
+                }
+                _ if chosen.iter().any(|app| !app.for_new().is_empty()) => {
+                    "Windows asks once for administrator rights, to keep them out of new accounts too."
+                }
                 _ => "Only your account is affected. You are asked first, and told how to get it back.",
             };
             (title, text)

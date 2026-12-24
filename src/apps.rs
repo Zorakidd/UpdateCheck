@@ -5,6 +5,9 @@
 //! nothing, so Windows doesn't ask for an app to open them. Services and features of the whole PC that hardly
 //! anyone needs are on [`crate::services`]' list, and are offered here too.
 //!
+//! Windows installs most of these apps in every new account as well. With administrator rights that ends too, and
+//! without them the app still goes from this account.
+//!
 //! Only apps on the list below are ever offered. Everything else, including what Windows itself needs and the
 //! everyday apps such as Calculator, Photos or Notepad, is left alone.
 
@@ -18,6 +21,7 @@ use windows::Management::Deployment::{PackageManager, PackageTypes};
 use windows::core::{HRESULT, HSTRING};
 
 use crate::changes::{self, Set};
+use crate::provisioned::{self, Package};
 use crate::services::{self, Part};
 use crate::system::{self, Hive};
 use crate::{applog, sandbox, startup_apps};
@@ -292,8 +296,13 @@ pub struct App {
     /// The packages of the same name merged into it, such as Game Bar's two. Ignore may have set the app aside
     /// under one of them.
     merged: Vec<String>,
+    /// Whether Windows installs it in every new account as well.
+    spare: bool,
     removal: Removal,
 }
+
+/// The entry of the apps Windows only installs in new accounts, under which Ignore sets it aside.
+const NEW_ACCOUNTS: &str = "NewAccounts";
 
 /// How an app goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -307,6 +316,8 @@ enum Removal {
     TurnOff { switch: Switch, startup: Vec<&'static str> },
     /// It belongs to the whole PC, so an administrator turns it off or removes it, with the others chosen.
     Pc(Part),
+    /// Apps this account doesn't have, but every new one gets, by their families and what they are called.
+    NewAccounts { families: Vec<String>, names: Vec<String> },
 }
 
 impl App {
@@ -318,13 +329,43 @@ impl App {
             recommended: part.recommended(),
             package: part.key().to_owned(),
             merged: Vec::new(),
+            spare: false,
             removal: Removal::Pc(part),
         }
     }
 
-    /// The entry for an installed app of the catalog.
+    /// The entry for the apps this account doesn't have, but every new one gets.
+    fn for_new_accounts(families: Vec<String>, mut names: Vec<String>, recommended: bool) -> App {
+        names.sort_by_key(|name| name.to_lowercase());
+        // Such as Game Bar's two packages.
+        names.dedup();
+        let (name, note) = match names.as_slice() {
+            [name] => (
+                format!("{name} for new accounts"),
+                "You don't have it, but Windows installs it in every new account on this PC.".to_owned(),
+            ),
+            _ => (
+                "Apps for new accounts".to_owned(),
+                format!(
+                    "You don't have them, but Windows installs them in every new account on this PC: {}.",
+                    and_list(&names)
+                ),
+            ),
+        };
+        App {
+            name,
+            note,
+            recommended,
+            package: NEW_ACCOUNTS.to_owned(),
+            merged: Vec::new(),
+            spare: false,
+            removal: Removal::NewAccounts { families, names },
+        }
+    }
+
+    /// The entry for an installed app of the catalog, which every new account gets too if it is `spare`.
     #[cfg(test)]
-    pub fn listed(package: &str) -> App {
+    pub fn listed(package: &str, spare: bool) -> App {
         let known = known(package).unwrap();
         App {
             name: known.name.to_owned(),
@@ -332,6 +373,7 @@ impl App {
             recommended: known.recommended,
             package: package.to_owned(),
             merged: Vec::new(),
+            spare,
             removal: Removal::Packages(Vec::new()),
         }
     }
@@ -339,7 +381,7 @@ impl App {
     /// Whether the app is turned off rather than removed.
     pub fn turns_off(&self) -> bool {
         match self.removal {
-            Removal::Packages(_) => false,
+            Removal::Packages(_) | Removal::NewAccounts { .. } => false,
             Removal::TurnOff { .. } => true,
             Removal::Pc(part) => part.turns_off(),
         }
@@ -349,7 +391,7 @@ impl App {
     pub fn switch(&self) -> Option<Switch> {
         match self.removal {
             Removal::TurnOff { switch, .. } => Some(switch),
-            Removal::Packages(_) | Removal::Pc(_) => None,
+            Removal::Packages(_) | Removal::Pc(_) | Removal::NewAccounts { .. } => None,
         }
     }
 
@@ -357,7 +399,30 @@ impl App {
     pub fn part(&self) -> Option<Part> {
         match self.removal {
             Removal::Pc(part) => Some(part),
-            Removal::Packages(_) | Removal::TurnOff { .. } => None,
+            Removal::Packages(_) | Removal::TurnOff { .. } | Removal::NewAccounts { .. } => None,
+        }
+    }
+
+    /// Whether it isn't this account's: a part of the whole PC, or what only new accounts get.
+    pub fn is_for_whole_pc(&self) -> bool {
+        matches!(self.removal, Removal::Pc(_) | Removal::NewAccounts { .. })
+    }
+
+    /// The apps it stands for that Windows installs in every new account, which an administrator ends.
+    pub fn for_new(&self) -> &[String] {
+        match &self.removal {
+            Removal::NewAccounts { names, .. } => names,
+            _ if self.spare => std::slice::from_ref(&self.name),
+            _ => &[],
+        }
+    }
+
+    /// The families of those apps.
+    fn families_for_new(&self) -> &[String] {
+        match &self.removal {
+            Removal::NewAccounts { families, .. } => families,
+            Removal::Packages(families) if self.spare => families,
+            _ => &[],
         }
     }
 
@@ -478,17 +543,19 @@ pub fn scan() -> Result<Scan, String> {
         .FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main)
         .map_err(|error| format!("Windows couldn't list the apps: {}", error.message()))?;
     let mut apps: Vec<App> = Vec::new();
+    let mut installed = Vec::new();
     let mut game_bar = false;
     for package in packages {
         let Ok(id) = package.Id() else { continue };
         let Ok(name) = id.Name().map(|name| name.to_string()) else { continue };
         game_bar |= is_game_bar(&name);
         let Some(known) = known(&name) else { continue };
+        let Ok(family) = id.FamilyName().map(|name| name.to_string()) else { continue };
+        installed.push(family.clone());
         // Parts of Windows are signed by Windows itself and can't be removed for one account.
         if package.SignatureKind().is_ok_and(|kind| kind == PackageSignatureKind::System) {
             continue;
         }
-        let Ok(family) = id.FamilyName().map(|name| name.to_string()) else { continue };
         // One package per version or processor type the app is installed in, all of one family.
         if let Some(app) = apps.iter_mut().find(|app| app.package == name) {
             if let Removal::Packages(families) = &mut app.removal
@@ -500,7 +567,7 @@ pub fn scan() -> Result<Scan, String> {
         }
         let display = if known.name.is_empty() {
             let own = package.DisplayName().map(|name| name.to_string()).unwrap_or_default();
-            if own.is_empty() || own.starts_with("ms-resource:") { name[known.package.len()..].to_owned() } else { own }
+            if own.is_empty() || own.starts_with("ms-resource:") { listed_name(known, &name) } else { own }
         } else {
             known.name.to_owned()
         };
@@ -510,9 +577,11 @@ pub fn scan() -> Result<Scan, String> {
             recommended: known.recommended,
             package: name,
             merged: Vec::new(),
+            spare: false,
             removal: Removal::Packages(vec![family]),
         });
     }
+    add_new_accounts(&mut apps, provisioned::list(), &installed);
     let mut resume_off = false;
     let startup = startup_apps::status();
     for switch in Switch::ALL {
@@ -523,6 +592,7 @@ pub fn scan() -> Result<Scan, String> {
                 recommended: switch != Switch::Resume,
                 package: switch.key().to_owned(),
                 merged: Vec::new(),
+                spare: false,
                 removal: Removal::TurnOff {
                     switch,
                     startup: if switch == Switch::Startup { startup.on.clone() } else { Vec::new() },
@@ -546,6 +616,45 @@ pub fn scan() -> Result<Scan, String> {
     Ok(Scan { apps, guides: guides(), resume_off, startup_off: startup.turned_off, pc_leaving })
 }
 
+/// The name of an app of the list, for a package that doesn't say its own.
+fn listed_name(known: &Known, package: &str) -> String {
+    if known.name.is_empty() { package[known.package.len()..].to_owned() } else { known.name.to_owned() }
+}
+
+fn has_family(families: &[String], family: &str) -> bool {
+    families.iter().any(|own| own.eq_ignore_ascii_case(family))
+}
+
+/// Marks the apps that Windows installs in new accounts too, and adds one entry for those on the list that this
+/// account doesn't have. `kept` is what Windows keeps for them, and `installed` the families this account has.
+fn add_new_accounts(apps: &mut Vec<App>, kept: Vec<Package>, installed: &[String]) {
+    let (mut families, mut names, mut recommended) = (Vec::new(), Vec::new(), true);
+    for package in kept {
+        let Some(known) = known(&package.name) else { continue };
+        let name = listed_name(known, &package.name);
+        // One package of an app may be here and another only kept, such as Game Bar's two.
+        let own = apps.iter_mut().find_map(|app| match &mut app.removal {
+            Removal::Packages(own) if app.name == name || has_family(own, &package.family) => {
+                Some((own, &mut app.spare))
+            }
+            _ => None,
+        });
+        if let Some((own, spare)) = own {
+            *spare = true;
+            if !has_family(own, &package.family) {
+                own.push(package.family);
+            }
+        } else if !has_family(installed, &package.family) {
+            families.push(package.family);
+            names.push(name);
+            recommended &= known.recommended;
+        }
+    }
+    if !families.is_empty() {
+        apps.push(App::for_new_accounts(families, names, recommended));
+    }
+}
+
 /// Put the apps in the order the tab lists them, and make one app of the packages that are the same app under
 /// an old and a new name, such as Microsoft News. The one that stays is the same at every scan, whatever order
 /// Windows listed the packages in, so what is selected keeps to it.
@@ -561,6 +670,7 @@ fn sort_and_merge(apps: &mut Vec<App>) {
         if same {
             b.merged.push(std::mem::take(&mut a.package));
             b.merged.append(&mut a.merged);
+            b.spare |= a.spare;
             if let (Removal::Packages(from), Removal::Packages(into)) = (&mut a.removal, &mut b.removal) {
                 into.append(from);
             }
@@ -857,6 +967,8 @@ pub enum Outcome {
     TurnedOff,
     /// Removed once the PC restarts, for a feature of Windows.
     RemovedAtRestart,
+    /// Gone from this account, but Windows still installs it in new ones, and why.
+    RemovedHere(String),
     NotRemoved(String),
 }
 
@@ -908,13 +1020,8 @@ fn packages_of(manager: &PackageManager, family: &str) -> windows::core::Result<
     Ok(full_names)
 }
 
-/// Remove an app for this account.
-pub fn remove(manager: &PackageManager, app: &App) -> Outcome {
-    let families = match &app.removal {
-        Removal::Packages(families) => families,
-        Removal::TurnOff { switch, startup } => return turn_off(*switch, startup),
-        Removal::Pc(part) => return services::turn_off(&[*part]).remove(0),
-    };
+/// Remove an app, by the families of its packages, for this account.
+fn remove(manager: &PackageManager, app: &App, families: &[String]) -> Outcome {
     if sandbox::on() {
         return Outcome::Removed;
     }
@@ -986,13 +1093,78 @@ impl Uninstalled {
     }
 }
 
+/// What needs an administrator among the apps chosen, all done in one go: the parts of the whole PC, and the apps
+/// Windows installs in new accounts.
+struct WholePc {
+    parts: std::vec::IntoIter<Outcome>,
+    /// What happened to each app for new accounts, by its family.
+    spare: Vec<(String, Outcome)>,
+}
+
+impl WholePc {
+    fn change(apps: &[App]) -> WholePc {
+        let parts: Vec<Part> = apps.iter().filter_map(App::part).collect();
+        let families: Vec<String> = apps.iter().flat_map(|app| app.families_for_new().iter().cloned()).collect();
+        // Looked up now, as the Store may have brought a newer version of one since the scan.
+        let mut spare = if families.is_empty() { Vec::new() } else { provisioned::list() };
+        spare.retain(|package| has_family(&families, &package.family));
+        let done = services::turn_off(&parts, &spare);
+        let mut gone: Vec<String> = Vec::new();
+        for (package, outcome) in spare.iter().zip(&done.spare) {
+            match outcome {
+                Outcome::NotRemoved(reason) => {
+                    applog::warning("apps", format!("New accounts still get {}: {reason}", package.family));
+                }
+                _ => gone.extend(known(&package.name).map(|known| listed_name(known, &package.name))),
+            }
+        }
+        if let Some((title, detail, lasting)) = gone_from_new_accounts(gone) {
+            changes::journal().note(&title, &detail, &lasting);
+        }
+        WholePc {
+            parts: done.parts.into_iter(),
+            spare: spare.into_iter().map(|package| package.family).zip(done.spare).collect(),
+        }
+    }
+
+    /// What happened to the apps of these families for new accounts: the first that didn't go says why.
+    fn for_new(&self, families: &[String]) -> Outcome {
+        let mut all = Outcome::AlreadyGone;
+        for (_, outcome) in self.spare.iter().filter(|(family, _)| has_family(families, family)) {
+            all = outcome.clone();
+            if matches!(all, Outcome::NotRemoved(_)) {
+                break;
+            }
+        }
+        all
+    }
+}
+
+/// The title, the detail and the way back of the entry in the list of changes, for the apps that new accounts no longer
+/// get.
+fn gone_from_new_accounts(mut names: Vec<String>) -> Option<(String, String, String)> {
+    names.sort_by_key(|name| name.to_lowercase());
+    names.dedup();
+    let them = if names.len() == 1 { "it" } else { "them" };
+    let title = match names.len() {
+        0 => return None,
+        1..=3 => format!("Removed {} for new accounts", and_list(&names)),
+        count => format!("Removed {count} apps for new accounts"),
+    };
+    Some((
+        title,
+        format!("Windows no longer installs {} in new accounts on this PC.", and_list(&names)),
+        format!("Any account can still install {them} from the Microsoft Store for as long as it offers {them}."),
+    ))
+}
+
 /// Remove the apps one after another, telling `progress` which one is next, and add what happened to the log each time.
-/// The parts of the whole PC all go at the first of them, so Windows asks for administrator rights only once.
+/// All that needs an administrator goes at the first app that does, so Windows asks only once.
 pub fn remove_all(apps: &[App], progress: impl Fn(usize)) -> Vec<Outcome> {
     let manager = PackageManager::new()
         .map_err(|error| format!("Windows couldn't start removing apps. (error 0x{:08X})", error.code().0 as u32));
-    let parts: Vec<Part> = apps.iter().filter_map(App::part).collect();
-    let mut pc: Option<std::vec::IntoIter<Outcome>> = None;
+    let mut pc: Option<WholePc> = None;
+    let change_pc = || WholePc::change(apps);
     let mut uninstalled = Uninstalled::default();
     let mut outcomes = Vec::new();
     start_log(&log_heading(chrono::Local::now().naive_local(), apps.len()));
@@ -1002,20 +1174,34 @@ pub fn remove_all(apps: &[App], progress: impl Fn(usize)) -> Vec<Outcome> {
             // Parts of Windows are turned off without the package manager.
             (_, Removal::TurnOff { switch, startup }) => turn_off(*switch, startup),
             (_, Removal::Pc(_)) => pc
-                .get_or_insert_with(|| services::turn_off(&parts).into_iter())
+                .get_or_insert_with(change_pc)
+                .parts
                 .next()
                 .unwrap_or_else(|| Outcome::NotRemoved("Windows stopped before it got to it.".to_owned())),
-            (Ok(manager), Removal::Packages(_)) => remove(manager, app),
+            (_, Removal::NewAccounts { families, .. }) => pc.get_or_insert_with(change_pc).for_new(families),
+            (Ok(manager), Removal::Packages(families)) => {
+                let for_new = app.spare.then(|| pc.get_or_insert_with(change_pc).for_new(families));
+                let here = remove(manager, app, families);
+                if here == Outcome::Removed {
+                    uninstalled.add(&changes::journal(), &app.name);
+                }
+                with_new_accounts(here, for_new)
+            }
             (Err(reason), Removal::Packages(_)) => Outcome::NotRemoved(reason.clone()),
         };
-        if app.is_package() && outcome == Outcome::Removed {
-            uninstalled.add(&changes::journal(), &app.name);
-        }
         write_log(&log_line(app, &outcome));
         outcomes.push(outcome);
     }
     write_log(&log_count(&outcomes));
     outcomes
+}
+
+/// What happened to an app, from what happened to it in this account and, if Windows kept it for them, for new ones.
+fn with_new_accounts(here: Outcome, for_new: Option<Outcome>) -> Outcome {
+    match (here, for_new) {
+        (Outcome::Removed | Outcome::AlreadyGone, Some(Outcome::NotRemoved(reason))) => Outcome::RemovedHere(reason),
+        (here, _) => here,
+    }
 }
 
 /// What the removal said, for the window, such as "Removed 2 apps.". `names` are the apps' names, in the order of
@@ -1027,6 +1213,8 @@ pub fn result_text(names: &[String], outcomes: &[Outcome]) -> String {
     // Parts of Windows are turned off instead.
     let turned_off = named(|outcome| *outcome == Outcome::TurnedOff);
     let failed = named(|outcome| matches!(outcome, Outcome::NotRemoved(_)));
+    let kept = named(|outcome| matches!(outcome, Outcome::RemovedHere(_)));
+    let some_of = |names: &[&str]| if names.len() <= 3 { and_list(names) } else { format!("{} of them", names.len()) };
     let removed = match outcomes.len() - turned_off.len() - failed.len() {
         0 => None,
         1 => Some("Removed 1 app".to_owned()),
@@ -1040,8 +1228,10 @@ pub fn result_text(names: &[String], outcomes: &[Outcome]) -> String {
         None => sentences.push(format!("Turned off {}.", and_list(&turned_off))),
     }
     if !failed.is_empty() {
-        let which = if failed.len() <= 3 { and_list(&failed) } else { format!("{} of them", failed.len()) };
-        sentences.push(format!("That didn't work for {which}. The log says why."));
+        sentences.push(format!("That didn't work for {}. The log says why.", some_of(&failed)));
+    }
+    if !kept.is_empty() {
+        sentences.push(format!("Windows still installs {} in new accounts. The log says why.", some_of(&kept)));
     }
     if outcomes.contains(&Outcome::RemovedAtRestart) {
         sentences.push("Restart the PC to finish.".to_owned());
@@ -1071,6 +1261,7 @@ fn log_line(app: &App, outcome: &Outcome) -> String {
         Outcome::AlreadyGone => ("Already gone", String::new()),
         Outcome::TurnedOff => ("Turned off", String::new()),
         Outcome::RemovedAtRestart => ("At restart", String::new()),
+        Outcome::RemovedHere(reason) => ("Removed", format!(", but not for new accounts: {reason}")),
         Outcome::NotRemoved(reason) => ("Not removed", format!(": {reason}")),
     };
     format!("{label:<13}{} ({}){reason}\n", app.name, app.package)
@@ -1325,6 +1516,7 @@ mod tests {
             recommended: true,
             package: package.to_owned(),
             merged: Vec::new(),
+            spare: false,
             removal: Removal::Packages(Vec::new()),
         }
     }
@@ -1508,6 +1700,96 @@ mod tests {
     }
 
     #[test]
+    fn apps_for_new_accounts_go_with_the_app_or_have_an_entry_of_their_own() {
+        let kept = |names: &[&str]| names.iter().map(|name| provisioned::tests::package(name)).collect::<Vec<_>>();
+        let family = |name: &str| provisioned::tests::package(name).family;
+        let here =
+            |package: &str| App { removal: Removal::Packages(vec![family(package)]), ..App::listed(package, false) };
+        let (clock, weather) = ("Microsoft.WindowsAlarms", "Microsoft.BingWeather");
+        let (game_bar, game_bar_old) = (GAME_BAR_PACKAGES[0], GAME_BAR_PACKAGES[1]);
+
+        // Calculator isn't on the list, so nothing is offered for it.
+        let mut apps = vec![here(clock), here(weather)];
+        add_new_accounts(&mut apps, kept(&[clock, "Microsoft.WindowsCalculator"]), &[family(clock), family(weather)]);
+        assert_eq!(apps, [App { spare: true, ..here(clock) }, here(weather)]);
+        assert_eq!((apps[0].for_new(), apps[0].families_for_new()), (&["Clock".to_owned()][..], &[family(clock)][..]));
+        assert!(apps[1].for_new().is_empty() && apps[1].families_for_new().is_empty());
+
+        // Both packages of an app are one name, and what is recommended stays so only among its like.
+        let mut apps = Vec::new();
+        add_new_accounts(&mut apps, kept(&[game_bar, game_bar_old]), &[]);
+        assert_eq!(apps.len(), 1);
+        assert_eq!((apps[0].name.as_str(), apps[0].recommended), ("Game Bar for new accounts", false));
+        assert!(apps[0].is_for_whole_pc() && apps[0].part().is_none() && !apps[0].is_package() && !apps[0].turns_off());
+        assert_eq!(apps[0].families_for_new(), [family(game_bar), family(game_bar_old)]);
+        let mut apps = Vec::new();
+        add_new_accounts(&mut apps, kept(&[weather, game_bar, clock]), &[]);
+        assert_eq!(apps[0].name, "Apps for new accounts");
+        assert!(
+            apps[0].note.ends_with("in every new account on this PC: Clock, Game Bar and Weather."),
+            "{}",
+            apps[0].note
+        );
+
+        // One package here and the other only kept are still one app.
+        let mut apps = vec![here(game_bar_old)];
+        add_new_accounts(&mut apps, kept(&[game_bar]), &[family(game_bar_old)]);
+        assert_eq!((apps.len(), apps[0].spare), (1, true));
+        assert_eq!(apps[0].families_for_new(), [family(game_bar_old), family(game_bar)]);
+
+        // What this account has as a part of Windows isn't offered, so neither is it for new accounts.
+        let mut apps = Vec::new();
+        add_new_accounts(&mut apps, kept(&[clock]), &[family(clock).to_uppercase()]);
+        assert!(apps.is_empty());
+    }
+
+    #[test]
+    fn new_accounts_say_what_didnt_go_for_them() {
+        let kept = || Outcome::NotRemoved("No rights.".to_owned());
+        let family = |name: &str| vec![name.to_owned()];
+        let pc = WholePc {
+            parts: Vec::new().into_iter(),
+            spare: vec![
+                ("a".to_owned(), Outcome::Removed),
+                ("b".to_owned(), kept()),
+                ("c".to_owned(), Outcome::Removed),
+            ],
+        };
+        assert_eq!(pc.for_new(&family("A")), Outcome::Removed);
+        assert_eq!(pc.for_new(&["a", "b", "c"].map(str::to_owned)), kept());
+        assert_eq!(pc.for_new(&family("d")), Outcome::AlreadyGone);
+
+        let here = Outcome::RemovedHere("No rights.".to_owned());
+        assert_eq!(with_new_accounts(Outcome::Removed, Some(kept())), here);
+        assert_eq!(with_new_accounts(Outcome::AlreadyGone, Some(kept())), here);
+        assert_eq!(with_new_accounts(Outcome::Removed, Some(Outcome::Removed)), Outcome::Removed);
+        assert_eq!(with_new_accounts(Outcome::Removed, None), Outcome::Removed);
+        let open = Outcome::NotRemoved("It is open.".to_owned());
+        assert_eq!(with_new_accounts(open.clone(), Some(kept())), open);
+        assert_eq!(
+            log_line(&app("Clock", "Microsoft.WindowsAlarms"), &here),
+            "Removed      Clock (Microsoft.WindowsAlarms), but not for new accounts: No rights.\n"
+        );
+        assert_eq!(
+            result_text(&["Clock".to_owned(), "Tips".to_owned()], &[here, Outcome::Removed]),
+            "Removed 2 apps. Windows still installs Clock in new accounts. The log says why."
+        );
+    }
+
+    #[test]
+    fn the_list_of_changes_names_what_new_accounts_no_longer_get() {
+        let entry = |names: &[&str]| gone_from_new_accounts(names.iter().map(|name| (*name).to_owned()).collect());
+        assert_eq!(entry(&[]), None);
+        let (title, detail, lasting) = entry(&["Game Bar", "Game Bar"]).unwrap();
+        assert_eq!(title, "Removed Game Bar for new accounts");
+        assert_eq!(detail, "Windows no longer installs Game Bar in new accounts on this PC.");
+        assert!(lasting.starts_with("Any account can still install it from"), "{lasting}");
+        let (title, detail, _) = entry(&["Tips", "Clock", "News", "Maps"]).unwrap();
+        assert_eq!(title, "Removed 4 apps for new accounts");
+        assert!(detail.contains("Clock, Maps, News and Tips"), "{detail}");
+    }
+
+    #[test]
     fn the_log_has_a_line_per_app_and_a_count() {
         let when = chrono::NaiveDate::from_ymd_opt(2026, 11, 8).unwrap().and_hms_opt(10, 21, 0).unwrap();
         let apps = [
@@ -1555,9 +1837,9 @@ mod tests {
             "Microsoft.Whiteboard",
             "Microsoft.Office.Word",
         ] {
-            assert!(listed(package).is_retired(), "{package}");
+            assert!(listed(package, false).is_retired(), "{package}");
         }
-        assert!(!listed("Microsoft.BingWeather").is_retired());
+        assert!(!listed("Microsoft.BingWeather", false).is_retired());
     }
 
     #[test]
@@ -1616,9 +1898,11 @@ mod tests {
             assert!(known(part.key()).is_none(), "{part:?}");
             assert!(CATALOG.iter().all(|known| known.name != part.name()), "{part:?}");
         }
+        assert!(known(NEW_ACCOUNTS).is_none() && Part::all().all(|part| part.key() != NEW_ACCOUNTS));
         let pc = App::of_part(Part::all().next().unwrap());
         assert_eq!((pc.name.as_str(), pc.package.as_str()), ("Telemetry", "DiagTrack"));
         assert!(pc.turns_off() && pc.switch().is_none() && pc.part().is_some() && !pc.is_package());
+        assert!(pc.is_for_whole_pc() && pc.for_new().is_empty());
         assert!(app("Tips", "Microsoft.Getstarted").is_package());
         let mut values: Vec<(&str, &str)> = ADS.iter().map(|(key, value, _)| (*key, *value)).collect();
         values.sort();

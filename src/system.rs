@@ -185,6 +185,17 @@ pub fn system32(name: &str) -> PathBuf {
     windows_dir().join("System32").join(name)
 }
 
+/// The first build of Windows 11. Windows 10 has lower ones.
+pub const WINDOWS_11: u32 = 22000;
+
+/// The build of Windows, such as 26100.
+pub fn windows_build() -> Option<u32> {
+    crate::sandbox::pretended("windows build")
+        .or_else(|| reg_string(Hive::LocalMachine, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild"))?
+        .parse()
+        .ok()
+}
+
 /// A folder of the user's or of Windows', by its known-folder ID, wherever it was moved to.
 pub fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;

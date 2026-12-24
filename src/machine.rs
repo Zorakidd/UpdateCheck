@@ -30,7 +30,6 @@ pub fn needs_admin(step: &Step) -> bool {
 
 /// The call that brings the step about, or with `back` undoes it: one of the functions in `WORK`, and its arguments.
 fn call(step: &Step, back: bool) -> Result<Value, String> {
-    let on = |before: bool, after: bool| if if back { before } else { after } { "/ENABLE" } else { "/DISABLE" };
     match step {
         Step::Service { name, .. } if !services::changes_service(name) => {
             Err(format!("The list of changes names a service this app never changes: {name}"))
@@ -46,9 +45,9 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
                 Start::Manual => "",
                 Start::Disabled => "stop",
             };
-            Ok(json!({ "do": "S", "with": [name, start.sc(), verb] }))
+            Ok(service(name, *start, verb))
         }
-        Step::Task { path, before, after } => Ok(json!({ "do": "T", "with": [path, on(*before, *after)] })),
+        Step::Task { path, before, after } => Ok(task(path, if back { *before } else { *after })),
         Step::Downloads { before, after } => match if back { *before } else { *after } {
             mode if delivery::can_set(mode) => Ok(json!({ "do": "D", "with": [mode] })),
             mode => Err(format!("The list of changes names a mode this app never sets: {mode}")),
@@ -68,10 +67,38 @@ const WORK: &str = "$w=[Environment]::SystemDirectory;\
     function S($n,$t,$g){& ($w+'\\sc.exe') config $n start= $t|Out-Null;$c=$LASTEXITCODE;\
     if($g){& ($w+'\\sc.exe') $g $n|Out-Null};$c}\
     function T($p,$s){& ($w+'\\schtasks.exe') /Change /TN $p $s|Out-Null;$LASTEXITCODE}\
+    function F($o,$n){& ($w+'\\Dism.exe') /Online /NoRestart /Quiet $o $n|Out-Null;$LASTEXITCODE}\
     function D($m){$r=Invoke-CimMethod -Namespace root/Microsoft/Windows/DeliveryOptimization \
     -ClassName MSFT_DeliveryOptimizationConfig -MethodName SetDownloadMode -Arguments @{downloadMode=[byte]$m};\
     if($r){$r.ReturnValue}else{1}}\
     foreach($r in $d){$a=@($r.with);W (& $r.do @a)}";
+
+/// The call of a service: how it is to start, and what `sc` is to do with it now, such as "stop", or nothing.
+pub fn service(name: &str, start: Start, verb: &str) -> Value {
+    json!({ "do": "S", "with": [name, start.sc(), verb] })
+}
+
+/// The call that turns a task, by its full path, on or off.
+pub fn task(path: &str, on: bool) -> Value {
+    json!({ "do": "T", "with": [path, if on { "/ENABLE" } else { "/DISABLE" }] })
+}
+
+/// The call of DISM with an option, and what it is for: `kind`, such as "/FeatureName:", and its name.
+pub fn dism(option: &str, kind: &str, name: &str) -> Value {
+    json!({ "do": "F", "with": [option, format!("{kind}{name}")] })
+}
+
+/// Runs the calls as administrator. For each, in turn, the message has the code Windows gave.
+pub fn run(purpose: &str, timeout: Duration, calls: Vec<Value>) -> Result<Ran, String> {
+    let calls = Value::Array(calls);
+    applog::info("machine", format!("As administrator: {calls}"));
+    elevated::run_with(purpose, timeout, WORK, &calls)
+}
+
+/// The codes in a script's message, in the order of the calls.
+pub fn codes(message: &str) -> Vec<i64> {
+    message.lines().filter_map(|line| line.trim().parse().ok()).collect()
+}
 
 /// Whether every one of `count` calls went well, from the lines the script wrote.
 pub fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
@@ -81,7 +108,7 @@ pub fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
         Ok(Ran::TimedOut) => return Err(STILL_RUNNING.to_owned()),
         Err(error) => return Err(format!("Windows couldn't start: {error}")),
     };
-    let codes: Vec<i64> = message.lines().filter_map(|line| line.trim().parse().ok()).collect();
+    let codes = codes(&message);
     match codes.iter().find(|code| **code != 0) {
         Some(5) => Err("Windows doesn't let even an administrator change it. (error 5)".to_owned()),
         Some(&LEFT_ALONE) => {
@@ -114,9 +141,7 @@ pub fn apply(steps: &[&Step], back: bool) -> Result<(), String> {
         return Ok(());
     }
     let count = calls.len();
-    let calls = Value::Array(calls);
-    applog::info("machine", format!("As administrator: {calls}"));
-    finished(elevated::run_with("change", Duration::from_secs(120), WORK, &calls), count)?;
+    finished(run("change", Duration::from_secs(120), calls), count)?;
     // An organization's policy goes before what was set here.
     let kept = |step: &&Step| match step {
         Step::Downloads { before, after } => !delivery::is_now(if back { *before } else { *after }),
@@ -259,16 +284,18 @@ mod tests {
     /// The calls with a program that only says what it was given, in place of Windows' own.
     #[test]
     fn windows_programs_get_what_the_steps_say() {
-        let calls = steps().iter().map(|step| call(step, false).unwrap()).collect::<Vec<_>>();
+        let mut calls = steps().iter().map(|step| call(step, false).unwrap()).collect::<Vec<_>>();
+        calls.push(dism("/Remove-Capability", "/CapabilityName:", "Browser.InternetExplorer~~~~0.0.11.0"));
         let echo = "$e={[Console]::Out.WriteLine('<'+($args -join '|')+'>');$global:LASTEXITCODE=0};";
         let swaps = [
             ("|Out-Null", ""),
             ("& ($w+'\\sc.exe')", "&$e 'sc'"),
             ("& ($w+'\\schtasks.exe')", "&$e 'schtasks'"),
+            ("& ($w+'\\Dism.exe')", "&$e 'dism'"),
             ("$w=[Environment]::SystemDirectory;", echo),
         ];
         let (codes, said) = run(&Value::Array(calls), &swaps);
-        assert_eq!(codes, ["0"; 2], "{said}");
+        assert_eq!(codes, ["0"; 3], "{said}");
         let said: Vec<&str> = said.lines().map(str::trim).collect();
         assert_eq!(
             said,
@@ -276,6 +303,7 @@ mod tests {
                 "<sc|config|PcaSvc|start=|disabled>",
                 "<sc|stop|PcaSvc>",
                 r"<schtasks|/Change|/TN|\Microsoft\Windows\WwanSvc\OobeDiscovery|/DISABLE>",
+                "<dism|/Online|/NoRestart|/Quiet|/Remove-Capability|/CapabilityName:Browser.InternetExplorer~~~~0.0.11.0>",
             ]
         );
     }
