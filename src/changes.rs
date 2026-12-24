@@ -578,8 +578,9 @@ impl Journal {
     }
 
     /// Puts back what was there before a change, and says how that went. What was changed again since then stays
-    /// as it is, and what can't be read right now stays on the list for another time. `confirmed` is the change as the user saw it: a list that was replaced meanwhile, as when the
-    /// file was damaged and began anew, can hold another one under the same number.
+    /// as it is, and what can't be read right now stays on the list for another time. `confirmed` is the change as
+    /// the user saw it: a list that was replaced meanwhile, as when the file was damaged and began anew, can hold
+    /// another one under the same number.
     pub fn undo(&self, confirmed: &Change) -> Result<String, String> {
         let id = confirmed.id;
         let changes = self.list().map_err(|error| format!("The list of changes can't be read: {error}"))?;
@@ -660,12 +661,14 @@ impl Journal {
 }
 
 /// What is there now instead of what the steps were to bring about, without the places that hold what they held
-/// before. A place can also hold something else by now, set by Windows or another program in the meantime.
+/// before. A place can also hold something else by now, set by Windows or another program in the meantime. A step
+/// whose place can't be read may have been made, so it stays as it was written down.
 fn what_changed(steps: &[Step]) -> Vec<Step> {
     let changed = |(step, now): (&Step, Option<Step>)| match step {
         // Removed or not, there is nothing between.
         Step::Firewall { .. } => step.stands(now.as_ref()).then(|| step.clone()),
         _ if step.is_back(now.as_ref()) => None,
+        _ if step.is_unread(now.as_ref()) => Some(step.clone()),
         _ => now,
     };
     steps.iter().zip(now_of(&steps.iter().collect::<Vec<_>>())).filter_map(changed).collect()
@@ -857,6 +860,11 @@ mod tests {
         system::create_reg_dword(Hive::CurrentUser, &key, "A", 3).unwrap();
         let was = Some(RegData::dword(1));
         assert_eq!(what_changed(&[step(&key, was.clone(), 2)]), [step(&key, was, 3)]);
+
+        // Whether this one was made can't be told, unlike a service that isn't there.
+        let unplugged = Step::RefreshRate { display: "No such monitor".to_owned(), before: 60, after: 144 };
+        let gone = Step::Service { name: "NoSuchService".to_owned(), before: Start::Manual, after: Start::Disabled };
+        assert_eq!(what_changed(&[unplugged.clone(), gone]), [unplugged]);
     }
 
     #[test]
