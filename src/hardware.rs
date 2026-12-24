@@ -407,7 +407,6 @@ pub fn threads() -> usize {
 // How a disk is attached (STORAGE_BUS_TYPE).
 pub const BUS_ATA: i32 = 3;
 pub const BUS_USB: i32 = 7;
-pub const BUS_RAID: i32 = 8;
 pub const BUS_SATA: i32 = 11;
 pub const BUS_SD: i32 = 12;
 pub const BUS_MMC: i32 = 13;
@@ -465,7 +464,6 @@ impl Disk {
             BUS_SD | BUS_MMC => "memory card",
             BUS_VIRTUAL | BUS_FILE_BACKED_VIRTUAL => "virtual disk",
             BUS_SPACES => "storage space",
-            BUS_RAID => "RAID array",
             BUS_UFS => "UFS storage",
             _ => by_medium("SSD", "hard disk", "drive"),
         }
