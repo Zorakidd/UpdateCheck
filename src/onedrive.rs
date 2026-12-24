@@ -105,8 +105,8 @@ pub fn remove() -> Outcome {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    if let Some(programs) = programs() {
-        clear_programs(&programs, &std::env::temp_dir());
+    if let Some((programs, data)) = programs().zip(system::known_folder(&FOLDERID_LocalAppData)) {
+        clear_programs(&programs, &data.join("Temp"));
     }
     let folder = system::reg_string(Hive::CurrentUser, VARIABLES, VARIABLE).map(PathBuf::from);
     if folder.is_some_and(|folder| clear_folder(&folder)) {
@@ -120,7 +120,8 @@ pub fn remove() -> Outcome {
 }
 
 /// Deletes what the uninstaller leaves of the program: itself, its logs, and what File Explorer still has loaded.
-/// That can't be deleted before the next restart, but it can be moved, so it goes to the temporary files.
+/// That can't be deleted before the next restart, but it can be moved on the same drive, so it goes to the temporary
+/// files beside it, which aren't always where TEMP says.
 fn clear_programs(programs: &Path, temp: &Path) {
     let is_folder = fs::symlink_metadata(programs).is_ok_and(|meta| meta.is_dir());
     let Some(inside) = is_folder.then(|| fs::canonicalize(programs).ok()).flatten() else { return };
