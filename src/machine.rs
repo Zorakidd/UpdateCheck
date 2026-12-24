@@ -144,7 +144,7 @@ pub fn apply(steps: &[&Step], back: bool) -> Result<(), String> {
     finished(run("change", Duration::from_secs(120), calls), count)?;
     // An organization's policy goes before what was set here.
     let kept = |step: &&Step| match step {
-        Step::Downloads { before, after } => !delivery::is_now(if back { *before } else { *after }),
+        Step::Downloads { before, after } => delivery::stays_other_than(if back { *before } else { *after }),
         _ => false,
     };
     if steps.iter().any(kept) {

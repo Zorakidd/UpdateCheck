@@ -2,14 +2,16 @@
 //! from other PCs and sends them parts in return. The setting belongs to a service, so it is asked for and changed
 //! through what Windows offers for that, WMI. Asking starts no service and takes no administrator.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoUninitialize,
     EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
 };
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::System::Wmi::{IWbemLocator, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WbemLocator};
+use windows::Win32::System::Wmi::{
+    IWbemLocator, WBEM_FLAG_CONNECT_USE_MAX_WAIT, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WbemLocator,
+};
 use windows::core::{BSTR, IUnknown, Param, w};
 
 use crate::{applog, sandbox};
@@ -45,10 +47,16 @@ pub fn mode() -> Option<u8> {
     }
 }
 
-/// Waits a moment for the mode to be the one just set, and says whether it is.
-pub fn is_now(wanted: u8) -> bool {
-    for _ in 0..10 {
-        if mode() == Some(wanted) {
+/// Waits a moment for the mode to be the one just set, and says whether another one stays in force. Where Windows
+/// doesn't say which it is, nothing speaks against the new one.
+pub fn stays_other_than(wanted: u8) -> bool {
+    stays(wanted, Duration::from_secs(2), mode)
+}
+
+fn stays(wanted: u8, patience: Duration, mode: impl Fn() -> Option<u8>) -> bool {
+    let started = Instant::now();
+    while mode().is_some_and(|mode| mode != wanted) {
+        if started.elapsed() >= patience {
             return true;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -84,7 +92,9 @@ unsafe fn query() -> windows::core::Result<Option<u8>> {
         let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
         let none = BSTR::new();
         let place = BSTR::from(r"ROOT\Microsoft\Windows\DeliveryOptimization");
-        let services = locator.ConnectServer(&place, &none, &none, &none, 0, &none, None)?;
+        // Without a limit, a WMI that is broken would never answer. Windows' own is two minutes.
+        let limit = WBEM_FLAG_CONNECT_USE_MAX_WAIT.0;
+        let services = locator.ConnectServer(&place, &none, &none, &none, limit, &none, None)?;
         allow(&services)?;
         let answers = services.ExecQuery(
             &BSTR::from("WQL"),
@@ -137,6 +147,25 @@ mod tests {
         assert!([OFF, NETWORK, INTERNET].into_iter().all(can_set));
         // For a group of an organization's PCs, and the two without the service.
         assert!(![2, 99, 100].into_iter().any(can_set));
+    }
+
+    #[test]
+    fn only_a_mode_that_is_read_and_stays_speaks_against_the_new_one() {
+        let patience = Duration::from_millis(300);
+        assert!(stays(OFF, patience, || Some(INTERNET)));
+        assert!(!stays(OFF, patience, || Some(OFF)));
+        // Not known: one question is enough.
+        let asked = std::cell::Cell::new(0);
+        let unread = || {
+            asked.set(asked.get() + 1);
+            None
+        };
+        assert!(!stays(OFF, patience, unread));
+        assert_eq!(asked.get(), 1);
+        // The new one takes a moment.
+        let answers = std::cell::RefCell::new(vec![OFF, INTERNET]);
+        assert!(!stays(OFF, patience, || answers.borrow_mut().pop()));
+        assert!(answers.borrow().is_empty());
     }
 
     /// Asks this PC, which changes nothing: cargo nextest run --run-ignored only look_at_this_pcs_downloads --no-capture
