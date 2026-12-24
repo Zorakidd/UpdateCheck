@@ -88,6 +88,8 @@ pub enum Undo {
     Done,
     /// Nothing it did is still there, and something else is in its place.
     Over,
+    /// What it changed can't be read right now, as the rate of a monitor that isn't connected.
+    Unread,
     Never,
 }
 
@@ -106,6 +108,8 @@ pub fn undo_states(changes: &[Change]) -> Vec<Undo> {
             Undo::Never
         } else if steps.clone().any(|(step, now)| step.stands(now)) {
             Undo::Possible
+        } else if steps.clone().any(|(step, now)| step.is_unread(now)) {
+            Undo::Unread
         } else if steps.all(|(step, now)| step.is_back(now)) {
             Undo::Done
         } else {
@@ -172,6 +176,20 @@ impl Step {
             Step::Firewall { .. } => now.is_none(),
             _ => now == Some(self),
         }
+    }
+
+    /// Whether what is there `now` couldn't be read. These settings always have a value, so that says nothing about
+    /// what became of the step, while a service, a task or a rule that isn't found is gone.
+    fn is_unread(&self, now: Option<&Step>) -> bool {
+        now.is_none()
+            && matches!(
+                self,
+                Step::NightLight { .. }
+                    | Step::Downloads { .. }
+                    | Step::Sound { .. }
+                    | Step::RefreshRate { .. }
+                    | Step::Store { .. }
+            )
     }
 
     /// Whether the step's place holds again what it held before the change.
@@ -560,7 +578,7 @@ impl Journal {
     }
 
     /// Puts back what was there before a change, and says how that went. What was changed again since then stays
-    /// as it is. `confirmed` is the change as the user saw it: a list that was replaced meanwhile, as when the
+    /// as it is, and what can't be read right now stays on the list for another time. `confirmed` is the change as the user saw it: a list that was replaced meanwhile, as when the
     /// file was damaged and began anew, can hold another one under the same number.
     pub fn undo(&self, confirmed: &Change) -> Result<String, String> {
         let id = confirmed.id;
@@ -576,16 +594,21 @@ impl Journal {
         }
         let now = now_of(&change.steps.iter().collect::<Vec<_>>());
         // Steps back at what they were before count as undone; others were changed to something new.
-        let (mut standing, mut changed) = (Vec::new(), 0);
+        let (mut standing, mut unread, mut changed) = (Vec::new(), Vec::new(), 0);
         for (step, now) in change.steps.iter().zip(&now) {
             if step.stands(now.as_ref()) {
                 standing.push(step);
+            } else if step.is_unread(now.as_ref()) {
+                unread.push(step.clone());
             } else if !step.is_back(now.as_ref()) {
                 changed += 1;
             }
         }
         if standing.is_empty() {
             return Err(match changed {
+                _ if !unread.is_empty() => "What it changed can't be read right now. If it is about a monitor or a \
+                                            sound device, connect that first, then try again."
+                    .to_owned(),
                 0 => "There is nothing to undo: everything is as it was before.".to_owned(),
                 _ => "There is nothing to undo: it was changed again since.".to_owned(),
             });
@@ -593,31 +616,46 @@ impl Journal {
         // First what Windows may refuse, so a "no" there leaves the whole change as it was.
         let admin: Vec<&Step> = standing.iter().copied().filter(|step| machine::needs_admin(step)).collect();
         machine::apply(&admin, true)?;
-        let mut failed = None;
-        for step in &standing {
-            if let Err(error) = make(step, true) {
-                applog::warning("changes", format!("Couldn't undo {step:?}: {error}"));
-                failed = Some(error);
+        let (mut back, mut failed) = (Vec::new(), None);
+        for step in standing {
+            match make(step, true) {
+                Ok(()) => back.push(step),
+                Err(error) => {
+                    applog::warning("changes", format!("Couldn't undo {step:?}: {error}"));
+                    failed = Some(error);
+                }
             }
         }
+        // Whatever failed, the windows go by what is back.
+        setup::announce_values(back.into_iter().filter_map(|step| match step {
+            Step::Registry { key, value, .. } => Some((key.as_str(), value.as_str())),
+            _ => None,
+        }));
         if let Some(error) = failed {
             return Err(format!("Windows couldn't put everything back: {error}"));
         }
         applog::info("changes", format!("Undid {:?} of {}", change.title, change.at.format("%Y-%m-%d %H:%M")));
-        setup::announce_values(standing.iter().filter_map(|step| match step {
-            Step::Registry { key, value, .. } => Some((key.as_str(), value.as_str())),
-            _ => None,
-        }));
-        self.update(|changes| {
-            if let Some(change) = changes.iter_mut().find(|change| change.id == id) {
-                change.undone = Some(state::local_now());
-            }
-        });
-        Ok(match changed {
-            0 => "Undone. Everything is as it was before.".to_owned(),
+        let mut text = match changed {
+            0 if unread.is_empty() => "Undone. Everything is as it was before.".to_owned(),
+            0 => "Undone.".to_owned(),
             1 => "Undone, except for 1 setting that was changed again since.".to_owned(),
             _ => format!("Undone, except for {changed} settings that were changed again since."),
-        })
+        };
+        match unread.len() {
+            0 => {}
+            1 => text.push_str(" 1 setting can't be read right now and stays on the list."),
+            count => text.push_str(&format!(" {count} settings can't be read right now and stay on the list.")),
+        }
+        self.update(|changes| {
+            if let Some(change) = changes.iter_mut().find(|change| change.id == id) {
+                if unread.is_empty() {
+                    change.undone = Some(state::local_now());
+                } else {
+                    change.steps = unread;
+                }
+            }
+        });
+        Ok(text)
     }
 }
 
@@ -706,6 +744,31 @@ mod tests {
         let list = journal.list().unwrap();
         assert_eq!(list[0].undo_state(), Undo::Done);
         assert!(journal.undo(&list[0]).is_err());
+    }
+
+    #[test]
+    fn what_cant_be_read_stays_on_the_list() {
+        let (key, dir) = (TestKey::new("changes-unread"), temp_dir("changes-unplugged"));
+        let journal = journal_in(&dir);
+        let value = Step::Registry {
+            key: key.to_string(),
+            value: "A".to_owned(),
+            before: None,
+            after: Some(RegData::dword(0)),
+        };
+        let unplugged = Step::RefreshRate { display: "No such monitor".to_owned(), before: 60, after: 144 };
+        system::create_reg_dword(Hive::CurrentUser, &key, "A", 0).unwrap();
+        journal.begin("Test", "", vec![value, unplugged.clone()], None).unwrap();
+        let list = journal.list().unwrap();
+        assert_eq!(list[0].undo_state(), Undo::Possible);
+        assert_eq!(journal.undo(&list[0]).unwrap(), "Undone. 1 setting can't be read right now and stays on the list.");
+        assert_eq!(dword(&key, "A"), None);
+
+        let list = journal.list().unwrap();
+        assert_eq!((&list[0].steps, list[0].undone.is_none()), (&vec![unplugged], true));
+        assert_eq!(list[0].undo_state(), Undo::Unread);
+        assert!(journal.undo(&list[0]).unwrap_err().contains("connect that first"));
+        assert_eq!(journal.list().unwrap(), list);
     }
 
     #[test]

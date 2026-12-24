@@ -168,13 +168,14 @@ fn change_row(ui: &mut Ui, change: &Change, state: Undo, undoing: bool, enabled:
     let side = match state {
         Undo::Done => "Undone",
         Undo::Over => "Not in effect",
+        Undo::Unread => "Not available",
         Undo::Never => "Can't be undone",
         Undo::Possible => "",
     };
     let place = UiBuilder::new().max_rect(Rect::from_min_size(top, vec2(width - button.x - 16.0, f32::INFINITY)));
     let used = ui
         .scope_builder(place, |ui| {
-            let color = if matches!(state, Undo::Possible | Undo::Never) { p.text } else { p.muted };
+            let color = if matches!(state, Undo::Done | Undo::Over) { p.muted } else { p.text };
             ui::text(ui, &change.title, ui::bold(14.0), color);
             ui.add_space(2.0);
             let text = format!("{} {}", change.at.format("%H:%M."), change.detail);
@@ -200,8 +201,14 @@ fn change_row(ui: &mut Ui, change: &Change, state: Undo, undoing: bool, enabled:
     let response = ui.interact(right, Id::unique(("change-state", change.id)), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, side));
     ui.painter().galley(at, galley, color);
-    if state == Undo::Over {
-        response.on_hover_text("Windows, or something else, has changed it again since.");
+    match state {
+        Undo::Over => {
+            response.on_hover_text("Windows, or something else, has changed it again since.");
+        }
+        Undo::Unread => {
+            response.on_hover_text("It can't be read right now, as when a monitor isn't connected.");
+        }
+        Undo::Possible | Undo::Done | Undo::Never => {}
     }
     false
 }

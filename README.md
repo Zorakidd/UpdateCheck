@@ -357,7 +357,8 @@ Windows startup. Then delete `UpdateCheck.exe` and the folder `UpdateCheck` in y
   missing and the rule is unchanged. The whole rule is written down first, and undo makes it again under a new ID.
 - **Undo.** Before the app changes a setting, service, scheduled task or firewall rule, it writes down what is
   there. Settings > Changes lists it with an Undo button that puts exactly that back, and leaves alone what was changed
-  again since. What the app can't bring back, such as a removed app and its data, the shortcut arrows or the
+  again since. What it can't read just then, such as the rate of a monitor that isn't connected, stays on the list to
+  be undone later. What the app can't bring back, such as a removed app and its data, the shortcut arrows or the
   settings of Firefox, NVIDIA App and Steam, is marked there. What a console does, such as an upgrade or an
   installation, and erasing a USB drive aren't on the list.
 
