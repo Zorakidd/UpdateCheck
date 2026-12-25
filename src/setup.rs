@@ -125,9 +125,8 @@ impl Tweak {
             Tweak::Store => "Video autoplay and Personalized experiences off, once the Store is next opened.",
             Tweak::NvidiaRewards => "No more notifications about rewards, after a restart at the latest.",
             Tweak::Steam => {
-                "Doesn't start with Windows. Remote Play, Broadcasting, smooth scrolling and news about games off, and \
-                 the library in Low bandwidth and Low performance mode without community content, for every account \
-                 signed in here. Downloads keep their full speed. Steam closes for a moment if it's open."
+                "Opens in the Library, with 24-hour chat times. Start with Windows, Remote Play, Broadcasting, \
+                 smooth scrolling, game news and library extras off. For every account here. Closes Steam briefly."
             }
         }
     }

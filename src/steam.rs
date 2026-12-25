@@ -1,8 +1,9 @@
-//! The Steam settings that Steam keeps on the PC rather than with the account, so that every new PC, and every
-//! account new to one, starts with Steam's defaults: whether it starts with Windows, which is the sign-in entry
-//! in `Run`, smooth scrolling, which is in Steam's own registry key, and Remote Play, Broadcasting, the library's
-//! modes and the news about games, in a file in each account's folder. Steam writes that file again when it closes,
-//! so it is changed while Steam is closed.
+//! The Steam settings that every new PC, and every account new to one, starts without: whether it starts with
+//! Windows, which is the sign-in entry in `Run`, smooth scrolling, which is in Steam's own registry key, and the rest
+//! in two files in each account's folder. One is for this PC alone and has Remote Play, Broadcasting, the library's
+//! modes and the news about games. The other has the page Steam opens with and the chat's clock. Steam copies that
+//! one to its cloud, and yet the two don't reliably come along to a new PC. Steam writes both files again when it
+//! closes, so they are changed while it is closed.
 //!
 //! Drawing web views and decoding videos on the graphics card stay on: without them the processor does that work.
 //! Nothing here touches downloads.
@@ -15,26 +16,56 @@ use std::time::Duration;
 use crate::system::{self, Hive};
 use crate::{applog, startup_apps};
 
-/// The file with an account's settings, in the account's folder.
-const LOCAL_CONFIG: &str = r"config\localconfig.vdf";
-/// The block around everything in that file.
-const ROOT: &str = "UserLocalConfigStore";
+/// One of the files with an account's settings.
+struct Store {
+    /// Where it is in the account's folder.
+    file: &'static str,
+    /// The block around everything in it.
+    root: &'static str,
+    /// Each setting by where it is in the block, and what it is to be.
+    settings: &'static [(&'static [&'static str], Wanted)],
+}
+
+#[derive(Clone, Copy)]
+enum Wanted {
+    /// The value Steam writes for it.
+    Text(&'static str),
+    /// A value that holds an object in JSON, with this member true.
+    True(&'static str),
+}
+
 /// How long Steam gets to close, which takes it some seconds.
 const CLOSING: Duration = Duration::from_secs(60);
 
-/// Each setting by where it is in the block, and the value Steam writes for it.
-const SETTINGS: [(&[&str], &str); 6] = [
-    // Broadcasting: disabled.
-    (&["Broadcast", "Permissions"], "0"),
-    // Remote Play: off.
-    (&["streaming_v2", "EnableStreaming"], "0"),
-    // Library: Low bandwidth mode, Low performance mode and Disable community content.
-    (&["LibraryLowBandwidthMode"], "1"),
-    (&["LibraryLowPerfMode"], "1"),
-    (&["LibraryDisableCommunityContent"], "1"),
-    // Interface: no windows about new and upcoming releases.
-    (&["news", "NotifyAvailableGames"], "0"),
-];
+/// What is for this PC alone. Every account that signed in here has this file.
+const LOCAL: Store = Store {
+    file: r"config\localconfig.vdf",
+    root: "UserLocalConfigStore",
+    settings: &[
+        // Broadcasting: disabled.
+        (&["Broadcast", "Permissions"], Wanted::Text("0")),
+        // Remote Play: off.
+        (&["streaming_v2", "EnableStreaming"], Wanted::Text("0")),
+        // Library: Low bandwidth mode, Low performance mode and Disable community content.
+        (&["LibraryLowBandwidthMode"], Wanted::Text("1")),
+        (&["LibraryLowPerfMode"], Wanted::Text("1")),
+        (&["LibraryDisableCommunityContent"], Wanted::Text("1")),
+        // Interface: no windows about new and upcoming releases.
+        (&["news", "NotifyAvailableGames"], Wanted::Text("0")),
+    ],
+};
+/// What Steam copies to its cloud.
+const SHARED: Store = Store {
+    file: r"7\remote\sharedconfig.vdf",
+    root: "UserRoamingConfigStore",
+    settings: &[
+        // Interface: Start Up Location, the Library.
+        (&["Software", "Valve", "Steam", "SteamDefaultDialog"], Wanted::Text("#app_games")),
+        // Friends & Chat: 24-hour clock.
+        (&["Software", "Valve", "Steam", "FriendsUI", "FriendsUIJSON"], Wanted::True("b24HourClock")),
+    ],
+};
+const STORES: [&Store; 2] = [&LOCAL, &SHARED];
 /// Interface: smooth scrolling in web views, which is on unless this is 0.
 const SMOOTH_SCROLLING: &str = "SmoothScrollWebViews";
 
@@ -61,17 +92,22 @@ fn windows() -> Places {
     }
 }
 
-/// The settings files of the accounts that signed in to Steam on this PC, in folders named by number.
-fn account_files(steam: &Path) -> Vec<PathBuf> {
+/// The folders of the accounts that signed in to Steam on this PC, which are named by number.
+fn accounts(steam: &Path) -> Vec<PathBuf> {
     let Ok(folders) = std::fs::read_dir(steam.join("userdata")) else { return Vec::new() };
-    let mut files: Vec<PathBuf> = folders
+    let mut accounts: Vec<PathBuf> = folders
         .filter_map(Result::ok)
         .filter(|folder| folder.file_name().to_str().is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit())))
-        .map(|folder| folder.path().join(LOCAL_CONFIG))
-        .filter(|file| file.is_file())
+        .map(|folder| folder.path())
+        .filter(|folder| folder.join(LOCAL.file).is_file())
         .collect();
-    files.sort();
-    files
+    accounts.sort();
+    accounts
+}
+
+/// The accounts' settings files, each with what it is.
+fn files(steam: &Path) -> Vec<(PathBuf, &'static Store)> {
+    accounts(steam).iter().flat_map(|account| STORES.map(|store| (account.join(store.file), store))).collect()
 }
 
 /// The sign-in entries that start Steam, by their names in `Run`, and whether Task Manager lets each one run.
@@ -95,10 +131,10 @@ fn scrolls_plainly(places: &Places) -> bool {
 
 fn is_set_in(places: &Places) -> bool {
     let Some(steam) = &places.steam else { return false };
-    let files = account_files(steam);
+    let files = files(steam);
     !files.is_empty()
         && scrolls_plainly(places)
-        && files.iter().all(|file| std::fs::read(file).is_ok_and(|text| has_settings(&text)))
+        && files.iter().all(|(file, store)| std::fs::read(file).is_ok_and(|text| store.is_set(&text)))
         && startup_entries(places).iter().all(|(_, on)| !on)
 }
 
@@ -107,13 +143,13 @@ fn is_set_in(places: &Places) -> bool {
 /// on past what fails, and returns that if something else was changed. An error means that nothing was.
 fn set_in(places: &Places) -> Result<Option<String>, String> {
     let steam = places.steam.as_ref().ok_or("Steam isn't installed for this account.")?;
-    let files = account_files(steam);
+    let files = files(steam);
     if files.is_empty() {
         return Err("Sign in to Steam once first, so that there are settings to change.".to_owned());
     }
     let (mut changed, mut failed) = (false, Vec::new());
-    for file in &files {
-        match write_settings(file) {
+    for (file, store) in &files {
+        match write_settings(file, store) {
             Ok(written) => changed |= written,
             Err(error) => failed.push(format!("Couldn't change {}: {error}", file.display())),
         }
@@ -168,10 +204,16 @@ pub fn set() -> Result<Option<String>, String> {
     result
 }
 
-/// Gives the file every setting's value, and returns whether it had others.
-fn write_settings(file: &Path) -> io::Result<bool> {
-    let text = std::fs::read(file)?;
-    let changed = with_settings(&text).map_err(|Unexpected| {
+/// Gives the file every setting's value, and returns whether it had others. One that isn't there yet is left to
+/// Steam, as a nearly empty one could take the place of the full one in Steam's cloud.
+fn write_settings(file: &Path, store: &Store) -> io::Result<bool> {
+    let text = std::fs::read(file).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => {
+            io::Error::new(error.kind(), "Steam hasn't made it yet. Open Steam, sign in to this account and try again.")
+        }
+        _ => error,
+    })?;
+    let changed = store.set(&text).map_err(|Unexpected| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             "the file isn't laid out the way Steam writes it, so it stays as it is",
@@ -300,20 +342,76 @@ fn parse(text: &[u8]) -> Result<Block, Unexpected> {
     Parser { text, at: 0 }.block(0)
 }
 
-/// What to change in the text so that a setting has its value: the part to replace, and what with. None where it
-/// has it already.
-fn edit(text: &[u8], top: &Block, path: &[&str], wanted: &str) -> Result<Option<(Range<usize>, String)>, Unexpected> {
-    let Some(Value::Block(root)) = top.get(text, ROOT) else { return Err(Unexpected) };
+impl Wanted {
+    /// What to write in place of `now`, a value as it is in the file or None where there is none. None where nothing
+    /// has to change.
+    fn instead_of(self, now: Option<&[u8]>) -> Result<Option<String>, Unexpected> {
+        match self {
+            Wanted::Text(wanted) => Ok((now != Some(wanted.as_bytes())).then(|| wanted.to_owned())),
+            Wanted::True(member) => {
+                // Steam takes its defaults for what the object doesn't have, so one with this alone will do.
+                let mut object = match now {
+                    Some(now) => serde_json::from_slice(&unescape(now)?).map_err(|_| Unexpected)?,
+                    None => serde_json::Map::new(),
+                };
+                // Steam reads any number but 0 as true here.
+                let is_true = |value: &serde_json::Value| {
+                    value.as_bool().unwrap_or_else(|| value.as_f64().is_some_and(|number| number != 0.0))
+                };
+                if object.get(member).is_some_and(is_true) {
+                    return Ok(None);
+                }
+                object.insert(member.to_owned(), true.into());
+                Ok(Some(escape(&serde_json::Value::Object(object).to_string())))
+            }
+        }
+    }
+}
+
+/// What a value stands for, with \" for a quote and \\ for a backslash.
+fn unescape(value: &[u8]) -> Result<Vec<u8>, Unexpected> {
+    let mut plain = Vec::with_capacity(value.len());
+    let mut bytes = value.iter();
+    while let Some(&byte) = bytes.next() {
+        plain.push(match byte {
+            b'\\' => match bytes.next() {
+                Some(b'n') => b'\n',
+                Some(b't') => b'\t',
+                Some(&byte @ (b'"' | b'\\')) => byte,
+                _ => return Err(Unexpected),
+            },
+            _ => byte,
+        });
+    }
+    Ok(plain)
+}
+
+/// JSON as Steam writes it in quotes. It has no line breaks or tabs of its own.
+fn escape(json: &str) -> String {
+    json.replace('\\', r"\\").replace('"', "\\\"")
+}
+
+/// What to change in the text so that a setting is as wanted: the part to replace, and what with. None where it is
+/// already.
+fn edit(
+    text: &[u8],
+    top: &Block,
+    root: &str,
+    path: &[&str],
+    wanted: Wanted,
+) -> Result<Option<(Range<usize>, String)>, Unexpected> {
+    let Some(Value::Block(root)) = top.get(text, root) else { return Err(Unexpected) };
     let mut block = root;
     for (index, key) in path.iter().enumerate() {
         let last = index + 1 == path.len();
         match block.get(text, key) {
             Some(Value::Block(inner)) if !last => block = inner,
             Some(Value::Text(value)) if last => {
-                return Ok((text[value.clone()] != *wanted.as_bytes()).then(|| (value.clone(), wanted.to_owned())));
+                let new = wanted.instead_of(Some(&text[value.clone()]))?;
+                return Ok(new.map(|new| (value.clone(), new)));
             }
             Some(_) => return Err(Unexpected),
-            None => return Ok(Some(insertion(text, block, &path[index..], wanted))),
+            None => return Ok(wanted.instead_of(None)?.map(|new| insertion(text, block, &path[index..], &new))),
         }
     }
     Err(Unexpected)
@@ -344,22 +442,25 @@ fn insertion(text: &[u8], block: &Block, keys: &[&str], wanted: &str) -> (Range<
     }
 }
 
-fn has_settings(text: &[u8]) -> bool {
-    parse(text)
-        .is_ok_and(|top| SETTINGS.iter().all(|(path, wanted)| matches!(edit(text, &top, path, wanted), Ok(None))))
-}
-
-/// The text with every setting at its value, and the rest as it was.
-fn with_settings(text: &[u8]) -> Result<Vec<u8>, Unexpected> {
-    let mut text = text.to_vec();
-    for (path, wanted) in SETTINGS {
-        // Read again after each change, which moves what comes after it.
-        let top = parse(&text)?;
-        if let Some((range, with)) = edit(&text, &top, path, wanted)? {
-            text.splice(range, with.bytes());
-        }
+impl Store {
+    /// Whether the text has every setting as wanted.
+    fn is_set(&self, text: &[u8]) -> bool {
+        let is_set = |top: &Block, path: &[&str], wanted| matches!(edit(text, top, self.root, path, wanted), Ok(None));
+        parse(text).is_ok_and(|top| self.settings.iter().all(|&(path, wanted)| is_set(&top, path, wanted)))
     }
-    Ok(text)
+
+    /// The text with every setting as wanted, and the rest as it was.
+    fn set(&self, text: &[u8]) -> Result<Vec<u8>, Unexpected> {
+        let mut text = text.to_vec();
+        for &(path, wanted) in self.settings {
+            // Read again after each change, which moves what comes after it.
+            let top = parse(&text)?;
+            if let Some((range, with)) = edit(&text, &top, self.root, path, wanted)? {
+                text.splice(range, with.bytes());
+            }
+        }
+        Ok(text)
+    }
 }
 
 #[cfg(test)]
@@ -370,14 +471,52 @@ mod tests {
     const STEAM_DEFAULTS: &str = "\"UserLocalConfigStore\"\n{\n\t\"Broadcast\"\n\t{\n\t\t\"Permissions\"\t\t\"1\"\n\t}\n\
         \t\"streaming_v2\"\n\t{\n\t\t\"EnableStreaming\"\t\t\"1\"\n\t}\n\
         \t\"WebStorage\"\n\t{\n\t\t\"Tabs\"\t\t\"{\\\"open\\\":\\\"}\\\\\\\"}\"\n\t}\n\
-        \t\"CloudKeyCRC\"\t\t\"-430431370\"\n}\n";
+        \t\"CloudKeyCRC\"\t\t\"-12345\"\n}\n";
 
     const SET: &str = "\"UserLocalConfigStore\"\n{\n\t\"Broadcast\"\n\t{\n\t\t\"Permissions\"\t\t\"0\"\n\t}\n\
         \t\"streaming_v2\"\n\t{\n\t\t\"EnableStreaming\"\t\t\"0\"\n\t}\n\
         \t\"WebStorage\"\n\t{\n\t\t\"Tabs\"\t\t\"{\\\"open\\\":\\\"}\\\\\\\"}\"\n\t}\n\
-        \t\"CloudKeyCRC\"\t\t\"-430431370\"\n\t\"LibraryLowBandwidthMode\"\t\t\"1\"\n\
+        \t\"CloudKeyCRC\"\t\t\"-12345\"\n\t\"LibraryLowBandwidthMode\"\t\t\"1\"\n\
         \t\"LibraryLowPerfMode\"\t\t\"1\"\n\t\"LibraryDisableCommunityContent\"\t\t\"1\"\n\
         \t\"news\"\n\t{\n\t\t\"NotifyAvailableGames\"\t\t\"0\"\n\t}\n}\n";
+
+    /// The other file, with a JSON object that holds a quote and a backslash.
+    const SHARED_DEFAULTS: &str = r##""UserRoamingConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"friendsui"
+				{
+					"FriendsUIJSON"		"{\"sName\":\"a \\\"b\\\\\",\"b24HourClock\":false,\"nZoom\":1.5}"
+				}
+			}
+		}
+	}
+}
+"##;
+
+    const SHARED_SET: &str = r##""UserRoamingConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"friendsui"
+				{
+					"FriendsUIJSON"		"{\"sName\":\"a \\\"b\\\\\",\"b24HourClock\":true,\"nZoom\":1.5}"
+				}
+				"SteamDefaultDialog"		"#app_games"
+			}
+		}
+	}
+}
+"##;
 
     /// Reads this PC's Steam files and shows the lines a change would make, without writing anything.
     #[test]
@@ -387,13 +526,13 @@ mod tests {
         println!("steam: {:?}, set: {}", places.steam, is_set_in(&places));
         println!("smooth scrolling off: {}", scrolls_plainly(&places));
         println!("starts with Windows: {:?}", startup_entries(&places));
-        for file in account_files(places.steam.as_deref().unwrap_or(Path::new(""))) {
+        for (file, store) in files(places.steam.as_deref().unwrap_or(Path::new(""))) {
             let text = std::fs::read(&file).unwrap();
-            let changed = with_settings(&text).unwrap();
-            assert_eq!(with_settings(&changed).unwrap(), changed);
+            let changed = store.set(&text).unwrap();
+            assert_eq!(store.set(&changed).unwrap(), changed);
             let lines = |text: &[u8]| String::from_utf8_lossy(text).lines().map(str::to_owned).collect::<Vec<_>>();
             let (before, after) = (lines(&text), lines(&changed));
-            println!("{}: set {}, {} to {} bytes", file.display(), has_settings(&text), text.len(), changed.len());
+            println!("{}: set {}, {} to {} bytes", file.display(), store.is_set(&text), text.len(), changed.len());
             for line in before.iter().filter(|line| !after.contains(line)) {
                 println!("  - {line}");
             }
@@ -405,19 +544,40 @@ mod tests {
 
     #[test]
     fn settings_are_changed_where_they_are_and_added_where_missing() {
-        let changed = with_settings(STEAM_DEFAULTS.as_bytes()).unwrap();
-        assert_eq!(String::from_utf8(changed.clone()).unwrap(), SET);
-        assert!(!has_settings(STEAM_DEFAULTS.as_bytes()));
-        assert!(has_settings(&changed));
-        // Set once is set: nothing changes the second time.
-        assert_eq!(with_settings(&changed).unwrap(), changed);
+        for (store, before, after) in [(&LOCAL, STEAM_DEFAULTS, SET), (&SHARED, SHARED_DEFAULTS, SHARED_SET)] {
+            let changed = store.set(before.as_bytes()).unwrap();
+            assert_eq!(String::from_utf8(changed.clone()).unwrap(), after);
+            assert!(!store.is_set(before.as_bytes()));
+            assert!(store.is_set(&changed));
+            // Set once is set: nothing changes the second time.
+            assert_eq!(store.set(&changed).unwrap(), changed);
+        }
+    }
+
+    #[test]
+    fn the_clock_is_one_member_of_an_object() {
+        let clock = Wanted::True("b24HourClock");
+        let new = |now: &str| clock.instead_of(Some(now.as_bytes()));
+        assert_eq!(clock.instead_of(None), Ok(Some(r#"{\"b24HourClock\":true}"#.to_owned())));
+        assert_eq!(new("{}"), Ok(Some(r#"{\"b24HourClock\":true}"#.to_owned())));
+        assert_eq!(
+            new(r#"{\"b24HourClock\":0,\"a\":[1]}"#),
+            Ok(Some(r#"{\"b24HourClock\":true,\"a\":[1]}"#.to_owned()))
+        );
+        // As Steam reads it, a 1 is as good as true.
+        for set in [r#"{\"b24HourClock\":true}"#, r#"{\"b24HourClock\":1}"#] {
+            assert_eq!(new(set), Ok(None));
+        }
+        for unknown in ["", "[]", "1", r#"{\"b24HourClock\":"#, r#"{\q}"#, r"{\"] {
+            assert_eq!(new(unknown), Err(Unexpected), "{unknown}");
+        }
     }
 
     #[test]
     fn missing_blocks_are_added_as_steam_indents_them() {
         let text =
             "\"UserLocalConfigStore\"\r\n{\r\n\t\"friends\"\r\n\t{\r\n\t\t\"SignIntoFriends\"\t\t\"1\"\r\n\t}\r\n}\r\n";
-        let changed = String::from_utf8(with_settings(text.as_bytes()).unwrap()).unwrap();
+        let changed = String::from_utf8(LOCAL.set(text.as_bytes()).unwrap()).unwrap();
         let expected = "\"UserLocalConfigStore\"\r\n{\r\n\t\"friends\"\r\n\t{\r\n\t\t\"SignIntoFriends\"\t\t\"1\"\r\n\t}\r\n\
             \t\"Broadcast\"\r\n\t{\r\n\t\t\"Permissions\"\t\t\"0\"\r\n\t}\r\n\
             \t\"streaming_v2\"\r\n\t{\r\n\t\t\"EnableStreaming\"\t\t\"0\"\r\n\t}\r\n\
@@ -425,11 +585,18 @@ mod tests {
             \t\"LibraryDisableCommunityContent\"\t\t\"1\"\r\n\
             \t\"news\"\r\n\t{\r\n\t\t\"NotifyAvailableGames\"\t\t\"0\"\r\n\t}\r\n}\r\n";
         assert_eq!(changed, expected);
+        let text = "\"UserRoamingConfigStore\"\n{\n}\n";
+        let changed = String::from_utf8(SHARED.set(text.as_bytes()).unwrap()).unwrap();
+        let expected = "\"UserRoamingConfigStore\"\n{\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"Steam\"\n\t\t\t{\n\
+            \t\t\t\t\"SteamDefaultDialog\"\t\t\"#app_games\"\n\
+            \t\t\t\t\"FriendsUI\"\n\t\t\t\t{\n\t\t\t\t\t\"FriendsUIJSON\"\t\t\"{\\\"b24HourClock\\\":true}\"\n\t\t\t\t}\n\
+            \t\t\t}\n\t\t}\n\t}\n}\n";
+        assert_eq!(changed, expected);
         // Keys are read in either case, and a block on one line gets its lines after the brace.
         let text = "// Steam\n\"userlocalconfigstore\" { \"broadcast\" { \"permissions\" \"1\" } }";
-        let changed = String::from_utf8(with_settings(text.as_bytes()).unwrap()).unwrap();
+        let changed = String::from_utf8(LOCAL.set(text.as_bytes()).unwrap()).unwrap();
         assert!(changed.starts_with("// Steam\n\"userlocalconfigstore\" { \"broadcast\" { \"permissions\" \"0\" } \n"));
-        assert!(has_settings(changed.as_bytes()));
+        assert!(LOCAL.is_set(changed.as_bytes()));
     }
 
     #[test]
@@ -443,8 +610,8 @@ mod tests {
             "\"UserLocalConfigStore\"\n{\n\t\"Tabs\"\t\t\"{\\\"open\n}\n",
             "\"UserLocalConfigStore\"\n{\n}\n}\n",
         ] {
-            assert_eq!(with_settings(text.as_bytes()), Err(Unexpected), "{text:?}");
-            assert!(!has_settings(text.as_bytes()));
+            assert_eq!(LOCAL.set(text.as_bytes()), Err(Unexpected), "{text:?}");
+            assert!(!LOCAL.is_set(text.as_bytes()));
         }
     }
 
@@ -468,15 +635,20 @@ mod tests {
             Err("Sign in to Steam once first, so that there are settings to change.".to_owned())
         );
 
-        let accounts = [steam.join(r"userdata\874967131"), steam.join(r"userdata\12")];
+        let write = |account: &Path, store: &Store, text: &str| {
+            let file = account.join(store.file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        let read = |account: &Path, store: &Store| std::fs::read_to_string(account.join(store.file)).unwrap();
+        let accounts = [steam.join(r"userdata\345"), steam.join(r"userdata\12")];
         for account in &accounts {
-            std::fs::create_dir_all(account.join("config")).unwrap();
-            std::fs::write(account.join(LOCAL_CONFIG), STEAM_DEFAULTS).unwrap();
+            write(account, &LOCAL, STEAM_DEFAULTS);
+            write(account, &SHARED, SHARED_DEFAULTS);
         }
         // Neither the folder of no account nor one not named by number is an account's.
         std::fs::create_dir_all(steam.join(r"userdata\0")).unwrap();
-        std::fs::create_dir_all(steam.join(r"userdata\ac\config")).unwrap();
-        std::fs::write(steam.join(r"userdata\ac").join(LOCAL_CONFIG), "not Steam's").unwrap();
+        write(&steam.join(r"userdata\ac"), &LOCAL, "not Steam's");
         system::create_reg_string(USER, &places.run, "Steam", STEAM_ENTRY).unwrap();
         system::create_reg_string(USER, &places.run, "Discord", r"C:\Discord\Update.exe --processStart Discord.exe")
             .unwrap();
@@ -486,10 +658,10 @@ mod tests {
         assert_eq!(set_in(&places), Ok(None));
         assert!(is_set_in(&places));
         for account in &accounts {
-            assert_eq!(std::fs::read_to_string(account.join(LOCAL_CONFIG)).unwrap(), SET);
+            assert_eq!((read(account, &LOCAL), read(account, &SHARED)), (SET.to_owned(), SHARED_SET.to_owned()));
             assert!(!account.join(r"config\localconfig.vdf.tmp").exists());
         }
-        assert_eq!(std::fs::read_to_string(steam.join(r"userdata\ac").join(LOCAL_CONFIG)).unwrap(), "not Steam's");
+        assert_eq!(read(&steam.join(r"userdata\ac"), &LOCAL), "not Steam's");
         assert_eq!(system::reg_string(USER, &places.run, "Steam"), None);
         assert_eq!(system::reg_binary(USER, &places.approved, "Steam"), None);
         assert!(system::reg_string(USER, &places.run, "Discord").is_some());
@@ -506,18 +678,24 @@ mod tests {
         system::create_reg_binary(USER, &places.approved, "Steam", &[3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
         assert!(is_set_in(&places));
         // An account that signed in since, with Steam's defaults, is not set yet.
-        let new = steam.join(r"userdata\99\config");
-        std::fs::create_dir_all(&new).unwrap();
-        std::fs::write(new.join("localconfig.vdf"), STEAM_DEFAULTS).unwrap();
+        let new = steam.join(r"userdata\99");
+        write(&new, &LOCAL, STEAM_DEFAULTS);
         assert!(!is_set_in(&places));
+        // A file Steam hasn't made yet is left to Steam, and isn't taken for set.
+        let missing = set_in(&places).unwrap().unwrap();
+        assert!(missing.contains("sharedconfig.vdf: Steam hasn't made it yet."), "{missing}");
+        assert!(!new.join(SHARED.file).exists() && !is_set_in(&places));
+        write(&new, &SHARED, SHARED_SET);
+        assert!(is_set_in(&places));
+        write(&new, &LOCAL, STEAM_DEFAULTS);
 
         // One account's file that can't be changed doesn't keep the others from it, and is told apart from nothing
         // having been changed.
-        std::fs::write(accounts[0].join(LOCAL_CONFIG), "not Steam's").unwrap();
+        write(&accounts[0], &LOCAL, "not Steam's");
         let failed = set_in(&places).unwrap().unwrap();
-        assert!(failed.contains("874967131") && failed.ends_with("The rest is changed."), "{failed}");
-        assert_eq!(std::fs::read_to_string(new.join("localconfig.vdf")).unwrap(), SET);
-        assert!(set_in(&places).unwrap_err().contains("874967131"));
+        assert!(failed.contains(r"userdata\345") && failed.ends_with("The rest is changed."), "{failed}");
+        assert_eq!(read(&new, &LOCAL), SET);
+        assert!(set_in(&places).unwrap_err().contains(r"userdata\345"));
 
         std::fs::remove_dir_all(&steam).unwrap();
         system::delete_reg_tree(USER, root).unwrap();

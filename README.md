@@ -187,11 +187,10 @@ rest you tick off yourself.
   in Firefox, as only you can add it. It is the only blocker here because
   [its makers advise against a second one](https://github.com/gorhill/uBlock#readme).
   Steam's **Change** makes its settings itself, as Steam writes them, for every account
-  signed in on the PC: it no longer starts with Windows, Remote Play, Broadcasting, smooth scrolling and the
-  windows with news about games are off, and the library uses Low bandwidth mode and Low performance mode
-  without community content. Downloads keep their full speed. Steam keeps these settings on the PC rather
-  than with your account, so a new PC starts with its defaults. If Steam is open, it closes first and opens
-  again afterwards.
+  signed in on the PC: it no longer starts with Windows and opens in the Library, chat times are in 24 hours,
+  Remote Play, Broadcasting, smooth scrolling and the windows with news about games are off, and the library uses
+  Low bandwidth mode and Low performance mode without community content. Downloads keep their full speed. A new
+  PC starts with Steam's defaults for these. If Steam is open, it closes first and opens again afterwards.
 
 ### PC info
 
