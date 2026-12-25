@@ -945,7 +945,8 @@ mod tests {
 
     #[test]
     fn what_cant_be_undone_is_written_down_before_it_is_made() {
-        let journal = changes::Journal(crate::state::tests::temp_dir("setup-lasting").join("changes.json"));
+        let folder = crate::state::tests::temp_dir("setup-lasting");
+        let journal = changes::Journal(folder.join("changes.json"));
         let listed = || journal.list().unwrap().len();
         let set = |made: Result<Option<String>, String>| {
             let before = listed();

@@ -1841,7 +1841,8 @@ mod tests {
 
     #[test]
     fn each_app_is_written_down_as_soon_as_it_is_gone() {
-        let journal = changes::Journal(crate::state::tests::temp_dir("apps-uninstalled").join("changes.json"));
+        let folder = crate::state::tests::temp_dir("apps-uninstalled");
+        let journal = changes::Journal(folder.join("changes.json"));
         let mut uninstalled = Uninstalled::default();
         for (name, title) in [
             ("Weather", "Removed Weather"),
