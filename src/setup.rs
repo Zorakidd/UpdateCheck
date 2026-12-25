@@ -998,7 +998,7 @@ mod tests {
     #[test]
     fn device_makers_are_told_by_their_usb_vendor_id() {
         let devices = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
-        assert!(has_vendor(&devices(&[r"USB\VID_1532&PID_0E03\5&2A6EC909&0&6"]), RAZER));
+        assert!(has_vendor(&devices(&[r"USB\VID_1532&PID_0E03\5&12345678&0&6"]), RAZER));
         assert!(has_vendor(
             &devices(&[r"HID\{00001124-0000-1000-8000-00805f9b34fb}_VID&0002046d_PID&b023\9&1"]),
             LOGITECH
@@ -1006,7 +1006,7 @@ mod tests {
         assert!(!has_vendor(&devices(&[r"USB\VID_046E&PID_0001\1", r"PCI\VEN_1532&DEV_0001\3"]), RAZER));
         assert!(!has_vendor(&devices(&[r"USB\VID_046DA&PID_0001\1"]), LOGITECH));
         // What a Razer controller shows besides its own parts.
-        assert!(!has_vendor(&devices(&[r"USB\VID_046D&PID_0000&IG_01\8&1DA76468&0&01"]), LOGITECH));
+        assert!(!has_vendor(&devices(&[r"USB\VID_046D&PID_0000&IG_01\8&12345678&0&01"]), LOGITECH));
     }
 
     fn found() -> Found {

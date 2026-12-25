@@ -1086,7 +1086,7 @@ mod tests {
                 removable_media: false,
                 solid_state: Some(true),
                 volumes: vec![
-                    volume(r"D:\", "Studio", Some((111 * GB, 931 * GB))),
+                    volume(r"D:\", "Games", Some((111 * GB, 931 * GB))),
                     volume("", "", None),
                     volume(r"C:\", "", Some((400 * GB, 931 * GB))),
                 ],
@@ -1106,7 +1106,7 @@ mod tests {
         assert_eq!(rows[0].label, "Disk 0");
         assert_eq!(
             rows[0].value,
-            "Samsung SSD 990 PRO 2TB\n1.82 TB NVMe SSD\nC: 400 GB free of 931 GB\nD: Studio, 111 GB free of 931 GB"
+            "Samsung SSD 990 PRO 2TB\n1.82 TB NVMe SSD\nC: 400 GB free of 931 GB\nD: Games, 111 GB free of 931 GB"
         );
         assert_eq!(rows[1].label, "Disk 2");
         assert_eq!(rows[1].value, "64 GB USB flash drive\nNo drive letter");

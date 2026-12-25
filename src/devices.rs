@@ -96,7 +96,7 @@ pub struct Device {
 /// A physical thing, as Windows knows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Container {
-    /// A GUID in braces, as `{09a767d4-b5c9-5032-bef1-ff372c662ad8}`.
+    /// A GUID in braces, as `{66666666-6666-6666-6666-666666666666}`.
     pub id: String,
     pub name: String,
     pub model: String,
@@ -108,7 +108,7 @@ pub struct Container {
 /// One of the devices a container is made of, such as a keyboard's media keys.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Part {
-    /// Its device instance ID, as `USB\VID_1532&PID_0E03\5&2A6EC909&0&6`.
+    /// Its device instance ID, as `USB\VID_1532&PID_0E03\5&12345678&0&6`.
     pub id: String,
     pub container: String,
     /// Its device setup class, as `Keyboard`: the same in every language of Windows.
@@ -147,7 +147,7 @@ pub fn connected() -> Result<Vec<Device>, String> {
     Ok(devices(&containers, &parts))
 }
 
-/// The instance IDs of the devices present, such as USB\VID_1532&PID_0E03\5&2A6EC909&0&6.
+/// The instance IDs of the devices present, such as USB\VID_1532&PID_0E03\5&12345678&0&6.
 pub fn present_ids() -> Result<Vec<String>, String> {
     Ok(parts()?.into_iter().map(|part| part.id).collect())
 }
@@ -494,55 +494,55 @@ mod tests {
     fn desk() -> (Vec<Container>, Vec<Part>) {
         let containers = vec![
             Container { local: true, ..container(LOCAL_MACHINE, "DESKTOP-PC", "Z690 PG Velocita") },
-            container("{80134d7c-0ea3-11f1-bd54-806e6f6e6963}", "Razer Kiyo", "Razer Kiyo"),
-            container("{87c75621-3253-542a-a3cb-16d9e769f89d}", "RAZER HUNTSMAN V3", "RAZER HUNTSMAN V3"),
-            container("{d86431b6-a5f6-50f3-9f72-97be7a719893}", "Razer DeathAdder V3 Pro", "Razer DeathAdder V3 Pro"),
+            container("{aaaaaaaa-1111-1111-1111-111111111111}", "Razer Kiyo", "Razer Kiyo"),
+            container("{22222222-2222-2222-2222-222222222222}", "RAZER HUNTSMAN V3", "RAZER HUNTSMAN V3"),
+            container("{33333333-3333-3333-3333-333333333333}", "Razer DeathAdder V3 Pro", "Razer DeathAdder V3 Pro"),
             container(
-                "{a2ea6a8f-c9a6-11f1-bdd3-806e6f6e6963}",
+                "{44444444-4444-4444-4444-444444444444}",
                 "HID-konformer Gamecontroller",
                 "HID-konformer Gamecontroller",
             ),
-            container("{1c2fc2f0-0d8e-5d41-96f5-159b6787794b}", "Generic Monitor (BenQ GL2780)", "BenQ GL2780"),
-            container("{09a767d4-b5c9-5032-bef1-ff372c662ad8}", "Elements 2621", "Elements 2621"),
-            container("{d397268a-724c-b4ef-d641-c9234ba2948b}", "Microsoft Print to PDF", "Microsoft Print To PDF"),
+            container("{55555555-5555-5555-5555-555555555555}", "Generic Monitor (BenQ GL2780)", "BenQ GL2780"),
+            container("{66666666-6666-6666-6666-666666666666}", "Elements 2621", "Elements 2621"),
+            container("{77777777-7777-7777-7777-777777777777}", "Microsoft Print to PDF", "Microsoft Print To PDF"),
             Container {
                 connected: false,
-                ..container("{80134d7a-0ea3-11f1-bd54-806e6f6e6963}", "Razer BlackWidow V3 Pro", "")
+                ..container("{88888888-8888-8888-8888-888888888888}", "Razer BlackWidow V3 Pro", "")
             },
-            container("{3d55a080-3487-596b-bf80-d5fd70781a20}", "LG ULTRAGEAR", "LG ULTRAGEAR"),
+            container("{99999999-9999-9999-9999-999999999999}", "LG ULTRAGEAR", "LG ULTRAGEAR"),
         ];
-        let kiyo = "{80134D7C-0EA3-11F1-BD54-806E6F6E6963}";
-        let keyboard = "{87c75621-3253-542a-a3cb-16d9e769f89d}";
-        let mouse = "{d86431b6-a5f6-50f3-9f72-97be7a719893}";
-        let pad = "{a2ea6a8f-c9a6-11f1-bdd3-806e6f6e6963}";
-        let monitor = "{1c2fc2f0-0d8e-5d41-96f5-159b6787794b}";
-        let drive = "{09a767d4-b5c9-5032-bef1-ff372c662ad8}";
+        let kiyo = "{AAAAAAAA-1111-1111-1111-111111111111}";
+        let keyboard = "{22222222-2222-2222-2222-222222222222}";
+        let mouse = "{33333333-3333-3333-3333-333333333333}";
+        let pad = "{44444444-4444-4444-4444-444444444444}";
+        let monitor = "{55555555-5555-5555-5555-555555555555}";
+        let drive = "{66666666-6666-6666-6666-666666666666}";
         let gamepad = |id: &str, container: &str| Part {
             compatible: vec!["HID_DEVICE_SYSTEM_GAME".to_owned(), "HID_DEVICE_UP:0001_U:0005".to_owned()],
             ..part(id, container, "HIDClass")
         };
         let parts = vec![
             part(r"PCI\VEN_8086&DEV_7AE0\3&11583659&0&A0", LOCAL_MACHINE, "USB"),
-            part(r"SWD\MMDEVAPI\{0.0.1.00000000}.{2e1943d1}", kiyo, "AudioEndpoint"),
-            part(r"USB\VID_1532&PID_0E03&MI_00\6&3A21B3C2&0&0000", kiyo, "Camera"),
-            part(r"USB\VID_1532&PID_0E03&MI_02\6&3A21B3C2&0&0002", kiyo, "MEDIA"),
-            part(r"USB\VID_1532&PID_0E03\5&2A6EC909&0&6", kiyo, "USB"),
+            part(r"SWD\MMDEVAPI\{0.0.1.00000000}.{12345678}", kiyo, "AudioEndpoint"),
+            part(r"USB\VID_1532&PID_0E03&MI_00\6&12345678&0&0000", kiyo, "Camera"),
+            part(r"USB\VID_1532&PID_0E03&MI_02\6&12345678&0&0002", kiyo, "MEDIA"),
+            part(r"USB\VID_1532&PID_0E03\5&12345678&0&6", kiyo, "USB"),
             part(r"HID\VID_1532&PID_02E4&MI_01&COL01\7&36", keyboard, "Keyboard"),
-            part(r"HID\VID_1532&PID_02E4&MI_02\7&2EA1EB25", keyboard, "Mouse"),
+            part(r"HID\VID_1532&PID_02E4&MI_02\7&12345678", keyboard, "Mouse"),
             gamepad(r"HID\VID_1532&PID_02E4&MI_00&COL02\8&D5", keyboard),
             part(r"USB\VID_1532&PID_02E4\SI0000G000000000", keyboard, "USB"),
-            part(r"SWD\DRIVERENUM\{A488F33A-B9CF-43C5-8C9}", keyboard, "SoftwareComponent"),
+            part(r"SWD\DRIVERENUM\{12345678-1234-1234-123}", keyboard, "SoftwareComponent"),
             part(r"HID\VID_1532&PID_00B7&MI_01&COL01\8&5A", mouse, "Keyboard"),
-            part(r"HID\VID_1532&PID_00B7&MI_00\8&1E2B9B13", mouse, "Mouse"),
+            part(r"HID\VID_1532&PID_00B7&MI_00\8&12345678", mouse, "Mouse"),
             part(r"USB\VID_1532&PID_00B7\000000000000", mouse, "USB"),
-            gamepad(r"HID\VID_046D&PID_0000&IG_00\9&3B46CD5C", pad),
+            gamepad(r"HID\VID_046D&PID_0000&IG_00\9&12345678", pad),
             part(r"USB\VID_045E&PID_028E&REV_0110\01", pad, "XnaComposite"),
-            part(r"DISPLAY\BNQ78EC\5&300D53F2&0&UID4352", monitor, "Monitor"),
+            part(r"DISPLAY\BNQ78EC\5&12345678&0&UID4352", monitor, "Monitor"),
             part(r"HDAUDIO\FUNC_01&VEN_10DE&DEV_009A\5&1", monitor, "AudioEndpoint"),
             part(r"USBSTOR\DISK&VEN_WD&PROD_ELEMENTS_2621\5758", drive, "DiskDrive"),
             part(r"USB\VID_1058&PID_2621\5758303030303030", drive, "USB"),
-            part(r"STORAGE\VOLUME\{601F5B9A-0EB3-11F1-BD6}", drive, "Volume"),
-            part(r"SWD\PRINTENUM\{724AE777-C556-4E2B-9D9B}", "{d397268a-724c-b4ef-d641-c9234ba2948b}", "PrintQueue"),
+            part(r"STORAGE\VOLUME\{12345678-1234-1234-123}", drive, "Volume"),
+            part(r"SWD\PRINTENUM\{12345678-1234-1234-1234}", "{77777777-7777-7777-7777-777777777777}", "PrintQueue"),
         ];
         (containers, parts)
     }
@@ -621,7 +621,7 @@ mod tests {
         assert_eq!(connection(&parts.iter().collect::<Vec<_>>()), Some(Connection::Bluetooth));
         let parts = [part(r"BTHLEDevice\{00001812}_Dev_VID&02046d\9&2", "{c}", "HIDClass")];
         assert_eq!(connection(&parts.iter().collect::<Vec<_>>()), Some(Connection::Bluetooth));
-        let parts = [part(r"DISPLAY\BNQ78EC\5&300D53F2&0&UID4352", "{c}", "Monitor")];
+        let parts = [part(r"DISPLAY\BNQ78EC\5&12345678&0&UID4352", "{c}", "Monitor")];
         assert_eq!(connection(&parts.iter().collect::<Vec<_>>()), None);
     }
 
@@ -660,8 +660,8 @@ mod tests {
 
     #[test]
     fn a_guid_is_written_as_windows_writes_container_ids() {
-        let guid = GUID::from_u128(0x09a767d4_b5c9_5032_bef1_ff372c662ad8);
-        assert_eq!(guid_text(&guid), "{09a767d4-b5c9-5032-bef1-ff372c662ad8}");
+        let guid = GUID::from_u128(0x01234567_89ab_cdef_0123_456789abcdef);
+        assert_eq!(guid_text(&guid), "{01234567-89ab-cdef-0123-456789abcdef}");
     }
 
     /// Lists what is plugged into this PC, to compare with Bluetooth & devices in Settings. Run with
