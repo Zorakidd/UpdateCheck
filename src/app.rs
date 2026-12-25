@@ -13,9 +13,12 @@ mod setup_tab;
 mod tidy_page;
 mod usb_page;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::process::Child;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -71,9 +74,19 @@ const GPU_BINDINGS: u32 = 4096;
 /// The keys that scroll the page, as in a browser.
 const SCROLL_KEYS: [Key; 4] = [Key::PageDown, Key::PageUp, Key::Home, Key::End];
 
-static RESTART: AtomicBool = AtomicBool::new(false);
+/// A window whose graphics device was lost this soon after it opened isn't opened again: one that is lost each time
+/// would go on opening forever.
+const STEADY: Duration = Duration::from_secs(10);
+/// How long a graphics driver just installed gets to start before the window opens again.
+const DRIVER_STARTS: Duration = Duration::from_secs(3);
 
-/// Whether the window closed so that the version just installed can start in its place.
+static RESTART: AtomicBool = AtomicBool::new(false);
+/// Whether Windows took the graphics device away that the window is drawn with, as it does when the graphics driver
+/// is updated or stops.
+static DEVICE_LOST: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window closed so that the app can start again in its place, as the version just installed or because
+/// the graphics driver was replaced under it.
 pub fn restart_requested() -> bool {
     RESTART.load(Ordering::SeqCst)
 }
@@ -133,28 +146,86 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool, update: bool) ->
         system_font_fallback: false,
         ..Default::default()
     };
-    eframe::run_native(
-        system::APP_NAME,
-        options,
-        Box::new(move |creation| {
-            // Moved in pixels while it is still hidden. The options above would count in points of whichever screen
-            // Windows creates the window on.
-            if let (Some(place), Some(window)) = (place, creation.winit_window())
-                && let Ok(mut corner) = window.outer_position()
-            {
-                (corner.x, corner.y) = (place.x, place.y);
-                window.set_outer_position(corner);
+    // Kept here as well, since what the app is changing goes on even if the window is lost.
+    let kept = Rc::new(RefCell::new(None));
+    let shown = Shown(Rc::clone(&kept));
+    let opened = Instant::now();
+    let run = || {
+        eframe::run_native(
+            system::APP_NAME,
+            options,
+            Box::new(move |creation| {
+                // Moved in pixels while it is still hidden. The options above would count in points of whichever
+                // screen Windows creates the window on.
+                if let (Some(place), Some(window)) = (place, creation.winit_window())
+                    && let Ok(mut corner) = window.outer_position()
+                {
+                    (corner.x, corner.y) = (place.x, place.y);
+                    window.set_outer_position(corner);
+                }
+                if let Some(gpu) = &creation.wgpu_render_state {
+                    gpu.device.set_device_lost_callback(|reason, message| {
+                        // The window closing gives the device back, which is reported here too.
+                        if reason == wgpu::DeviceLostReason::Unknown {
+                            DEVICE_LOST.store(true, Ordering::SeqCst);
+                            applog::warning(
+                                "window",
+                                format!("The graphics driver stopped or was replaced: {message}"),
+                            );
+                        }
+                    });
+                }
+                ui::install(&creation.egui_ctx);
+                let mut app = App::new(creation.egui_ctx.clone(), state, path, reminder);
+                if update {
+                    app.look_for_update();
+                }
+                app.place_file = place_file;
+                *shown.0.borrow_mut() = Some(app);
+                Ok(Box::new(shown))
+            }),
+        )
+    };
+    // egui can't go on without the device it began with, and panics at the next frame it draws.
+    match catch_unwind(AssertUnwindSafe(run)) {
+        Ok(result) => result.map_err(|error| error.to_string()),
+        Err(panic) if !DEVICE_LOST.load(Ordering::SeqCst) => resume_unwind(panic),
+        Err(_) => {
+            let steady = opened.elapsed() >= STEADY;
+            if let Some(mut app) = kept.take() {
+                app.finish();
             }
-            ui::install(&creation.egui_ctx);
-            let mut app = App::new(creation.egui_ctx.clone(), state, path, reminder);
-            if update {
-                app.look_for_update();
+            if !steady {
+                return Err("the graphics driver stopped".to_owned());
             }
-            app.place_file = place_file;
-            Ok(Box::new(app))
-        }),
-    )
-    .map_err(|error| error.to_string())
+            std::thread::sleep(DRIVER_STARTS);
+            RESTART.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+}
+
+/// The app as the window shows it, while `open_window` holds on to it too.
+struct Shown(Rc<RefCell<Option<App>>>);
+
+impl eframe::App for Shown {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(app) = self.0.borrow_mut().as_mut() {
+            app.logic(ctx);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        if let Some(app) = self.0.borrow_mut().as_mut() {
+            app.ui(ui);
+        }
+    }
+
+    fn on_exit(&mut self) {
+        if let Some(app) = self.0.borrow_mut().as_mut() {
+            app.on_exit();
+        }
+    }
 }
 
 /// Where a test puts the window, such as off the screen, from UPDATE_CHECK_WINDOW_POS="x,y". With anything else in
@@ -1372,8 +1443,9 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl App {
+    /// Takes in what the work in the background has found or done since the last time.
+    fn collect(&mut self) {
         if self.pending.collect() {
             self.save_skips();
             if self.state.remember_waiting(|id| self.pending.found(id)) {
@@ -1391,6 +1463,38 @@ impl eframe::App for App {
         self.collect_devices();
         self.collect_changes();
         self.collect_tidy();
+    }
+
+    /// What is being changed right now and mustn't be cut off, as the title and the text of a message.
+    fn still_changing(&self) -> Option<(&'static str, &'static str)> {
+        if self.removing_apps() {
+            Some(("Still removing apps", "Wait a moment until it is done, so the log can record what was removed."))
+        } else if self.tidying_in(Area::Windows) {
+            Some(("Still cleaning up Windows", "This can take several minutes. You can minimize the window meanwhile."))
+        } else if self.tidying() {
+            Some(("Still tidying up", "Wait a moment until it is done."))
+        } else if self.undoing_change() {
+            Some(("Still undoing a change", "Wait a moment until everything is back as it was."))
+        } else if self.resetting_drive() {
+            Some(("Still resetting the drive", "Wait until it is done, and don't unplug the drive until then."))
+        } else if self.changing_setting() {
+            Some(("Still changing a setting", "Wait a moment until it is done."))
+        } else {
+            None
+        }
+    }
+
+    /// Ends as if the window had been closed, after what is still being changed is done.
+    fn finish(&mut self) {
+        while self.still_changing().is_some() {
+            std::thread::sleep(Duration::from_millis(100));
+            self.collect();
+        }
+        self.on_exit();
+    }
+
+    fn logic(&mut self, ctx: &egui::Context) {
+        self.collect();
         self.poll_consoles();
         self.tick();
         self.usb_poll();
@@ -1417,37 +1521,19 @@ impl eframe::App for App {
             self.undo();
         }
 
-        if ctx.input(|input| input.viewport().close_requested()) {
-            let still = if self.removing_apps() {
-                Some(("Still removing apps", "Wait a moment until it is done, so the log can record what was removed."))
-            } else if self.tidying_in(Area::Windows) {
-                Some((
-                    "Still cleaning up Windows",
-                    "This can take several minutes. You can minimize the window meanwhile.",
-                ))
-            } else if self.tidying() {
-                Some(("Still tidying up", "Wait a moment until it is done."))
-            } else if self.undoing_change() {
-                Some(("Still undoing a change", "Wait a moment until everything is back as it was."))
-            } else if self.resetting_drive() {
-                Some(("Still resetting the drive", "Wait until it is done, and don't unplug the drive until then."))
-            } else if self.changing_setting() {
-                Some(("Still changing a setting", "Wait a moment until it is done."))
-            } else {
-                None
-            };
-            if let Some((title, body)) = still {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                // A restart asked for now waits for "Restart now" again, so closing the window later doesn't
-                // start it again unasked.
-                RESTART.store(false, Ordering::SeqCst);
-                let shown = self
-                    .dialogs
-                    .iter()
-                    .any(|dialog| matches!(dialog, Dialog::Message { title: shown, .. } if shown == title));
-                if !shown {
-                    self.message(title, body);
-                }
+        if ctx.input(|input| input.viewport().close_requested())
+            && let Some((title, body)) = self.still_changing()
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            // A restart asked for now waits for "Restart now" again, so closing the window later doesn't
+            // start it again unasked.
+            RESTART.store(false, Ordering::SeqCst);
+            let shown = self
+                .dialogs
+                .iter()
+                .any(|dialog| matches!(dialog, Dialog::Message { title: shown, .. } if shown == title));
+            if !shown {
+                self.message(title, body);
             }
         }
 
@@ -1465,7 +1551,7 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.header(ui);
         if self.page == Page::Main {

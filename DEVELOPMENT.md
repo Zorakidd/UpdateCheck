@@ -42,6 +42,9 @@ The .exe is often run from Downloads, where a file named like one of Windows' DL
 So it loads DLLs from System32 only: the ones it links to through a flag build.rs gives the MSVC linker,
 and all others through `load_dlls_from_system32_only` in [system.rs](src/system.rs), which runs first thing.
 
+Installing a graphics driver takes the device away that the window is drawn with, and egui panics without it.
+`open_window` in [app.rs](src/app.rs) catches that, waits for changes still being made and starts the app again.
+
 ## How the app reads Windows
 
 - **What's waiting.** winget prints its table in the PC's own language and Windows Update answers only
