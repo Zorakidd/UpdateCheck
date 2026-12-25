@@ -701,8 +701,8 @@ impl Found {
             settings.push(Setting::ByHand(Guide {
                 key: "amd-software-settings",
                 title: "AMD Software",
-                text: "Install the newest driver and restart. Turn off News and offers, Game Advisor and the User \
-                       Experience Program.",
+                text: "Install the newest driver and restart. Turn off News and offers, Game Advisor, Issue Detection \
+                       and the User Experience Program.",
                 open: Some(exe.display().to_string()),
             }));
         }
