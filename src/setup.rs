@@ -104,7 +104,9 @@ impl Tweak {
     /// How it is once set.
     pub fn note(self) -> &'static str {
         match self {
-            Tweak::NightLight => "Warmer colors in the evening. May only start after you sign in again.",
+            Tweak::NightLight => {
+                "Warmer colors in the evening, at strength 53 if turned on here. May only start after you sign in again."
+            }
             Tweak::DarkMode => "Windows and apps in dark colors.",
             Tweak::ShortcutArrows => "Off shortcut icons for every account, after signing in again.",
             Tweak::SearchLabel => "An icon with its label instead of the wide box.",
@@ -208,7 +210,14 @@ impl Tweak {
 
     pub fn set(self) -> Result<(), String> {
         match self {
-            Tweak::NightLight => self.apply(vec![Step::NightLight { before: false, after: true }]),
+            Tweak::NightLight => {
+                let after = Some(night_light::EVENING);
+                // First, so that it comes on in this color. One that can't be read stays as it is.
+                let color = night_light::color().filter(|before| *before != after);
+                let mut steps: Vec<Step> = color.map(|before| Step::NightColor { before, after }).into_iter().collect();
+                steps.push(Step::NightLight { before: false, after: true });
+                self.apply(steps)
+            }
             Tweak::DeliveryOptimization => {
                 let before = delivery::mode().ok_or("Windows doesn't say how it is set now.")?;
                 self.apply(vec![Step::Downloads { before, after: delivery::OFF }])
@@ -641,7 +650,8 @@ impl Found {
         [
             // System
             tweak(Tweak::NightLight).or_else(|| {
-                guide("night-light", "Night light", "Turn on Schedule night light.", "ms-settings:nightlight")
+                let text = "Set the strength to 53 and turn on Schedule night light.";
+                guide("night-light", "Night light", text, "ms-settings:nightlight")
             }),
             (!self.displays.is_empty()).then(|| Setting::RefreshRate(self.displays.clone())),
             sound(Kind::Speakers, &self.speakers),

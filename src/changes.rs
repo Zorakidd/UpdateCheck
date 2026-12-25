@@ -20,6 +20,7 @@ const KEPT: usize = 300;
 
 /// What the list calls the settings that are neither a value nor a service.
 const NIGHT_LIGHT: &str = "night light schedule";
+const NIGHT_COLOR: &str = "night light color";
 const DOWNLOADS: &str = "delivery optimization";
 
 /// Held while the list is read and written, as changes are made on threads of their own.
@@ -42,6 +43,8 @@ pub enum Step {
     Firewall { id: String, rule: String },
     /// Whether Night light has a schedule.
     NightLight { before: bool, after: bool },
+    /// Night light's color in kelvin. None for the one Windows begins with.
+    NightColor { before: Option<u16>, after: Option<u16> },
     /// Where Windows gets its updates from, as one of Delivery Optimization's modes.
     Downloads { before: u8, after: u8 },
     /// The device that is the default for sound or for calls, by its id.
@@ -153,6 +156,7 @@ fn there_now(step: &Step, mut task: impl FnMut() -> Option<bool>) -> Option<Step
         // None once it is removed.
         Step::Firewall { id, .. } => Some(Step::Firewall { id: id.clone(), rule: firewall::rule(id)? }),
         Step::NightLight { before, .. } => Some(Step::NightLight { before: *before, after: night_light::scheduled()? }),
+        Step::NightColor { before, .. } => Some(Step::NightColor { before: *before, after: night_light::color()? }),
         Step::Downloads { before, .. } => Some(Step::Downloads { before: *before, after: delivery::mode()? }),
         Step::Sound { kind, used, before, .. } => {
             let after = sound::default_of(*kind, *used)?;
@@ -185,6 +189,7 @@ impl Step {
             && matches!(
                 self,
                 Step::NightLight { .. }
+                    | Step::NightColor { .. }
                     | Step::Downloads { .. }
                     | Step::Sound { .. }
                     | Step::RefreshRate { .. }
@@ -198,6 +203,7 @@ impl Step {
             Some(Step::Registry { before, after, .. }) => before == after,
             Some(Step::Service { before, after, .. }) => before == after,
             Some(Step::Task { before, after, .. } | Step::NightLight { before, after }) => before == after,
+            Some(Step::NightColor { before, after }) => before == after,
             Some(Step::Downloads { before, after }) => before == after,
             Some(Step::Sound { before, after, .. }) => before == after,
             Some(Step::RefreshRate { before, after, .. }) => before == after,
@@ -222,6 +228,7 @@ impl Step {
             Step::Task { path, before, after } => json!({ "task": path, "before": before, "after": after }),
             Step::Firewall { id, rule } => json!({ "firewall": id, "rule": rule }),
             Step::NightLight { before, after } => json!({ "setting": NIGHT_LIGHT, "before": before, "after": after }),
+            Step::NightColor { before, after } => json!({ "setting": NIGHT_COLOR, "before": before, "after": after }),
             Step::Downloads { before, after } => json!({ "setting": DOWNLOADS, "before": before, "after": after }),
             Step::Sound { kind, used, before, after } => {
                 json!({ "sound": kind.name(), "for": used.name(), "before": before, "after": after })
@@ -273,8 +280,13 @@ impl Step {
         }
         let enabled = |name: &str| step.get(name)?.as_bool();
         let mode = |name: &str| step.get(name)?.as_u64()?.try_into().ok();
+        let kelvin = |name: &str| match step.get(name)? {
+            Value::Null => Some(None),
+            kelvin => kelvin.as_u64()?.try_into().ok().map(Some),
+        };
         match text("setting").as_deref() {
             Some(NIGHT_LIGHT) => Some(Step::NightLight { before: enabled("before")?, after: enabled("after")? }),
+            Some(NIGHT_COLOR) => Some(Step::NightColor { before: kelvin("before")?, after: kelvin("after")? }),
             Some(DOWNLOADS) => Some(Step::Downloads { before: mode("before")?, after: mode("after")? }),
             Some(_) => None,
             None => Some(Step::Task { path: text("task")?, before: enabled("before")?, after: enabled("after")? }),
@@ -679,6 +691,7 @@ fn make(step: &Step, back: bool) -> io::Result<()> {
     match step {
         Step::Registry { key, value, before, after } => put(key, value, if back { before } else { after }.as_ref()),
         Step::NightLight { before, after } => night_light::schedule(if back { *before } else { *after }),
+        Step::NightColor { before, after } => night_light::set_color(if back { *before } else { *after }),
         Step::Sound { kind, used, before, after } => {
             sound::make_default(*kind, *used, if back { before } else { after })
         }
@@ -901,6 +914,7 @@ mod tests {
             Step::Service { name: "DiagTrack".to_owned(), before: Start::DelayedAuto, after: Start::Disabled },
             Step::Task { path: r"\Microsoft\Windows\A\B".to_owned(), before: true, after: false },
             Step::NightLight { before: false, after: true },
+            Step::NightColor { before: None, after: Some(3691) },
             Step::Downloads { before: 3, after: 0 },
         ];
         let first = journal.begin("One", "Detail.", steps.clone(), None).unwrap();
@@ -953,6 +967,8 @@ mod tests {
         assert_eq!(Step::from_json(&json!({ "registry": "K", "value": "V", "after": null })), None);
         assert_eq!(Step::from_json(&json!({ "service": "S", "before": "boot", "after": "disabled" })), None);
         assert_eq!(Step::from_json(&json!({ "setting": DOWNLOADS, "before": 300, "after": 0 })), None);
+        assert_eq!(Step::from_json(&json!({ "setting": NIGHT_COLOR, "before": 70000, "after": 3691 })), None);
+        assert_eq!(Step::from_json(&json!({ "setting": NIGHT_COLOR, "after": 3691 })), None);
         assert_eq!(Step::from_json(&json!({ "setting": "?", "task": "T", "before": true, "after": false })), None);
         let sound = Step::Sound {
             kind: sound::Kind::Microphones,

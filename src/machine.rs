@@ -22,6 +22,7 @@ pub fn needs_admin(step: &Step) -> bool {
         step,
         Step::Registry { .. }
             | Step::NightLight { .. }
+            | Step::NightColor { .. }
             | Step::Sound { .. }
             | Step::RefreshRate { .. }
             | Step::Store { .. }
@@ -55,6 +56,7 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
         Step::Firewall { .. } => Err("Firewall rules have a script of their own.".to_owned()),
         Step::Registry { .. }
         | Step::NightLight { .. }
+        | Step::NightColor { .. }
         | Step::Sound { .. }
         | Step::RefreshRate { .. }
         | Step::Store { .. } => Err("Nothing an administrator is needed for.".to_owned()),
@@ -167,6 +169,7 @@ fn pretend(step: &Step, back: bool) {
         Step::Registry { .. }
         | Step::Firewall { .. }
         | Step::NightLight { .. }
+        | Step::NightColor { .. }
         | Step::Sound { .. }
         | Step::RefreshRate { .. }
         | Step::Store { .. } => {}

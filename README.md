@@ -162,10 +162,10 @@ rest you tick off yourself.
   speakers, your microphone, network, dark mode, the arrows on shortcuts, search on the taskbar as an icon with its
   label (Windows 11), the Task view button and Delivery Optimization. **Turn on**, **Change** and **Hide** make Night
   light's schedule, dark mode and the taskbar changes as Settings does, for your account; **Open** opens the page for
-  the others. Windows may only take Night light's schedule up when you sign in again, and where you never used Night
-  light, it is **Open** as well. Hiding the shortcut arrows and **Turn off** for Delivery Optimization take
-  administrator rights and are for every account; the arrows are fully gone after you sign in again. With Delivery
-  Optimization off, updates come only from Microsoft, and your PC sends none on to others.
+  the others. Night light is also set to strength 53. Windows may only take it up when you sign in again, and where
+  you never used Night light, it is **Open** as well. Hiding the shortcut arrows and **Turn off** for Delivery
+  Optimization take administrator rights and are for every account; the arrows are fully gone after you sign in again.
+  With Delivery Optimization off, updates come only from Microsoft, and your PC sends none on to others.
   Windows often runs a new monitor at 60 Hz, even where it can do 144. **Raise** picks the highest rate at the
   resolution you use, never one Settings marks with an asterisk, as Windows lowers the resolution for those and
   the monitor stretches the picture. It then asks whether the picture looks right, and goes back by itself
@@ -302,9 +302,9 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `HKCU\...\CurrentVersion\Search` to `3`, and Task view `ShowTaskViewButton` in
   `HKCU\...\CurrentVersion\Explorer\Advanced` to `0`, as is `HideFileExt` for file extensions, each followed
   by the `WM_SETTINGCHANGE` Settings sends.
-  Night light's schedule is a switch inside `Data` in
-  `HKCU\...\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.settings`; the hours and
-  the color in it stay, and a value of an unknown form is left alone. Delivery Optimization is read through WMI and
+  Night light's schedule and color are inside `Data` in
+  `HKCU\...\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.settings`; the hours in
+  it stay, and a value of an unknown form is left alone. Delivery Optimization is read through WMI and
   turned off as administrator with `SetDownloadMode` of `MSFT_DeliveryOptimizationConfig`, which is what
   PowerShell's own `Set-DODownloadMode` calls.
   The Microsoft Store's settings are `VideoAutoplay` and, in `PersistentSettings`, `PersonalizationEnabled` in its

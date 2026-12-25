@@ -220,6 +220,7 @@ pub(super) fn undo_text(change: &Change) -> String {
         match step {
             Step::Registry { .. }
             | Step::NightLight { .. }
+            | Step::NightColor { .. }
             | Step::Downloads { .. }
             | Step::Sound { .. }
             | Step::RefreshRate { .. }
