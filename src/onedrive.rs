@@ -175,8 +175,18 @@ fn clear_folder(folder: &Path) -> bool {
     match fs::symlink_metadata(folder) {
         Ok(meta) if meta.is_dir() && !holds_files(folder) => {
             let _ = fs::remove_file(folder.join(ICON));
+            // File Explorer goes by this mark to look for the icon, and Windows deletes no folder that has it.
+            let mut permissions = meta.permissions();
+            #[allow(clippy::permissions_set_readonly_false, reason = "Windows has no other permission bits to widen")]
+            permissions.set_readonly(false);
             // Only an empty one goes, whatever came in the meantime.
-            fs::remove_dir(folder).is_ok()
+            match fs::set_permissions(folder, permissions).and_then(|()| fs::remove_dir(folder)) {
+                Ok(()) => true,
+                Err(error) => {
+                    applog::warning("onedrive", format!("Its empty folder stays: {error}"));
+                    false
+                }
+            }
         }
         Ok(_) => false,
         Err(error) => error.kind() == ErrorKind::NotFound,
@@ -273,6 +283,10 @@ mod tests {
         fs::create_dir(folder.join("Pictures")).unwrap();
         assert!(!clear_folder(&folder), "a folder in it counts as well");
         fs::remove_dir(folder.join("Pictures")).unwrap();
+        // As File Explorer marks a folder with an icon of its own.
+        let mut marked = fs::metadata(&folder).unwrap().permissions();
+        marked.set_readonly(true);
+        fs::set_permissions(&folder, marked).unwrap();
         assert!(clear_folder(&folder));
         assert!(!folder.exists());
         assert!(clear_folder(&folder), "it is gone already");
