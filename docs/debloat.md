@@ -232,10 +232,10 @@ Read from the event log `Microsoft-Windows-Shell-Core/Operational` on a Windows 
 December 2026:
 
 - Windows is done with its own part of the sign-in after 1 to 3 seconds. The first program of the `Run` keys still only
-  starts after 14 to 22 seconds.
-- Then File Explorer starts the programs one after another: `HKLM`, `HKCU`, the Startup folder. It goes on with the next
-  one when the last one looks for input for the first time (`WaitForInputIdle`). A program that loads for 7 seconds
-  before that holds up everything behind it for 7 seconds.
+  starts after 14 to 22 seconds. For 12 to 19 of these, nothing but waiting is in the log.
+- Then File Explorer starts the programs one after another: `HKLM`, `HKCU`, the Startup folder. Going by the times, it
+  goes on with the next one once the last one is ready for input, as `WaitForInputIdle` tells. A program that loads for
+  7 seconds before that holds up everything behind it for 7 seconds.
 - Services and programs started by a scheduled task aren't part of that queue.
 
 Microsoft only says that the system
