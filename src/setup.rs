@@ -16,7 +16,7 @@ use crate::folders::{self, Whereabouts};
 use crate::graphics::{self, Vendor};
 use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
-use crate::{applog, apps, cleanup, delivery, devices, firefox, night_light, nvidia, steam, store};
+use crate::{applog, apps, cleanup, delivery, devices, firefox, night_light, nvidia, steam, sticky_keys, store};
 
 // --- Windows settings ---------------------------------------------------------------------------------------
 
@@ -42,6 +42,7 @@ pub enum Tweak {
     ShortcutArrows,
     SearchLabel,
     TaskView,
+    StickyKeys,
     /// Only in the developer build, as most people get by without them.
     FileExtensions,
     DeliveryOptimization,
@@ -53,12 +54,13 @@ pub enum Tweak {
 }
 
 impl Tweak {
-    pub const ALL: [Tweak; 12] = [
+    pub const ALL: [Tweak; 13] = [
         Tweak::NightLight,
         Tweak::DarkMode,
         Tweak::ShortcutArrows,
         Tweak::SearchLabel,
         Tweak::TaskView,
+        Tweak::StickyKeys,
         Tweak::FileExtensions,
         Tweak::DeliveryOptimization,
         Tweak::Firefox,
@@ -75,6 +77,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "shortcut-arrows",
             Tweak::SearchLabel => "search-label",
             Tweak::TaskView => "task-view",
+            Tweak::StickyKeys => "sticky-keys",
             Tweak::FileExtensions => "file-extensions",
             Tweak::DeliveryOptimization => "delivery-optimization",
             Tweak::Firefox => "firefox-settings",
@@ -92,6 +95,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "Shortcut arrows",
             Tweak::SearchLabel => "Search on the taskbar",
             Tweak::TaskView => "Task view button",
+            Tweak::StickyKeys => "Sticky Keys shortcut",
             Tweak::FileExtensions => "File extensions",
             Tweak::DeliveryOptimization => "Delivery Optimization",
             Tweak::Firefox => "Firefox",
@@ -112,6 +116,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "Off shortcut icons for every account, after signing in again.",
             Tweak::SearchLabel => "An icon with its label instead of the wide box.",
             Tweak::TaskView => "Off the taskbar. Windows key+Tab does the same.",
+            Tweak::StickyKeys => "Pressing Shift five times, as in games, no longer asks to turn on Sticky Keys.",
             Tweak::FileExtensions => "Full names in File Explorer, such as main.rs. An open folder may need F5.",
             Tweak::DeliveryOptimization => "Updates only from Microsoft, and none sent on to other PCs.",
             Tweak::Firefox => {
@@ -140,6 +145,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "Hid the arrows on shortcuts",
             Tweak::SearchLabel => "Changed the search on the taskbar",
             Tweak::TaskView => "Hid the Task view button",
+            Tweak::StickyKeys => "Turned off the shortcut for Sticky Keys",
             Tweak::FileExtensions => "Turned on file extensions",
             Tweak::DeliveryOptimization => "Turned off downloads from other PCs",
             Tweak::Firefox => "Changed Firefox's settings",
@@ -153,7 +159,7 @@ impl Tweak {
     pub fn button(self) -> &'static str {
         match self {
             Tweak::NightLight | Tweak::DarkMode | Tweak::FileExtensions => "Turn on",
-            Tweak::DeliveryOptimization | Tweak::Store | Tweak::NvidiaRewards => "Turn off",
+            Tweak::StickyKeys | Tweak::DeliveryOptimization | Tweak::Store | Tweak::NvidiaRewards => "Turn off",
             Tweak::SearchLabel | Tweak::Firefox | Tweak::Steam => "Change",
             Tweak::UblockOrigin => "Open",
             Tweak::ShortcutArrows | Tweak::TaskView => "Hide",
@@ -166,13 +172,14 @@ impl Tweak {
     }
 
     /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name. None for the shortcut arrows and
-    /// Delivery Optimization, which are the PC's, for Night light, whose value is more than a number, and for the apps,
-    /// which keep their settings in places of their own.
+    /// Delivery Optimization, which are the PC's, for Night light and Sticky Keys, whose values are more than a number,
+    /// and for the apps, which keep their settings in places of their own.
     fn values(self) -> &'static [(&'static str, &'static str, u32)] {
         match self {
             Tweak::DarkMode => &[(PERSONALIZE, "AppsUseLightTheme", 0), (PERSONALIZE, "SystemUsesLightTheme", 0)],
             Tweak::NightLight
             | Tweak::ShortcutArrows
+            | Tweak::StickyKeys
             | Tweak::DeliveryOptimization
             | Tweak::Firefox
             | Tweak::UblockOrigin
@@ -187,13 +194,14 @@ impl Tweak {
     }
 
     /// Whether it is set. None where only Settings can make it, as Windows doesn't say how it is, or an organization
-    /// decides.
+    /// decides, and for the shortcut of Sticky Keys while they are in use.
     pub fn is_set(self) -> Option<bool> {
         match self {
             Tweak::NightLight => night_light::scheduled(),
             Tweak::ShortcutArrows => {
                 Some(system::reg_string(Hive::LocalMachine, SHELL_ICONS, SHORTCUT_ARROW).is_some())
             }
+            Tweak::StickyKeys => sticky_keys::shortcut_off(),
             Tweak::DeliveryOptimization => {
                 delivery::mode().filter(|mode| delivery::can_set(*mode)).map(|mode| mode == delivery::OFF)
             }
@@ -252,13 +260,21 @@ impl Tweak {
                 let back = "Steam's own settings turn each of them back on.";
                 self.set_for_good(&changes::journal(), back, steam::set)
             }
+            Tweak::StickyKeys => {
+                let set = sticky_keys::without_shortcut().ok_or("Windows doesn't say how it is set now.")?;
+                self.write(&[set])
+            }
             Tweak::DarkMode | Tweak::SearchLabel | Tweak::TaskView | Tweak::FileExtensions => {
-                let set = changes::journal().set(self.done(), self.note(), &sets_under(self.values(), ""));
-                changes::all(set).map_err(|error| error.to_string())?;
-                announce_values(self.values().iter().map(|&(key, name, _)| (key, name)));
-                Ok(())
+                self.write(&sets_under(self.values(), ""))
             }
         }
+    }
+
+    /// Writes values under HKEY_CURRENT_USER, and has Windows go by them at once.
+    fn write(self, sets: &[Set]) -> Result<(), String> {
+        changes::all(changes::journal().set(self.done(), self.note(), sets)).map_err(|error| error.to_string())?;
+        announce_values(sets.iter().map(|set| (set.key.as_str(), set.value.as_str())));
+        Ok(())
     }
 
     fn apply(self, steps: Vec<Step>) -> Result<(), String> {
@@ -288,16 +304,21 @@ impl Tweak {
     }
 }
 
-/// Has Explorer and the apps look again at these values of HKEY_CURRENT_USER, by key and name, if they show them.
+/// Has Windows, Explorer and the apps look again at these values of HKEY_CURRENT_USER, by key and name, if they go by
+/// them.
 pub fn announce_values<'a>(values: impl Iterator<Item = (&'a str, &'a str)>) {
-    let (mut colors, mut taskbar, mut names) = (false, false, false);
+    let (mut colors, mut taskbar, mut names, mut keyboard) = (false, false, false, false);
     for (key, name) in values {
         colors |= key == PERSONALIZE;
+        keyboard |= key == sticky_keys::KEY;
         names |= key == ADVANCED && name == HIDE_EXTENSIONS;
         taskbar |= key == SEARCH || key == ADVANCED;
     }
     if names {
         announce_file_types();
+    }
+    if keyboard {
+        sticky_keys::apply();
     }
     // SAFETY: `w!` makes constants that end with a zero, so they are there for as long as the app runs.
     unsafe {
@@ -676,6 +697,8 @@ impl Found {
             // Taskbar
             tweak(Tweak::SearchLabel),
             tweak(Tweak::TaskView),
+            // Accessibility > Keyboard
+            tweak(Tweak::StickyKeys),
             // Windows Update, Advanced options
             tweak(Tweak::DeliveryOptimization).or_else(|| {
                 guide(
@@ -1091,12 +1114,25 @@ mod tests {
     #[test]
     fn windows_settings_go_in_the_order_settings_lists_them() {
         let mut found = found();
-        found.tweaks = vec![(Tweak::DarkMode, true), (Tweak::ShortcutArrows, false), (Tweak::TaskView, false)];
+        found.tweaks = vec![
+            (Tweak::DarkMode, true),
+            (Tweak::ShortcutArrows, false),
+            (Tweak::TaskView, false),
+            (Tweak::StickyKeys, true),
+        ];
         let keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
         // Without the search label, which Windows 10 doesn't have.
         assert_eq!(
             keys,
-            ["night-light", "network", "dark-mode", "shortcut-arrows", "task-view", "delivery-optimization"]
+            [
+                "night-light",
+                "network",
+                "dark-mode",
+                "shortcut-arrows",
+                "task-view",
+                "sticky-keys",
+                "delivery-optimization"
+            ]
         );
         assert_eq!(found.windows()[2], Setting::Made(Tweak::DarkMode, true));
         // Made here in the same places where this app can, rather than by hand.
@@ -1104,7 +1140,7 @@ mod tests {
         let windows = found.windows();
         assert_eq!(windows.iter().map(Setting::key).collect::<Vec<_>>(), keys);
         assert_eq!(windows[0], Setting::Made(Tweak::NightLight, true));
-        assert_eq!(windows[5], Setting::Made(Tweak::DeliveryOptimization, false));
+        assert_eq!(windows[6], Setting::Made(Tweak::DeliveryOptimization, false));
         // Monitors and devices to choose from come where Settings has them.
         found.displays = vec![monitor("LG", 60)];
         found.speakers = vec![device("Headset", true, true)];

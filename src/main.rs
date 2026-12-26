@@ -38,6 +38,7 @@ mod startup;
 mod startup_apps;
 mod state;
 mod steam;
+mod sticky_keys;
 mod store;
 mod system;
 mod temp_files;

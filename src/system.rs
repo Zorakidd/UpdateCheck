@@ -600,6 +600,10 @@ impl RegData {
     pub fn binary(data: &[u8]) -> RegData {
         RegData { kind: REG_BINARY, bytes: data.to_vec() }
     }
+
+    pub fn text(data: &str) -> RegData {
+        RegData { kind: REG_SZ, bytes: wide(data).iter().flat_map(|unit| unit.to_le_bytes()).collect() }
+    }
 }
 
 /// A value of any type, exactly as it is stored: nothing in it is expanded.
