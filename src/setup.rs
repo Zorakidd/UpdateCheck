@@ -16,6 +16,7 @@ use crate::folders::{self, Whereabouts};
 use crate::graphics::{self, Vendor};
 use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
+use crate::taskbar::{self, Behavior};
 use crate::{applog, apps, cleanup, delivery, devices, firefox, night_light, nvidia, steam, sticky_keys, store};
 
 // --- Windows settings ---------------------------------------------------------------------------------------
@@ -312,7 +313,7 @@ pub fn announce_values<'a>(values: impl Iterator<Item = (&'a str, &'a str)>) {
         colors |= key == PERSONALIZE;
         keyboard |= key == sticky_keys::KEY;
         names |= key == ADVANCED && name == HIDE_EXTENSIONS;
-        taskbar |= key == SEARCH || key == ADVANCED;
+        taskbar |= key == SEARCH || key == ADVANCED || key == taskbar::DEVELOPER;
     }
     if names {
         announce_file_types();
@@ -531,6 +532,8 @@ pub struct Found {
     pub microphones: Vec<Device>,
     /// Where the user's files are, if they could be on another drive.
     pub folders: Option<Whereabouts>,
+    /// How the taskbar behaves, where the page can change that.
+    pub taskbar: Vec<(Behavior, bool)>,
 }
 
 impl Found {
@@ -695,6 +698,7 @@ impl Found {
             // Themes, Desktop icon settings
             tweak(Tweak::ShortcutArrows),
             // Taskbar
+            (!self.taskbar.is_empty()).then(|| Setting::Taskbar(self.taskbar.clone())),
             tweak(Tweak::SearchLabel),
             tweak(Tweak::TaskView),
             // Accessibility > Keyboard
@@ -823,7 +827,9 @@ pub fn look() -> Found {
         Some(id) if id.contains("Intel") => Some(Vendor::Intel),
         _ => None,
     };
+    let displays = display::displays();
     Found {
+        taskbar: taskbar::look(displays.len()),
         tweaks,
         programs: apps::installed_names(),
         packages: apps::installed_families(),
@@ -832,7 +838,7 @@ pub fn look() -> Found {
         devices: devices::present_ids().unwrap_or_default(),
         language: ui_language(),
         vendor_apps,
-        displays: display::displays(),
+        displays,
         speakers: sound::devices(Kind::Speakers),
         microphones: sound::devices(Kind::Microphones),
         folders: folders::look(),
@@ -879,6 +885,8 @@ pub enum Setting {
     Sound(Kind, Vec<Device>),
     RefreshRate(Vec<Display>),
     Folders(Whereabouts),
+    /// A matter of taste, so the page only asks.
+    Taskbar(Vec<(Behavior, bool)>),
 }
 
 impl Setting {
@@ -890,6 +898,7 @@ impl Setting {
             Setting::Sound(Kind::Microphones, _) => "main-microphone",
             Setting::RefreshRate(_) => "refresh-rate",
             Setting::Folders(_) => FOLDERS,
+            Setting::Taskbar(_) => TASKBAR,
         }
     }
 
@@ -897,7 +906,7 @@ impl Setting {
     pub fn is_done(&self, ticked: &BTreeSet<String>) -> bool {
         match self {
             Setting::Made(_, made) => *made,
-            Setting::ByHand(_) => ticked.contains(self.key()),
+            Setting::ByHand(_) | Setting::Taskbar(_) => ticked.contains(self.key()),
             // With only one there is nothing to choose.
             Setting::Sound(_, devices) => devices.len() == 1 || ticked.contains(self.key()),
             Setting::RefreshRate(displays) => displays.iter().all(Display::is_at_best),
@@ -909,6 +918,8 @@ impl Setting {
 
 /// What the drive for the user's files is ticked off under.
 pub const FOLDERS: &str = "folders";
+/// What the taskbar is ticked off under, once the user said how they like it.
+pub const TASKBAR: &str = "taskbar";
 
 /// The rate each monitor runs at, such as 'LG ULTRAGEAR at 144 Hz', or what those not at their best could do.
 pub fn rates_now(displays: &[Display]) -> String {
@@ -1147,6 +1158,13 @@ mod tests {
         found.microphones = found.speakers.clone();
         let keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
         assert_eq!(keys[..5], ["night-light", "refresh-rate", "main-speakers", "main-microphone", "network"]);
+        // What is a matter of taste is asked before the taskbar's own settings, until the user has said.
+        found.taskbar = vec![(Behavior::Left, false)];
+        let windows = found.windows();
+        let place = windows.iter().position(|setting| setting.key() == TASKBAR).unwrap();
+        assert_eq!(windows[place + 1].key(), "task-view");
+        assert!(!windows[place].is_done(&BTreeSet::new()));
+        assert!(windows[place].is_done(&BTreeSet::from([TASKBAR.to_owned()])));
         // The normal build never finds this one.
         found.tweaks.push((Tweak::FileExtensions, false));
         assert_eq!(found.windows()[4], Setting::Made(Tweak::FileExtensions, false));

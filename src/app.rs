@@ -38,7 +38,7 @@ use crate::services::Kind;
 use crate::state::{self, Now, State, Step};
 use crate::tidy::{self, Area};
 use crate::ui::{self, Look};
-use crate::{applog, apps, autostart, changes, folders, sound, support, system};
+use crate::{applog, apps, autostart, changes, folders, sound, support, system, taskbar};
 
 use apps_tab::AppsPage;
 use changes_page::ChangesPage;
@@ -417,6 +417,11 @@ enum Dialog {
         offer: folders::Offer,
         picked: usize,
     },
+    /// How the taskbar is to behave: how it does now, and what is ticked, in the same order.
+    Taskbar {
+        before: Vec<(taskbar::Behavior, bool)>,
+        wanted: Vec<bool>,
+    },
     /// Whether the monitors' new refresh rate looks right. They go back by themselves after `until`.
     KeepRate {
         displays: Vec<Display>,
@@ -436,6 +441,8 @@ struct DialogText {
     points: Vec<tidy::Point>,
     /// What there is to pick from: each with its name, a note, and whether it is picked.
     choices: Vec<(String, String, bool)>,
+    /// Whether any number of them can be picked rather than one.
+    several: bool,
 }
 
 /// A change the page asked for while it was drawn, made once it is drawn.
@@ -1172,6 +1179,11 @@ impl App {
                     self.move_files(offer, picked);
                 }
             }
+            Dialog::Taskbar { before, wanted } => {
+                if answer == Some(0) {
+                    self.set_taskbar(before, wanted);
+                }
+            }
             Dialog::KeepRate { .. } => self.keep_rate(answer == Some(0)),
         }
     }
@@ -1377,7 +1389,14 @@ impl App {
                     ui.add_space(12.0);
                 }
                 for (index, (name, note, chosen)) in text.choices.iter().enumerate() {
-                    if ui::choice_row(ui, Id::unique(("choice", index)), *chosen, name, note).clicked() {
+                    if text.several {
+                        if index > 0 {
+                            ui.add_space(10.0);
+                        }
+                        if ui::check_row(ui, &mut chosen.clone(), name, note).clicked() {
+                            picks = Some(index);
+                        }
+                    } else if ui::choice_row(ui, Id::unique(("choice", index)), *chosen, name, note).clicked() {
                         picks = Some(index);
                     }
                 }
@@ -1402,6 +1421,11 @@ impl App {
             (picks, self.dialogs.front_mut())
         {
             *picked = index;
+        }
+        if let (Some(index), Some(Dialog::Taskbar { wanted, .. })) = (picks, self.dialogs.front_mut())
+            && let Some(on) = wanted.get_mut(index)
+        {
+            *on = !*on;
         }
         let answer = match modal.inner {
             Some(index) => Some(index),
@@ -1773,6 +1797,22 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 ],
                 focus: 1,
                 choices: offer.choices.iter().enumerate().map(choice).collect(),
+                several: false,
+            }
+        }
+        Dialog::Taskbar { before, wanted } => {
+            let choice = |((what, _), on): (&(taskbar::Behavior, bool), &bool)| {
+                (what.name().to_owned(), what.note().to_owned(), *on)
+            };
+            DialogText {
+                title: "How do you like the taskbar?".to_owned(),
+                body: "What doesn't change right away does the next time you sign in. Undo is under \
+                       Settings\u{a0}>\u{a0}Changes."
+                    .to_owned(),
+                buttons: vec![("Save".to_owned(), Look::Primary), ("Cancel".to_owned(), Look::Secondary)],
+                choices: before.iter().zip(wanted).map(choice).collect(),
+                several: true,
+                ..Default::default()
             }
         }
         Dialog::KeepRate { displays, until } => {

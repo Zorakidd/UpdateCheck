@@ -159,9 +159,9 @@ rest you tick off yourself.
 - **Drivers**: first AMD's or Intel's chipset driver for your processor, then NVIDIA App or AMD Software for
   your graphics. winget doesn't have them, so **Download** opens the maker's page.
 - **Windows**, in the order Settings lists them: night light, your monitors' refresh rate, your headphones or
-  speakers, your microphone, where your files are saved, network, dark mode, the arrows on shortcuts, search on the
-  taskbar as an icon with its label (Windows 11), the Task view button, the shortcut for Sticky Keys and Delivery
-  Optimization. **Turn on**, **Change** and **Hide** make Night light's schedule, dark mode and the taskbar changes as
+  speakers, your microphone, where your files are saved, network, dark mode, the arrows on shortcuts, the taskbar and
+  search on it as an icon with its label (both Windows 11), the Task view button, the shortcut for Sticky Keys and
+  Delivery Optimization. **Turn on**, **Change** and **Hide** make Night light's schedule, dark mode and the taskbar changes as
   Settings does, for your account; **Open** opens the page for the others. **Turn off** for Sticky Keys ends the
   question that comes up when you press Shift five times, as happens in games. If you use Sticky Keys, it isn't
   offered. Night light is also set to strength 53. Windows may only take it up when you sign in again, and where
@@ -175,6 +175,10 @@ rest you tick off yourself.
   Windows keeps one device for sound and another for calls, as in Discord or Teams, which is why a call can
   end up on the wrong one. **Choose** lists your devices, and **Use this one** makes the one you picked both.
   Nothing changes before that. With a mixer that has a channel for each, leave them as they are.
+  The taskbar is a matter of taste, so nothing is recommended there. **Choose** lists what it can do, ticked as it is
+  now: icons on the left, a button with its name for each window, the taskbar on every display, numbers on icons,
+  flashing icons, and End task when you right-click an app. **Save** changes only what you ticked or unticked. Some of
+  it may show only after you sign in again.
   With a second drive in the PC, your files don't have to be on the one with Windows. **Choose** lists the drives
   with their free space, and **Move files** moves Documents, Downloads, Music, Pictures and Videos there, with
   everything in them. Windows and most programs save there from then on. A program that remembers the old folder, such
@@ -313,7 +317,10 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `HKCU\...\CurrentVersion\Themes\Personalize` to `0`, the search label `SearchboxTaskbarMode` in
   `HKCU\...\CurrentVersion\Search` to `3`, and Task view `ShowTaskViewButton` in
   `HKCU\...\CurrentVersion\Explorer\Advanced` to `0`, as is `HideFileExt` for file extensions, each followed
-  by the `WM_SETTINGCHANGE` Settings sends. The shortcut for Sticky Keys is the bit `4` of `Flags` in
+  by the `WM_SETTINGCHANGE` Settings sends. The same key holds what **Choose** offers for the taskbar: `TaskbarAl`,
+  `TaskbarGlomLevel` with `MMTaskbarGlomLevel`, `MMTaskbarEnabled`, `TaskbarBadges` and `TaskbarFlashing`, and its
+  subkey `TaskbarDeveloperSettings` has `TaskbarEndTask`. None of them is a policy, so Settings can still change
+  them. The shortcut for Sticky Keys is the bit `4` of `Flags` in
   `HKCU\Control Panel\Accessibility\StickyKeys`; the other bits stay, and `SystemParametersInfoW` has Windows go by it
   at once.
   Night light's schedule and color are inside `Data` in
