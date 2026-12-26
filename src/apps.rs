@@ -757,9 +757,9 @@ impl Switch {
     fn state(self, startup_on: &[&str]) -> Option<(bool, String)> {
         match self {
             Switch::Ads => ads_on().map(|on| {
-                let note = "Ads, tips and suggested apps in Start, Settings and File Explorer, the games Windows \
-                            installs by itself, personalized ads in apps, your language list for websites and your \
-                            online accounts in search. Turned off for your account.";
+                let note = "Ads, tips and suggested apps in Start, Settings, File Explorer and on the lock screen, \
+                            the games Windows installs by itself, personalized ads in apps, your language list for \
+                            websites and your online accounts in search. Turned off for your account.";
                 (on, note.to_owned())
             }),
             Switch::Resume => resume_on().map(|on| {
@@ -804,7 +804,7 @@ const OPT_OUT: u32 = 1;
 /// The account's switches for ads, by key, value and the value that turns it off: the ones Win11Debloat turns
 /// off for suggestions, the ones that let Windows install the apps it promotes by itself, and the ones in
 /// Settings' Privacy & security > General and Search permissions. Settings writes the same values.
-const ADS: [(&str, &str, u32); 22] = [
+const ADS: [(&str, &str, u32); 23] = [
     // Installing the apps it promotes, such as games in Start, which can bring back the ones removed here.
     (CONTENT_DELIVERY, "SilentInstalledAppsEnabled", 0),
     (CONTENT_DELIVERY, "OemPreInstalledAppsEnabled", 0),
@@ -815,6 +815,9 @@ const ADS: [(&str, &str, u32); 22] = [
     (CONTENT_DELIVERY, "SubscribedContent-338388Enabled", 0),
     (CONTENT_DELIVERY, "SystemPaneSuggestionsEnabled", 0),
     (EXPLORER_ADVANCED, "Start_IrisRecommendations", 0),
+    // Notices about the account in Start, such as to back up to OneDrive or switch to a Microsoft account. Windows
+    // still shows the ones it requires.
+    (EXPLORER_ADVANCED, "Start_AccountNotifications", 0),
     // Tips, tricks and suggestions while using Windows.
     (CONTENT_DELIVERY, "SubscribedContent-338389Enabled", 0),
     (CONTENT_DELIVERY, "SoftLandingEnabled", 0),

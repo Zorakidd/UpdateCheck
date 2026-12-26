@@ -106,10 +106,10 @@ so you see at a glance which steps matter this week.
   them if you want one back. It may no longer have those Microsoft has retired, such as Paint 3D; the question
   names them.
 - **Windows ads** is part of Windows, so ticking it turns off instead, for your account only: ads, tips and
-  suggested apps in Start, Settings and File Explorer, tips on the lock screen, and the games Windows quietly
-  installs, so the removed ones don't come back, as well as personalized ads in apps, your language list for
-  websites and results from your Microsoft or work account in search. It is recommended, and once off it is
-  gone from the list like a removed app.
+  suggested apps in Start, Settings and File Explorer, notices about your account in Start, such as to back up to
+  OneDrive, tips on the lock screen, and the games Windows quietly installs, so the removed ones don't come back,
+  as well as personalized ads in apps, your language list for websites and results from your Microsoft or work
+  account in search. It is recommended, and once off it is gone from the list like a removed app.
 - **Resume**, which continues on the PC what you had open on your phone, is part of Windows and can't be
   removed. Ticking it turns it off for your account, as its switch in Settings does, and ends
   `CrossDeviceResume.exe`. Windows starts that again at every sign-in anyway, so the app ends it each time it

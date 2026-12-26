@@ -118,13 +118,14 @@ Desktop programs, found by the start of their name. The name has to go on with a
 - It also turns off tips, suggestions and ads. It sets these values to 0, the ones Win11Debloat's `Disable_Windows_Suggestions.reg` sets under `HKCU`:
   - In `ContentDeliveryManager`: `SubscribedContent-310093Enabled` (the welcome after updates), `SubscribedContent-338388Enabled` and `SystemPaneSuggestionsEnabled` (suggestions in Start), `SubscribedContent-338389Enabled` and `SoftLandingEnabled` (tips), `SubscribedContent-338393Enabled`, `-353694Enabled`, `-353696Enabled` and `-353698Enabled` (suggestions in Settings).
   - Also in `ContentDeliveryManager`, from its `Disable_Lockscreen_Tips.reg`: `SubscribedContent-338387Enabled` and `RotatingLockScreenOverlayEnabled` (fun facts, tips and tricks on the lock screen). `RotatingLockScreenEnabled`, which shows Windows Spotlight's pictures there, stays as it is.
-  - In `Explorer\Advanced`: `Start_IrisRecommendations` (recommendations in Start) and `ShowSyncProviderNotifications` (OneDrive and other cloud ads in File Explorer).
+  - In `Explorer\Advanced`: `Start_IrisRecommendations` (recommendations in Start), `Start_AccountNotifications` (notices about the account in Start, such as to back up to OneDrive or switch to a Microsoft account; Settings has it under Personalization > Start, and Windows still shows the notices it requires) and `ShowSyncProviderNotifications` (OneDrive and other cloud ads in File Explorer).
   - `UserProfileEngagement\ScoobeSystemSettingEnabled` ("finish setting up your PC").
   - `Notifications\Settings\Windows.SystemToast.Suggested\Enabled` (notifications that suggest Microsoft's services).
 - A missing value counts as on, as Windows treats it. Missing keys are created.
 - Left out from the same file:
   - The HKLM policies `DisableCopilotPinScreen` and `HideRecommendedPersonalizedSites`, which need administrator rights.
-  - `Mobility\OptedIn`, `Start_AccountNotifications`, `EnableAccountNotifications` and the backup reminder. They are about the phone, the account and backups rather than ads.
+  - `Mobility\OptedIn`, `EnableAccountNotifications` and the backup reminder. They are about the phone, the account and backups rather than ads. `EnableAccountNotifications` may also cover notices about signing in.
+- The card for Microsoft 365 on the first page of Settings stays, as only a policy takes it away.
 
 ### Game Bar's links
 
