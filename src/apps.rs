@@ -769,9 +769,10 @@ impl Switch {
     fn state(self, startup_on: &[&str]) -> Option<(bool, String)> {
         match self {
             Switch::Ads => ads_on().map(|on| {
-                let note = "Ads, tips and suggested apps in Start, Settings, File Explorer and on the lock screen, \
-                            the games Windows installs by itself, personalized ads in apps, your language list for \
-                            websites and your online accounts in search. Turned off for your account.";
+                let note = "Ads, tips and suggested apps in Start, Settings, File Explorer, the Share window and on \
+                            the lock screen, the games Windows installs by itself, personalized ads and offers, your \
+                            language list for websites and your online accounts in search. Turned off for your \
+                            account.";
                 (on, note.to_owned())
             }),
             Switch::Resume => resume_on().map(|on| {
@@ -814,9 +815,9 @@ const SEARCH_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Search
 const OPT_OUT: u32 = 1;
 
 /// The account's switches for ads, by key, value and the value that turns it off: the ones Win11Debloat turns
-/// off for suggestions, the ones that let Windows install the apps it promotes by itself, and the ones in
-/// Settings' Privacy & security > General and Search permissions. Settings writes the same values.
-const ADS: [(&str, &str, u32); 23] = [
+/// off for suggestions, the ones that let Windows install the apps it promotes by itself, and the ones under
+/// Settings' Privacy & security for recommendations, offers and search. Settings writes the same values.
+const ADS: [(&str, &str, u32); 25] = [
     // Installing the apps it promotes, such as games in Start, which can bring back the ones removed here.
     (CONTENT_DELIVERY, "SilentInstalledAppsEnabled", 0),
     (CONTENT_DELIVERY, "OemPreInstalledAppsEnabled", 0),
@@ -847,6 +848,10 @@ const ADS: [(&str, &str, u32); 23] = [
     (EXPLORER_ADVANCED, "ShowSyncProviderNotifications", 0),
     // Notifications that suggest Microsoft's services.
     (r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested", "Enabled", 0),
+    // The apps Windows promotes among the ones to share something with.
+    (r"Software\Microsoft\Windows\CurrentVersion\CDP", "EnablePromotionalAppsForShare", 0),
+    // Offers and tips from Microsoft, picked by how the PC is used.
+    (r"Software\Microsoft\Windows\CurrentVersion\Privacy", "PersonalizedOffersEnabled", 0),
     // The advertising ID, which apps show personalized ads with.
     (r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0),
     // The language list websites may read to show locally relevant content.

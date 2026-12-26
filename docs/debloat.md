@@ -121,6 +121,8 @@ Desktop programs, found by the start of their name. The name has to go on with a
   - In `Explorer\Advanced`: `Start_IrisRecommendations` (recommendations in Start), `Start_AccountNotifications` (notices about the account in Start, such as to back up to OneDrive or switch to a Microsoft account; Settings has it under Personalization > Start, and Windows still shows the notices it requires) and `ShowSyncProviderNotifications` (OneDrive and other cloud ads in File Explorer).
   - `UserProfileEngagement\ScoobeSystemSettingEnabled` ("finish setting up your PC").
   - `Notifications\Settings\Windows.SystemToast.Suggested\Enabled` (notifications that suggest Microsoft's services).
+  - `CDP\EnablePromotionalAppsForShare` (promoted apps in the Share window).
+- And one more switch of Settings, under Privacy & security: `Privacy\PersonalizedOffersEnabled` (offers and tips picked by how the PC is used). Its older name, `TailoredExperiencesWithDiagnosticDataEnabled`, is left alone.
 - A missing value counts as on, as Windows treats it. Missing keys are created.
 - Left out from the same file:
   - The HKLM policies `DisableCopilotPinScreen` and `HideRecommendedPersonalizedSites`, which need administrator rights.
