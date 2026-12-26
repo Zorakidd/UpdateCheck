@@ -1737,8 +1737,13 @@ mod tests {
             assert_eq!(game_bar.map(|known| note(known, processor)), [GAME_BAR_NEEDED; 2], "{processor}");
             assert_eq!(note(xbox, processor), xbox.note);
         }
-        // Every core of a 7800X3D has the large cache.
-        for processor in ["AMD Ryzen 7 7800X3D 8-Core Processor", "12th Gen Intel(R) Core(TM) i7-12700K", ""] {
+        // Every core of a 7800X3D and a 9950X3D2 has the large cache.
+        for processor in [
+            "AMD Ryzen 7 7800X3D 8-Core Processor",
+            "AMD Ryzen 9 9950X3D2 Dual Edition 16-Core Processor",
+            "12th Gen Intel(R) Core(TM) i7-12700K",
+            "",
+        ] {
             assert_eq!(game_bar.map(|known| note(known, processor)), game_bar.map(|known| known.note), "{processor}");
         }
     }
