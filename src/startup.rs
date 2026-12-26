@@ -89,6 +89,9 @@ impl Host for Windows {}
 /// `open` shows the window, given whether it is a reminder and whether to look for a newer version, and returns
 /// when it is closed.
 pub fn run(check_only: bool, open: impl FnOnce(State, PathBuf, bool, bool) -> Result<(), String>) -> ExitCode {
+    if check_only {
+        system::let_sign_in_go_on();
+    }
     // Windows starts Resume at every sign-in, even when it is off, and this runs right after.
     crate::apps::end_resume_if_off();
     let path = state::data_file();

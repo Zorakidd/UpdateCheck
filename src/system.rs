@@ -32,8 +32,9 @@ use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, ShellExecuteExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, MessageBoxW, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE,
-    SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, SystemParametersInfoW,
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, MessageBoxW, MsgWaitForMultipleObjectsEx,
+    QS_ALLINPUT, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+    SystemParametersInfoW,
 };
 
 pub const APP_NAME: &str = "UpdateCheck";
@@ -1429,6 +1430,14 @@ pub fn user_is_busy() -> bool {
     let result = unsafe { SHQueryUserNotificationState(&mut state) };
     // QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN and QUNS_PRESENTATION_MODE.
     result >= 0 && matches!(state, 2..=4)
+}
+
+/// Let the other programs that start with Windows start too. Explorer starts them one after another, and waits with
+/// the next until this one looks for input for the first time. Without this that is only once the window is up, or a
+/// new version is downloaded.
+pub fn let_sign_in_go_on() {
+    // SAFETY: With no handles to wait for the pointer may be null, and with no time to wait it returns at once.
+    unsafe { MsgWaitForMultipleObjectsEx(0, std::ptr::null(), 0, QS_ALLINPUT, 0) };
 }
 
 pub fn message_box(text: &str, flags: u32) -> i32 {
