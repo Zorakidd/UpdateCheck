@@ -16,6 +16,7 @@ mod display;
 mod elevated;
 mod firefox;
 mod firewall;
+mod folders;
 mod graphics;
 mod hardware;
 mod http;

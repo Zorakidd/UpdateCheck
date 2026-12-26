@@ -26,6 +26,7 @@ and `UPDATE_CHECK_TAB` opens a tab by its name (`Apps`, `PC info`), or a page: `
 `UPDATE_CHECK_SANDBOX=<folder>` lets a debug build try out turning things off without touching the PC
 (`src/sandbox.rs`). HKEY_CURRENT_USER is then a registry file in that folder, filled once with the keys the app
 reads. The temp folder, `state.json` and an `AppData` folder for what Free up space cleans up are in there too,
+the folders with the user's files are in `Profile`, a drive they are moved to is a folder in `Drives`,
 steps as administrator and removing apps are only pretended, and nothing else is opened. It runs beside a copy that
 is already open. Delete the folder to start over.
 

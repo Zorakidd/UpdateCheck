@@ -8,7 +8,7 @@ use super::{Action, App, Page, Task, finished};
 use crate::changes::{self, Change, Step, Undo};
 use crate::tidy::Area;
 use crate::ui::{self, Look};
-use crate::{applog, firewall, state};
+use crate::{applog, firewall, folders, state};
 
 type Listed = Vec<(Change, Undo)>;
 
@@ -119,6 +119,7 @@ impl App {
         };
         let today = state::local_now().date_naive();
         let busy = self.changes.undoing.is_some();
+        let enabled = !busy && !self.setup_busy();
         let mut undo = None;
         for (index, day) in list.chunk_by(|(a, _), (b, _)| a.at.date_naive() == b.at.date_naive()).enumerate() {
             let date = day[0].0.at.date_naive();
@@ -135,7 +136,7 @@ impl App {
                         ui.add_space(14.0);
                     }
                     let undoing = busy && self.changes.undoing_id == change.id;
-                    if change_row(ui, change, *state, undoing, !busy) {
+                    if change_row(ui, change, *state, undoing, enabled) {
                         undo = Some(change.clone());
                     }
                 }
@@ -184,6 +185,10 @@ fn change_row(ui: &mut Ui, change: &Change, state: Undo, undoing: bool, enabled:
                 ui.add_space(2.0);
                 ui::text(ui, lasting, ui::regular(12.0), p.muted);
             }
+            if undoing && let Some(progress) = folders::progress() {
+                ui.add_space(2.0);
+                ui::text(ui, super::setup_tab::moving_text(progress), ui::regular(12.0), p.text);
+            }
         })
         .response
         .rect;
@@ -215,6 +220,9 @@ fn change_row(ui: &mut Ui, change: &Change, state: Undo, undoing: bool, enabled:
 
 /// What the question before undoing says.
 pub(super) fn undo_text(change: &Change) -> String {
+    if let [Step::Folders { before, .. }] = change.steps.as_slice() {
+        return format!("This moves all files now in {} back to {}.", folders::names(before), folders::drives(before));
+    }
     let (mut settings, mut services, mut tasks, mut rules, mut programs) = (0, Vec::new(), 0, 0, Vec::new());
     for step in &change.steps {
         match step {
@@ -224,7 +232,8 @@ pub(super) fn undo_text(change: &Change) -> String {
             | Step::Downloads { .. }
             | Step::Sound { .. }
             | Step::RefreshRate { .. }
-            | Step::Store { .. } => settings += 1,
+            | Step::Store { .. }
+            | Step::Folders { .. } => settings += 1,
             Step::Service { name, .. } => services.push(name.as_str()),
             Step::Task { .. } => tasks += 1,
             Step::Firewall { rule, .. } => {
@@ -293,5 +302,8 @@ mod tests {
         let text = undo_text(&change);
         assert!(text.starts_with("This puts back 2 settings and 1 service (DiagTrack) as before."), "{text}");
         assert!(text.contains("administrator"));
+        let place = |path: &str| vec![folders::Place { folder: folders::Folder::Music, path: path.into() }];
+        change.steps = vec![Step::Folders { before: place(r"C:\Users\Test\Music"), after: place(r"D:\Test\Music") }];
+        assert_eq!(undo_text(&change), "This moves all files now in Music back to C:.");
     }
 }

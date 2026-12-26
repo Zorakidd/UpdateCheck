@@ -159,7 +159,7 @@ rest you tick off yourself.
 - **Drivers**: first AMD's or Intel's chipset driver for your processor, then NVIDIA App or AMD Software for
   your graphics. winget doesn't have them, so **Download** opens the maker's page.
 - **Windows**, in the order Settings lists them: night light, your monitors' refresh rate, your headphones or
-  speakers, your microphone, network, dark mode, the arrows on shortcuts, search on the taskbar as an icon with its
+  speakers, your microphone, where your files are saved, network, dark mode, the arrows on shortcuts, search on the taskbar as an icon with its
   label (Windows 11), the Task view button and Delivery Optimization. **Turn on**, **Change** and **Hide** make Night
   light's schedule, dark mode and the taskbar changes as Settings does, for your account; **Open** opens the page for
   the others. Night light is also set to strength 53. Windows may only take it up when you sign in again, and where
@@ -173,6 +173,12 @@ rest you tick off yourself.
   Windows keeps one device for sound and another for calls, as in Discord or Teams, which is why a call can
   end up on the wrong one. **Choose** lists your devices, and **Use this one** makes the one you picked both.
   Nothing changes before that. With a mixer that has a channel for each, leave them as they are.
+  With a second drive in the PC, your files don't have to be on the one with Windows. **Choose** lists the drives
+  with their free space, and **Move files** moves Documents, Downloads, Music, Pictures and Videos there, with
+  everything in them. Windows and most programs save there from then on. Every file is copied first and deleted at the
+  old place only once all are there, so nothing is lost if you cancel or something goes wrong. The desktop, folders in
+  OneDrive or at a place you chose yourself, and Update Check's own folder stay where they are. USB drives aren't
+  offered, as your files would be gone whenever one is unplugged. Undo moves everything back.
   The developer build also has **File extensions**, which shows files with their full names in File Explorer.
 - **Apps**: Discord, Firefox in your Windows language, Spotify, Steam and Ubisoft Connect, plus Razer Synapse
   or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install
@@ -313,6 +319,10 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   monitor changes with it, it goes back.
   The sound devices are set through `IPolicyConfig`, which Windows' own sound settings use but Microsoft
   doesn't document, for the roles `eConsole`, `eMultimedia` and `eCommunications`.
+  The folders with your files are set through `SHSetKnownFolderPath`, to `<drive>:\<name of your account's folder>\...`,
+  and only between there and your account's own folder. The files are copied with `CopyFileExW` and get the
+  permissions of the new place. Only built-in drives with NTFS or ReFS are offered, and 5 GB have to stay free. Files
+  only in the cloud, and links you made to other folders, stop the move before it begins.
   The shortcut arrows get `29` in `HKLM\...\CurrentVersion\Explorer\Shell Icons` set to
   `%SystemRoot%\System32\shell32.dll,-50`, an empty icon, by `reg.exe` as administrator, followed by
   `SHChangeNotify(SHCNE_ASSOCCHANGED)`. Deleting the value brings them back at the next sign-in.
@@ -323,7 +333,8 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
 - **Network.** Requests go through WinHTTP with the PC's proxy settings and Windows' certificate store.
 - **Updates.** Each release is built from this repository's code by GitHub Actions. The app installs a new
   version only after checking it against the SHA-256 digest GitHub publishes for the download.
-- **Files.** `UpdateCheck` in the user's Downloads folder (the known folder, wherever it was moved) holds
+- **Files.** `UpdateCheck` in the user's Downloads folder (the known folder, wherever it was moved; one
+  that is already in the account's own folder stays in use) holds
   `state.json` (the checklist), `changes.json` (what the app changed, with the exact values from before, for
   the Changes page), `window.json` (where the window was last), `update-check.log` (warnings and errors),
   `removed-apps.log` (what the Apps tab removed), `startup-apps.txt` (the startup apps it turned off),

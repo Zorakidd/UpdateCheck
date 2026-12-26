@@ -38,7 +38,7 @@ use crate::services::Kind;
 use crate::state::{self, Now, State, Step};
 use crate::tidy::{self, Area};
 use crate::ui::{self, Look};
-use crate::{applog, apps, autostart, changes, sound, system};
+use crate::{applog, apps, autostart, changes, folders, sound, system};
 
 use apps_tab::AppsPage;
 use changes_page::ChangesPage;
@@ -410,6 +410,11 @@ enum Dialog {
         key: &'static str,
         picked: usize,
     },
+    /// Which drive the user's files are to be on.
+    ChooseDrive {
+        offer: folders::Offer,
+        picked: usize,
+    },
     /// Whether the monitors' new refresh rate looks right. They go back by themselves after `until`.
     KeepRate {
         displays: Vec<Display>,
@@ -428,7 +433,7 @@ struct DialogText {
     /// Under headings, what is said before something is done.
     points: Vec<tidy::Point>,
     /// What there is to pick from: each with its name, a note, and whether it is picked.
-    choices: Vec<(String, &'static str, bool)>,
+    choices: Vec<(String, String, bool)>,
 }
 
 /// A change the page asked for while it was drawn, made once it is drawn.
@@ -1148,6 +1153,11 @@ impl App {
                     self.use_device(kind, devices.swap_remove(picked), key);
                 }
             }
+            Dialog::ChooseDrive { offer, picked } => {
+                if answer == Some(0) {
+                    self.move_files(offer, picked);
+                }
+            }
             Dialog::KeepRate { .. } => self.keep_rate(answer == Some(0)),
         }
     }
@@ -1374,7 +1384,9 @@ impl App {
             });
             answer
         });
-        if let (Some(index), Some(Dialog::ChooseDevice { picked, .. })) = (picks, self.dialogs.front_mut()) {
+        if let (Some(index), Some(Dialog::ChooseDevice { picked, .. } | Dialog::ChooseDrive { picked, .. })) =
+            (picks, self.dialogs.front_mut())
+        {
             *picked = index;
         }
         let answer = match modal.inner {
@@ -1439,6 +1451,10 @@ impl App {
         if self.page == Page::Devices {
             consider(self.devices_poll_at());
         }
+        if self.setup_busy() || self.undoing_change() {
+            // How far a move of the user's files is.
+            consider(Some(now + Duration::from_millis(500)));
+        }
         ctx.request_repaint_after(next.saturating_duration_since(now));
     }
 }
@@ -1473,6 +1489,8 @@ impl App {
             Some(("Still cleaning up Windows", "This can take several minutes. You can minimize the window meanwhile."))
         } else if self.tidying() {
             Some(("Still tidying up", "Wait a moment until it is done."))
+        } else if folders::progress().is_some() {
+            Some(("Still moving your files", "Wait until it is done. You can minimize the window meanwhile."))
         } else if self.undoing_change() {
             Some(("Still undoing a change", "Wait a moment until everything is back as it was."))
         } else if self.resetting_drive() {
@@ -1486,6 +1504,8 @@ impl App {
 
     /// Ends as if the window had been closed, after what is still being changed is done.
     fn finish(&mut self) {
+        // Copying can take long, and nothing is lost by it.
+        folders::stop();
         while self.still_changing().is_some() {
             std::thread::sleep(Duration::from_millis(100));
             self.collect();
@@ -1693,7 +1713,7 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 sound::Kind::Microphones => ("Which microphone do you use?", "records with it, in calls too"),
             };
             let choice = |(index, device): (usize, &sound::Device)| {
-                (device.name.clone(), setup_tab::use_text(device), index == *picked)
+                (device.name.clone(), setup_tab::use_text(device).to_owned(), index == *picked)
             };
             DialogText {
                 title: title.to_owned(),
@@ -1701,6 +1721,38 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 buttons: vec![("Use this one".to_owned(), Look::Primary), ("Cancel".to_owned(), Look::Secondary)],
                 choices: devices.iter().enumerate().map(choice).collect(),
                 ..Default::default()
+            }
+        }
+        Dialog::ChooseDrive { offer, picked } => {
+            let choice = |(index, drive): (usize, &folders::Choice)| {
+                let note =
+                    if drive.used { "Used now".to_owned() } else { format!("{} free", system::size(drive.free)) };
+                (drive.name(), note, index == *picked)
+            };
+            let body = format!(
+                "All files in {} move there, {} in all. Windows then saves new files there too.\n\nThe desktop and \
+                 Update Check's own folder stay where they are. If a program doesn't find a file afterwards, show it \
+                 the new place.\n\nUndo is under Settings\u{a0}>\u{a0}Changes and moves \
+                 everything back.",
+                folders::names(&offer.places),
+                system::size(offer.size)
+            );
+            let stays = offer.choices.get(*picked).is_some_and(|drive| drive.used);
+            let shared = tidy::Point {
+                label: "There are other accounts on this PC".to_owned(),
+                text: "They can open files on a drive other than the one with Windows.".to_owned(),
+                warn: true,
+            };
+            DialogText {
+                title: "Where should your files be saved?".to_owned(),
+                body,
+                points: if offer.shared { vec![shared] } else { Vec::new() },
+                buttons: vec![
+                    (if stays { "Keep them there" } else { "Move files" }.to_owned(), Look::Primary),
+                    ("Cancel".to_owned(), Look::Secondary),
+                ],
+                focus: 1,
+                choices: offer.choices.iter().enumerate().map(choice).collect(),
             }
         }
         Dialog::KeepRate { displays, until } => {
@@ -2089,7 +2141,34 @@ mod tests {
         let text = dialog_text(&asked(0), &state::Settings::default());
         assert_eq!(text.buttons[0].0, "Use this one");
         // What is used now stays marked as that, whichever is picked.
-        assert_eq!(text.choices, [("Monitor".to_owned(), "", true), ("Headset".to_owned(), "Used for sound", false)]);
+        let choice = |name: &str, note: &str, picked| (name.to_owned(), note.to_owned(), picked);
+        assert_eq!(text.choices, [choice("Monitor", "", true), choice("Headset", "Used for sound", false)]);
+    }
+
+    #[test]
+    fn files_only_move_to_another_drive() {
+        let place = |folder| folders::Place { folder, path: r"C:\Users\Test\Music".into() };
+        let drive = |letter, label: &str, free, used| folders::Choice { letter, label: label.to_owned(), free, used };
+        let asked = |picked, shared| Dialog::ChooseDrive {
+            offer: folders::Offer {
+                places: vec![place(folders::Folder::Music), place(folders::Folder::Videos)],
+                choices: vec![drive('D', "Data", 3 << 30, false), drive('C', "", 1 << 30, true)],
+                size: 2 << 30,
+                shared,
+            },
+            picked,
+        };
+        let settings = state::Settings::default();
+        let text = dialog_text(&asked(0, false), &settings);
+        assert_eq!(text.buttons[0].0, "Move files");
+        assert!(text.body.starts_with("All files in Music and Videos move there, 2 GB in all."), "{}", text.body);
+        let choice = |name: &str, note: &str, picked| (name.to_owned(), note.to_owned(), picked);
+        assert_eq!(text.choices, [choice("Data (D:)", "3 GB free", true), choice("Drive C:", "Used now", false)]);
+        assert!(text.points.is_empty());
+        // The drive they are on moves nothing.
+        assert_eq!(dialog_text(&asked(1, false), &settings).buttons[0].0, "Keep them there");
+        // Others with an account here can open what isn't in the account's own folder.
+        assert!(dialog_text(&asked(0, true), &settings).points[0].warn);
     }
 
     #[test]

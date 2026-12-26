@@ -515,7 +515,12 @@ pub fn data_file() -> PathBuf {
     static DEFAULT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DEFAULT
         .get_or_init(|| {
-            crate::system::downloads_dir().unwrap_or_else(|| PathBuf::from(".")).join("UpdateCheck").join("state.json")
+            let file = |downloads: PathBuf| downloads.join("UpdateCheck").join("state.json");
+            // Stays there when the Downloads folder moves to another drive.
+            let at_first = std::env::var_os("USERPROFILE").map(|home| file(PathBuf::from(home).join("Downloads")));
+            at_first
+                .filter(|file| file.exists())
+                .unwrap_or_else(|| file(crate::system::downloads_dir().unwrap_or_else(|| PathBuf::from("."))))
         })
         .clone()
 }

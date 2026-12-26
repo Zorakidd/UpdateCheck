@@ -198,10 +198,15 @@ pub fn windows_build() -> Option<u32> {
 
 /// A folder of the user's or of Windows', by its known-folder ID, wherever it was moved to.
 pub fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    known_folder_as(id, 0)
+}
+
+/// The same, with Windows' KF_FLAG options for what to do about the folder.
+pub fn known_folder_as(id: &windows_sys::core::GUID, options: i32) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
     let mut path: *mut u16 = std::ptr::null_mut();
     // SAFETY: `id` is a live GUID, a null token means the current user, and `path` is a local out-parameter.
-    let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut path) };
+    let result = unsafe { SHGetKnownFolderPath(id, options as u32, std::ptr::null_mut(), &mut path) };
     // SAFETY: On success `path` is Windows' text ending in a zero, and it is freed only after this copies it.
     let found = (result == 0 && !path.is_null()).then(|| PathBuf::from(unsafe { from_wide_pointer(path) }));
     // The text is the caller's to free, even when the call failed.

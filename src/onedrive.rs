@@ -75,7 +75,7 @@ fn in_use() -> bool {
 }
 
 /// Whether a folder is in one of OneDrive's, which are called "OneDrive" or, at work, "OneDrive - " and the company.
-fn is_kept_in_onedrive(folder: &Path) -> bool {
+pub fn is_kept_in_onedrive(folder: &Path) -> bool {
     folder.components().any(|part| {
         let part = part.as_os_str().to_string_lossy().to_lowercase();
         part == "onedrive" || part.starts_with("onedrive - ")

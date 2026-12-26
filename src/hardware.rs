@@ -405,8 +405,11 @@ pub fn threads() -> usize {
 // --- Drives ---------------------------------------------------------------------------------------------
 
 // How a disk is attached (STORAGE_BUS_TYPE).
+pub const BUS_SCSI: i32 = 1;
 pub const BUS_ATA: i32 = 3;
 pub const BUS_USB: i32 = 7;
+pub const BUS_RAID: i32 = 8;
+pub const BUS_SAS: i32 = 10;
 pub const BUS_SATA: i32 = 11;
 pub const BUS_SD: i32 = 12;
 pub const BUS_MMC: i32 = 13;
@@ -708,7 +711,22 @@ pub fn media_changes(letter: char) -> Option<u32> {
     Some(if returned == count.len() { u32::from_le_bytes(count) } else { 0 })
 }
 
-fn volume(path: &str) -> Volume {
+/// Whether the disk with this drive letter is inside the PC, not one that can be unplugged or that only pretends to
+/// be a disk. Asked without reading anything from it.
+pub fn is_built_in(letter: char) -> bool {
+    const INSIDE: [i32; 8] = [BUS_SCSI, BUS_ATA, BUS_RAID, BUS_SAS, BUS_SATA, BUS_SPACES, BUS_NVME, BUS_UFS];
+    let Some(about) = open_device(&format!(r"\\.\{letter}:")).and_then(|device| device_descriptor(&device, 1024))
+    else {
+        return false;
+    };
+    // STORAGE_DEVICE_DESCRIPTOR: whether the medium can be taken out, and the bus.
+    let removable = about.get(10).is_none_or(|flag| *flag != 0);
+    let bus = about.get(28..32).and_then(|bytes| bytes.try_into().ok()).map(i32::from_le_bytes);
+    !removable && bus.is_some_and(|bus| INSIDE.contains(&bus))
+}
+
+/// What Windows says about the volume at a path such as "D:\", which may wake its disk.
+pub fn volume(path: &str) -> Volume {
     let path_text = wide(path);
     let paths = volume_paths(&path_text, 1024);
     let mut label = [0u16; 261];

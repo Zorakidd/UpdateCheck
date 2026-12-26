@@ -12,6 +12,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::changes::{self, Set, Step};
 use crate::display::{self, Display};
+use crate::folders::{self, Whereabouts};
 use crate::graphics::{self, Vendor};
 use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
@@ -507,6 +508,8 @@ pub struct Found {
     pub displays: Vec<Display>,
     pub speakers: Vec<Device>,
     pub microphones: Vec<Device>,
+    /// Where the user's files are, if they could be on another drive.
+    pub folders: Option<Whereabouts>,
 }
 
 impl Found {
@@ -655,6 +658,8 @@ impl Found {
             (!self.displays.is_empty()).then(|| Setting::RefreshRate(self.displays.clone())),
             sound(Kind::Speakers, &self.speakers),
             sound(Kind::Microphones, &self.microphones),
+            // Storage
+            self.folders.clone().map(Setting::Folders),
             // System > Advanced
             tweak(Tweak::FileExtensions),
             // Network & internet
@@ -807,6 +812,7 @@ pub fn look() -> Found {
         displays: display::displays(),
         speakers: sound::devices(Kind::Speakers),
         microphones: sound::devices(Kind::Microphones),
+        folders: folders::look(),
     }
 }
 
@@ -841,13 +847,15 @@ pub struct Guide {
 }
 
 /// A row of the Windows list: a setting this app makes, and whether it is made, one made by hand, a device to
-/// choose, which only the user knows, or the monitors' refresh rates, which only the user can see to be right.
+/// choose, which only the user knows, the monitors' refresh rates, which only the user can see to be right, or the
+/// drive the user's files are on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Setting {
     Made(Tweak, bool),
     ByHand(Guide),
     Sound(Kind, Vec<Device>),
     RefreshRate(Vec<Display>),
+    Folders(Whereabouts),
 }
 
 impl Setting {
@@ -858,6 +866,7 @@ impl Setting {
             Setting::Sound(Kind::Speakers, _) => "main-speakers",
             Setting::Sound(Kind::Microphones, _) => "main-microphone",
             Setting::RefreshRate(_) => "refresh-rate",
+            Setting::Folders(_) => FOLDERS,
         }
     }
 
@@ -869,9 +878,14 @@ impl Setting {
             // With only one there is nothing to choose.
             Setting::Sound(_, devices) => devices.len() == 1 || ticked.contains(self.key()),
             Setting::RefreshRate(displays) => displays.iter().all(Display::is_at_best),
+            // Ticked off once the user said that they stay on the drive with Windows.
+            Setting::Folders(found) => found.is_off_system_drive() || ticked.contains(FOLDERS),
         }
     }
 }
+
+/// What the drive for the user's files is ticked off under.
+pub const FOLDERS: &str = "folders";
 
 /// The rate each monitor runs at, such as 'LG ULTRAGEAR at 144 Hz', or what those not at their best could do.
 pub fn rates_now(displays: &[Display]) -> String {
@@ -903,6 +917,7 @@ pub fn used_now(devices: &[Device]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::folders::{Folder, Place};
 
     #[test]
     fn settings_are_written_and_read_back_as_settings_writes_them() {
@@ -1118,6 +1133,19 @@ mod tests {
         monitors.remove(0).dynamic = true;
         monitors[0].dynamic = true;
         assert_eq!(rates_now(&monitors), "BenQ at up to 144 Hz");
+    }
+
+    #[test]
+    fn where_files_are_is_done_off_the_system_drive_or_when_wanted_there() {
+        let on = |letters: &[char]| {
+            let place = |letter: &char| Place { folder: Folder::Music, path: format!(r"{letter}:\Test\Music").into() };
+            Setting::Folders(Whereabouts { places: letters.iter().map(place).collect(), drives: vec!['Q'] })
+        };
+        let system = system::system_drive().chars().next().unwrap();
+        let nothing = BTreeSet::new();
+        assert!(on(&['Q', 'R']).is_done(&nothing));
+        assert!(!on(&['Q', system]).is_done(&nothing));
+        assert!(on(&[system]).is_done(&BTreeSet::from([FOLDERS.to_owned()])));
     }
 
     #[test]

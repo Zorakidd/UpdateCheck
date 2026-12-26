@@ -11,16 +11,18 @@ use egui::{Id, Rect, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 
 use super::{Action, App, Console, Dialog, Page, Tab, Task, finished};
 use crate::display::Display;
+use crate::folders::{self, Progress, Whereabouts};
 use crate::setup::{self, Found, Guide, Offer, Setting, Source, Tweak};
 use crate::sound::{Device, Kind};
 use crate::ui::{self, Look};
-use crate::{applog, system};
+use crate::{applog, changes, system};
 
 /// What the consoles and pages the tab opens are filed under, so the tab looks again once they are done.
 pub(super) const SETUP: &str = "setup";
 /// A look this recent is still right when the tab is opened again.
 const FRESH_FOR: Duration = Duration::from_secs(5);
 const INSTALL: &str = "Install selected";
+const FILES: &str = "Where your files are saved";
 /// How long a new refresh rate waits to be kept. As long as Windows waits, for someone who sees nothing anymore.
 const KEEP_WITHIN: Duration = Duration::from_secs(15);
 
@@ -37,6 +39,8 @@ pub(super) struct SetupPage {
     setting: Option<Task<Made>>,
     /// The refresh rate `setting` is trying out.
     trial: Option<Trial>,
+    /// A look into the user's folders and at the drives, to ask where the files are to be.
+    asking: Option<Task<Result<folders::Offer, String>>>,
 }
 
 /// Monitors raised to a rate the user has yet to say is right. The task waits for that and goes back without an
@@ -53,6 +57,8 @@ struct Made {
     title: String,
     /// What to tick off now that it is made, by key. Most settings show by themselves that they are.
     ticks: Option<&'static str>,
+    /// What to say about it, as the title and the text of a message.
+    says: Option<(String, String)>,
     result: Result<(), String>,
 }
 
@@ -62,6 +68,7 @@ struct Clicked {
     set: Option<Tweak>,
     choose: Option<(Kind, Vec<Device>, &'static str)>,
     raise: Option<Vec<Display>>,
+    place: Option<Whereabouts>,
     toggle: Option<&'static str>,
     open: Option<String>,
 }
@@ -88,6 +95,11 @@ impl App {
         self.setup.setting.is_some() && self.setup.trial.is_none()
     }
 
+    /// Whether a setting is being made or asked about, so nothing else should be changed.
+    pub(super) fn setup_busy(&self) -> bool {
+        self.setup.setting.is_some() || self.setup.asking.is_some()
+    }
+
     /// Raises the monitors that aren't at their best, and asks once they are.
     fn raise_rates(&mut self, displays: Vec<Display>) {
         let (tell, raised) = channel();
@@ -100,7 +112,7 @@ impl App {
                 answer.recv_timeout(KEEP_WITHIN).unwrap_or(false)
             };
             let result = setup::raise_rates(&asked, looks_right);
-            Made { title: "Refresh rate".to_owned(), ticks: None, result }
+            Made { title: "Refresh rate".to_owned(), ticks: None, says: None, result }
         };
         self.setup.setting = Some(Task::spawn(&self.ctx, "refresh rate", made));
         self.setup.trial = Some(Trial { displays, raised, keep });
@@ -164,6 +176,16 @@ impl App {
                 self.look_at_pc();
             }
         }
+        if let Some(offer) = finished(&mut self.setup.asking) {
+            match offer.unwrap_or_else(|| Err("Looking into the folders stopped unexpectedly.".to_owned())) {
+                // Starts on the other drive with the most room, as they are where they are without this.
+                Ok(offer) => self.push_dialog(Dialog::ChooseDrive { offer, picked: 0 }),
+                Err(error) => {
+                    applog::warning("setup", format!("Couldn't offer to move the folders: {error}"));
+                    self.message("Your files can't be moved right now", error);
+                }
+            }
+        }
         if let Some(Trial { displays, raised, .. }) = &self.setup.trial
             && let Ok(until) = raised.try_recv()
         {
@@ -178,11 +200,14 @@ impl App {
                 self.dialog_focus_pending = !self.dialogs.is_empty();
             }
             match result {
-                Some(Made { title, ticks, result: Ok(()) }) => {
+                Some(Made { title, ticks, says, result: Ok(()) }) => {
                     applog::info("setup", format!("Finished with {title}."));
                     if let Some(key) = ticks {
                         self.state.setup_done.insert(key.to_owned());
                         self.save();
+                    }
+                    if let Some((title, text)) = says {
+                        self.message(title, text);
                     }
                 }
                 Some(Made { title, result: Err(error), .. }) => {
@@ -238,7 +263,7 @@ impl App {
         }
 
         ui::section(ui, "Windows", 18.0);
-        let enabled = self.setup.setting.is_none();
+        let enabled = !self.setup_busy() && !self.undoing_change();
         card_of(ui, windows, |ui, setting| setting_row(ui, setting, setup_done, enabled, &mut clicked));
 
         ui::section(ui, "Apps", 18.0);
@@ -261,9 +286,9 @@ impl App {
         ui::section(ui, "App settings", 18.0);
         card_of(ui, app_settings, |ui, setting| setting_row(ui, setting, setup_done, enabled, &mut clicked));
 
-        let Clicked { set, choose, raise, toggle, open } = clicked;
+        let Clicked { set, choose, raise, place, toggle, open } = clicked;
         if let Some(tweak) = set {
-            let made = move || Made { title: tweak.title().to_owned(), ticks: None, result: tweak.set() };
+            let made = move || Made { title: tweak.title().to_owned(), ticks: None, says: None, result: tweak.set() };
             self.setup.setting = Some(Task::spawn(&self.ctx, "setting", made));
         }
         if let Some((kind, devices, key)) = choose {
@@ -273,6 +298,9 @@ impl App {
         }
         if let Some(displays) = raise {
             self.raise_rates(displays);
+        }
+        if let Some(found) = place {
+            self.setup.asking = Some(Task::spawn(&self.ctx, "folders look", move || folders::offer(&found)));
         }
         if let Some(target) = open {
             self.actions.push(Action::OpenForStep { target, step: SETUP });
@@ -289,9 +317,38 @@ impl App {
     pub(super) fn use_device(&mut self, kind: Kind, device: Device, key: &'static str) {
         let made = move || {
             let result = setup::use_for_all(kind, &device);
-            Made { title: device.name, ticks: Some(key), result }
+            Made { title: device.name, ticks: Some(key), says: None, result }
         };
         self.setup.setting = Some(Task::spawn(&self.ctx, "sound device", made));
+    }
+
+    /// Moves the user's files to the drive picked, or ticks off that they stay where they are.
+    pub(super) fn move_files(&mut self, offer: folders::Offer, picked: usize) {
+        let Some(drive) = offer.choices.get(picked) else { return };
+        let (letter, used) = (drive.letter, drive.used);
+        let ticks = drive.is_with_windows().then_some(setup::FOLDERS);
+        if used {
+            if let Some(key) = ticks {
+                self.state.setup_done.insert(key.to_owned());
+                self.save();
+            }
+            return;
+        }
+        let (before, after) = offer.moves_to(letter);
+        let made = move || {
+            let title = format!("Moved your files to {letter}:");
+            let detail = format!("{}, from {}.", folders::names(&before), folders::drives(&before));
+            let (ticks, says, result) = match changes::journal().move_folders(&title, &detail, before, after) {
+                Ok(note) => (ticks, note.map(|note| (format!("Your files are on {letter}: now"), note)), Ok(())),
+                Err(error) if folders::was_stopped(&error) => {
+                    applog::info("setup", "Moving the files was cancelled.");
+                    (None, None, Ok(()))
+                }
+                Err(error) => (None, None, Err(error.to_string())),
+            };
+            Made { title: FILES.to_owned(), ticks, says, result }
+        };
+        self.setup.setting = Some(Task::spawn(&self.ctx, "folders", made));
     }
 
     /// The winget packages of the apps ticked and not installed, by name.
@@ -391,6 +448,34 @@ fn setting_row(ui: &mut Ui, setting: &Setting, setup_done: &BTreeSet<String>, en
                 clicked.raise = Some(displays.iter().filter(|display| !display.is_at_best()).cloned().collect());
             }
         }
+        Setting::Folders(found) => {
+            let (id, done) = (Id::unique(setting.key()), setting.is_done(setup_done));
+            if let Some(progress) = folders::progress() {
+                let button = progress.stoppable.then_some(("Cancel", Look::Secondary));
+                if status_row(ui, id, false, FILES, &moving_text(progress), button, true) {
+                    folders::stop();
+                }
+                return;
+            }
+            let drives = folders::drives(&found.places);
+            let (note, button) = match done {
+                true => (format!("On {drives}"), ("Change", Look::Quiet)),
+                false => (format!("Now on {drives}, the drive with Windows"), ("Choose", Look::Secondary)),
+            };
+            if status_row(ui, id, done, FILES, &note, Some(button), enabled) {
+                clicked.place = Some(found.clone());
+            }
+        }
+    }
+}
+
+/// How far the move of the user's files is.
+pub(super) fn moving_text(progress: Progress) -> String {
+    let Progress { done, total, stoppable } = progress;
+    match total {
+        _ if !stoppable => "Almost done\u{2026}".to_owned(),
+        0 => "Moving\u{2026}".to_owned(),
+        _ => format!("Moving\u{2026} {} of {}", system::size(done), system::size(total)),
     }
 }
 

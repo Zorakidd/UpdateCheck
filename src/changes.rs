@@ -10,10 +10,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value, json};
 
+use crate::folders::{Folder, Place};
 use crate::services::{self, Start};
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
-use crate::{applog, delivery, display, firewall, machine, night_light, setup, sound, store};
+use crate::{applog, delivery, display, firewall, folders, machine, night_light, setup, sound, store};
 
 /// How many changes the list keeps. The oldest that can't be undone go first.
 const KEPT: usize = 300;
@@ -53,6 +54,8 @@ pub enum Step {
     RefreshRate { display: String, before: u32, after: u32 },
     /// A setting of the Microsoft Store. None where it has written none.
     Store { setting: store::Setting, before: Option<bool>, after: Option<bool> },
+    /// Where the user's folders are, with everything in them. One step, as they move together or not at all.
+    Folders { before: Vec<Place>, after: Vec<Place> },
 }
 
 /// A value to set under HKEY_CURRENT_USER, or to delete with None.
@@ -169,6 +172,10 @@ fn there_now(step: &Step, mut task: impl FnMut() -> Option<bool>) -> Option<Step
         Step::Store { setting, before, .. } => {
             Some(Step::Store { setting: *setting, before: *before, after: store::value(*setting).ok()? })
         }
+        Step::Folders { before, .. } => {
+            let now = |place: &Place| Some(Place { path: place.folder.path()?, ..*place });
+            Some(Step::Folders { before: before.clone(), after: before.iter().map(now).collect::<Option<_>>()? })
+        }
     }
 }
 
@@ -194,6 +201,7 @@ impl Step {
                     | Step::Sound { .. }
                     | Step::RefreshRate { .. }
                     | Step::Store { .. }
+                    | Step::Folders { .. }
             )
     }
 
@@ -208,6 +216,7 @@ impl Step {
             Some(Step::Sound { before, after, .. }) => before == after,
             Some(Step::RefreshRate { before, after, .. }) => before == after,
             Some(Step::Store { before, after, .. }) => before == after,
+            Some(Step::Folders { before, after }) => before == after,
             Some(now @ Step::Firewall { .. }) => now == self,
             None => false,
         }
@@ -238,6 +247,13 @@ impl Step {
             }
             Step::Store { setting, before, after } => {
                 json!({ "store": setting.name(), "before": before, "after": after })
+            }
+            Step::Folders { before, after } => {
+                let paths = |places: &[Place]| -> Map<String, Value> {
+                    let path = |place: &Place| json!(place.path.to_string_lossy());
+                    places.iter().map(|place| (place.folder.name().to_owned(), path(place))).collect()
+                };
+                json!({ "folders": "moved", "before": paths(before), "after": paths(after) })
             }
         }
     }
@@ -277,6 +293,18 @@ impl Step {
             };
             let setting = store::Setting::from_name(&name)?;
             return Some(Step::Store { setting, before: on("before")?, after: on("after")? });
+        }
+        if step.get("folders").is_some() {
+            let places = |name: &str| -> Option<Vec<Place>> {
+                let place = |(folder, path): (&String, &Value)| {
+                    Some(Place { folder: Folder::from_name(folder)?, path: PathBuf::from(path.as_str()?) })
+                };
+                step.get(name)?.as_object()?.iter().map(place).collect()
+            };
+            let (before, after) = (places("before")?, places("after")?);
+            // Each one's old place goes with its new one.
+            let folders = |places: &[Place]| places.iter().map(|place| place.folder).collect::<Vec<_>>();
+            return (folders(&before) == folders(&after)).then_some(Step::Folders { before, after });
         }
         let enabled = |name: &str| step.get(name)?.as_bool();
         let mode = |name: &str| step.get(name)?.as_u64()?.try_into().ok();
@@ -589,6 +617,26 @@ impl Journal {
         Err(format!("{error} What did change is under Settings > Changes, where you can undo it."))
     }
 
+    /// Moves the user's folders as one change. Returns what the user should know about it, if anything. The error is
+    /// for them too, and nothing has moved then.
+    pub fn move_folders(
+        &self,
+        title: &str,
+        detail: &str,
+        before: Vec<Place>,
+        after: Vec<Place>,
+    ) -> io::Result<Option<String>> {
+        let step = Step::Folders { before, after };
+        let id = self.begin(title, detail, vec![step.clone()], None).map_err(|error| {
+            io::Error::other(format!("Nothing was moved: the way back can't be written down. ({error})"))
+        })?;
+        let result = make(&step, false);
+        if result.is_err() {
+            self.keep_what_changed(id, &[step], |_| (title.to_owned(), detail.to_owned()));
+        }
+        result
+    }
+
     /// Puts back what was there before a change, and says how that went. What was changed again since then stays
     /// as it is, and what can't be read right now stays on the list for another time. `confirmed` is the change as
     /// the user saw it: a list that was replaced meanwhile, as when the file was damaged and began anew, can hold
@@ -629,10 +677,16 @@ impl Journal {
         // First what Windows may refuse, so a "no" there leaves the whole change as it was.
         let admin: Vec<&Step> = standing.iter().copied().filter(|step| machine::needs_admin(step)).collect();
         machine::apply(&admin, true)?;
-        let (mut back, mut failed) = (Vec::new(), None);
+        let (mut back, mut failed, mut notes) = (Vec::new(), None, Vec::new());
         for step in standing {
             match make(step, true) {
-                Ok(()) => back.push(step),
+                Ok(note) => {
+                    back.push(step);
+                    notes.extend(note);
+                }
+                Err(error) if folders::was_stopped(&error) => return Ok(error.to_string()),
+                // It says itself that nothing was moved, and why.
+                Err(error) if matches!(step, Step::Folders { .. }) => return Err(error.to_string()),
                 Err(error) => {
                     applog::warning("changes", format!("Couldn't undo {step:?}: {error}"));
                     failed = Some(error);
@@ -649,6 +703,7 @@ impl Journal {
         }
         applog::info("changes", format!("Undid {:?} of {}", change.title, change.at.format("%Y-%m-%d %H:%M")));
         let mut text = match changed {
+            0 if !notes.is_empty() => format!("Undone. {}", notes.join(" ")),
             0 if unread.is_empty() => "Undone. Everything is as it was before.".to_owned(),
             0 => "Undone.".to_owned(),
             1 => "Undone, except for 1 setting that was changed again since.".to_owned(),
@@ -686,9 +741,13 @@ fn what_changed(steps: &[Step]) -> Vec<Step> {
     steps.iter().zip(now_of(&steps.iter().collect::<Vec<_>>())).filter_map(changed).collect()
 }
 
-/// Does a step that needs no administrator, or with `back` undoes it. The others are up to `machine`.
-fn make(step: &Step, back: bool) -> io::Result<()> {
-    match step {
+/// Does a step that needs no administrator, or with `back` undoes it. The others are up to `machine`. Returns what
+/// the user should know about it, if anything.
+fn make(step: &Step, back: bool) -> io::Result<Option<String>> {
+    let made = match step {
+        Step::Folders { before, after } => {
+            return if back { folders::relocate(after, before) } else { folders::relocate(before, after) };
+        }
         Step::Registry { key, value, before, after } => put(key, value, if back { before } else { after }.as_ref()),
         Step::NightLight { before, after } => night_light::schedule(if back { *before } else { *after }),
         Step::NightColor { before, after } => night_light::set_color(if back { *before } else { *after }),
@@ -700,7 +759,8 @@ fn make(step: &Step, back: bool) -> io::Result<()> {
         }
         Step::Store { setting, before, after } => store::set(*setting, if back { *before } else { *after }),
         Step::Service { .. } | Step::Task { .. } | Step::Firewall { .. } | Step::Downloads { .. } => Ok(()),
-    }
+    };
+    made.map(|()| None)
 }
 
 fn put(key: &str, value: &str, data: Option<&RegData>) -> io::Result<()> {
@@ -985,6 +1045,15 @@ mod tests {
         let store = Step::Store { setting: store::Setting::Autoplay, before: None, after: Some(false) };
         assert_eq!(Step::from_json(&store.to_json()), Some(store));
         assert_eq!(Step::from_json(&json!({ "store": "VideoAutoplay", "after": false })), None);
+        let at = |drive: &str| {
+            let place =
+                |folder: Folder| Place { folder, path: PathBuf::from(format!(r"{drive}\Zoe\{}", folder.name())) };
+            vec![place(Folder::Videos), place(Folder::Documents)]
+        };
+        let moved = Step::Folders { before: at(r"C:\Users"), after: at("D:") };
+        assert_eq!(Step::from_json(&moved.to_json()), Some(moved));
+        let one = json!({ "folders": "moved", "before": { "Music": r"C:\a" }, "after": { "Videos": r"D:\a" } });
+        assert_eq!(Step::from_json(&one), None);
         assert_eq!(Step::from_json(&json!({ "store": "VideoAutoplay", "before": 1, "after": false })), None);
         assert_eq!(from_hex("0fF0"), Some(vec![0x0F, 0xF0]));
         assert_eq!(from_hex("0f0"), None);
