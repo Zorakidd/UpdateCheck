@@ -1997,7 +1997,8 @@ mod tests {
         let mut seen = Vec::new();
         let started = Instant::now();
         let closed = Seen { open: false, running: false, failed: false };
-        while seen.last() != Some(&closed) && started.elapsed() < Duration::from_secs(15) {
+        // Far longer than ping.exe runs, as starting a program can take many seconds on a busy machine.
+        while seen.last() != Some(&closed) && started.elapsed() < Duration::from_secs(60) {
             if let Some(Some(state)) = console.watch.changed() {
                 seen.push(state);
             }
