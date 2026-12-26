@@ -220,6 +220,10 @@ rest you tick off yourself.
   security updates counts as supported until they end in October 2027.
 - A PC built from parts goes by its mainboard, also where whoever built it entered their company or
   anything else as the maker and model.
+- *Is everything connected as it should be?* The tab only says something if it isn't: memory on one channel, a
+  graphics card with four lanes or fewer in a desktop, Resizable BAR off although the card has it, or a network
+  cable that only manages 100 Mbit/s although the adapter can do more. [What each costs](docs/pc-info.md), and
+  when the app stays silent.
 - **Show connected devices** lists displays, keyboards and mice, audio, cameras, controllers, drives,
   phones and printers, says whether each is connected by USB or Bluetooth and points out a missing driver.
 

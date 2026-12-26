@@ -90,6 +90,8 @@ impl Card {
 /// virtual machine's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adapter {
+    /// Its number among the PC's devices, which stays the same until Windows restarts.
+    pub device: u32,
     pub vendor: Option<Vendor>,
     pub name: String,
     /// Empty while only Windows' basic display driver stands in for the vendor's.
@@ -199,6 +201,7 @@ pub fn adapters() -> Result<Vec<Adapter>, String> {
                 .filter(|bytes| *bytes > 0)
         };
         found.push(Adapter {
+            device: info.DevInst,
             vendor,
             name: if name.is_empty() { format!("{} graphics", vendor.map_or("Unknown", Vendor::name)) } else { name },
             driver_version: if basic { String::new() } else { read("DriverVersion").unwrap_or_default() },

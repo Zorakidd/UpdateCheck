@@ -19,6 +19,7 @@ mod firewall;
 mod folders;
 mod graphics;
 mod hardware;
+mod hookup;
 mod http;
 mod machine;
 mod night_light;

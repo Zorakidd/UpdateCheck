@@ -413,7 +413,7 @@ pub enum State {
 /// The parts that are on, or still there until Windows restarts. Location is left out unless the PC is surely a
 /// desktop, as a laptop needs it on the way. Windows 11 has Internet Explorer's file too, but only to open Edge.
 pub fn scan() -> Vec<(Part, State)> {
-    let desktop = is_desktop(system::reg_dword(Hive::LocalMachine, BIOS, "EnclosureType"), has_battery());
+    let desktop = on_desktop();
     let windows_10 = system::windows_build().is_some_and(|build| build < system::WINDOWS_11);
     let offered = |part: &Part| match part.spec().only {
         Only::Any => true,
@@ -553,7 +553,12 @@ fn feature_there(feature: &Feature) -> bool {
     })
 }
 
-/// Whether the PC is a desktop, by the case its maker put into the BIOS. No battery alone doesn't make it one, as
+/// Whether this PC is a desktop.
+pub fn on_desktop() -> bool {
+    is_desktop(system::reg_dword(Hive::LocalMachine, BIOS, "EnclosureType"), has_battery())
+}
+
+/// Whether a PC is a desktop, by the case its maker put into the BIOS. No battery alone doesn't make it one, as
 /// a laptop's can be taken out, and a PC that doesn't say its case could be a laptop.
 fn is_desktop(case: Option<u32>, battery: bool) -> bool {
     // The highest bit says whether the case has a lock.

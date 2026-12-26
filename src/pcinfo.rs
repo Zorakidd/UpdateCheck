@@ -21,6 +21,8 @@ use windows_sys::core::BOOL;
 
 use crate::graphics::{self, Adapter};
 use crate::hardware::{self, Disk, Memory, MemoryModule, Topology};
+use crate::hookup::{self, Cable};
+use crate::services;
 use crate::support;
 use crate::system::{self, Hive, size};
 
@@ -172,11 +174,18 @@ pub fn gather(updates: &str, today: NaiveDate) -> Vec<Section> {
 
     let processor_details =
         processor_rows(&processor, &topology, threads, system::reg_dword(Hive::LocalMachine, PROCESSOR, "~MHz"));
-    let memory_details = memory_rows(installed, &hardware::memory());
-    let graphics_details = graphics_rows(&adapters);
+    let memory = hardware::memory();
+    let mut memory_details = memory_rows(installed, &memory);
+    let mut graphics_details = graphics_rows(&adapters);
     let drive_details = drive_rows(&hardware::disks());
     // A row of the short view gives way to its section of details, unless there is nothing in that.
     let summary = |details: &[Row]| if details.is_empty() { Show::Always } else { Show::Summary };
+    let (memory_shown, graphics_shown) = (summary(&memory_details), summary(&graphics_details));
+    memory_details.extend(hookup::one_channel(&memory).map(|advice| Row::always("Channels", advice).warns(true)));
+    // A laptop's maker decides how its graphics are connected.
+    if services::on_desktop() {
+        graphics_details.extend(slot_rows(&adapters, released(&bios)));
+    }
 
     let sections = vec![
         Section::new(
@@ -189,11 +198,11 @@ pub fn gather(updates: &str, today: NaiveDate) -> Vec<Section> {
                     processor_summary(&processor, topology.core_count(), threads),
                     summary(&processor_details),
                 ),
-                Row::new("Memory", installed.map(size).unwrap_or_default(), summary(&memory_details)),
+                Row::new("Memory", installed.map(size).unwrap_or_default(), memory_shown),
                 Row::new(
                     "Graphics",
                     adapters.iter().map(Adapter::label).collect::<Vec<_>>().join("\n"),
-                    summary(&graphics_details),
+                    graphics_shown,
                 ),
                 Row::new("System drive", system_drive(), summary(&drive_details)),
             ],
@@ -202,6 +211,7 @@ pub fn gather(updates: &str, today: NaiveDate) -> Vec<Section> {
         Section::new("Memory", memory_details),
         Section::new("Graphics", graphics_details),
         Section::new("Drives", drive_details),
+        Section::new("Network", cable_rows(&hookup::cables())),
         Section {
             title: "Windows",
             rows: vec![
@@ -336,14 +346,18 @@ pub fn windows_name(product: &str, build: u32) -> String {
 /// month/day/year.
 pub fn bios_version(bios: &Values, today: NaiveDate) -> String {
     let version = text(bios, "BIOSVersion");
-    let mut released = text(bios, "BIOSReleaseDate");
-    let parts: Vec<Option<u32>> = released.split('/').map(|part| part.trim().parse().ok()).collect();
-    if let [Some(month), Some(day), Some(year)] = parts[..]
-        && let Some(day) = NaiveDate::from_ymd_opt(year as i32, month, day)
-    {
-        released = format!("{} ({})", date_text(day), age(day, today));
-    }
+    let released = released(bios)
+        .map(|day| format!("{} ({})", date_text(day), age(day, today)))
+        .unwrap_or_else(|| text(bios, "BIOSReleaseDate"));
     [version, released].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+/// The day the BIOS is from.
+fn released(bios: &Values) -> Option<NaiveDate> {
+    let date = text(bios, "BIOSReleaseDate");
+    let parts: Vec<Option<u32>> = date.split('/').map(|part| part.trim().parse().ok()).collect();
+    let [Some(month), Some(day), Some(year)] = parts[..] else { return None };
+    NaiveDate::from_ymd_opt(year as i32, month, day)
 }
 
 /// How old something from `day` is, in months, or in years from two years on.
@@ -550,6 +564,44 @@ pub fn graphics_rows(adapters: &[Adapter]) -> Vec<Row> {
             Row::details(label, lines.join("\n"))
         })
         .collect()
+}
+
+/// What slows the graphics cards down from outside: a slot with few lanes, and Resizable BAR while it is off.
+fn slot_rows(adapters: &[Adapter], bios: Option<NaiveDate>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for adapter in adapters {
+        if let Some(lanes) = hookup::lanes(adapter).filter(|lanes| lanes.too_few()) {
+            let advice = format!(
+                "Only {} of its {} lanes are used, which slows games down. The motherboard's manual shows the slot for \
+                 the graphics card, and what shares its lanes.",
+                lanes.used, lanes.possible
+            );
+            rows.push(Row::always("Slot", advice).warns(true));
+        }
+        // Boards got the setting for it with BIOS versions from the end of 2020 on.
+        if bios.is_some_and(|day| day.year() >= 2021) && hookup::resizable_bar(adapter) == Some(false) {
+            rows.push(Row::always(
+                "Resizable BAR",
+                "Off. If your BIOS has a setting for it, turning it on makes many games a few percent faster.",
+            ));
+        }
+    }
+    rows
+}
+
+/// The network cables that are slower than they could be.
+fn cable_rows(cables: &[Cable]) -> Vec<Row> {
+    let slow = cables.iter().filter(|cable| cable.too_slow());
+    slow.map(|cable| {
+        let advice = format!(
+            "{}\nOnly {} Mbit/s, though it can do more. Often the cable is damaged or old, or the router's port is set \
+             to save power.",
+            cable.adapter,
+            cable.speed / 1_000_000
+        );
+        Row::always("Cable", advice).warns(true)
+    })
+    .collect()
 }
 
 /// Video memory as cards are sold: the driver reports a little less than a card has, which keeps some for
@@ -1054,9 +1106,29 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_cable_is_only_shown_when_the_adapter_could_do_more() {
+        let cable = |speed| Cable {
+            adapter: "Realtek PCIe GbE Family Controller".to_owned(),
+            speed,
+            choices: vec![0, 1, 2, 3, 4, 6],
+            chosen: 0,
+        };
+        assert!(cable_rows(&[cable(1_000_000_000)]).is_empty());
+        let rows = cable_rows(&[cable(1_000_000_000), cable(100_000_000)]);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].warns);
+        assert!(
+            rows[0].value.starts_with("Realtek PCIe GbE Family Controller\nOnly 100 Mbit/s, though it can do more.")
+        );
+        // It is there without "Show details" too.
+        assert!(Section::new("Network", rows).is_visible(false));
+    }
+
+    #[test]
     fn graphics_details_show_video_memory_and_the_driver() {
         let adapters = [
             Adapter {
+                device: 0,
                 vendor: Some(Vendor::Nvidia),
                 name: "NVIDIA GeForce RTX 3080".to_owned(),
                 driver_version: "32.0.15.9186".to_owned(),
@@ -1065,6 +1137,7 @@ mod tests {
                 memory: Some(10 * GB),
             },
             Adapter {
+                device: 0,
                 vendor: None,
                 name: "Virtual Display".to_owned(),
                 driver_version: String::new(),
