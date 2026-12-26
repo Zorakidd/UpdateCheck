@@ -79,9 +79,12 @@ pub struct Lanes {
 }
 
 impl Lanes {
-    /// Half of the lanes cost next to nothing, and some cards have only four.
-    pub fn too_few(self) -> bool {
-        self.used <= 4 && self.possible >= 8
+    /// Whether another slot could help. Half of the lanes cost next to nothing, and some cards have only four. So do
+    /// a few processors for the graphics card, whatever the slot.
+    pub fn too_few(self, processor: &str) -> bool {
+        const FOUR_AT_MOST: [&str; 4] = ["8300G", "8300GE", "8500G", "8500GE"];
+        let at_most = processor.split_whitespace().any(|word| FOUR_AT_MOST.contains(&word));
+        self.possible >= 8 && self.used <= if at_most { 3 } else { 4 }
     }
 }
 
@@ -342,9 +345,12 @@ mod tests {
 
     #[test]
     fn only_a_quarter_of_the_lanes_or_less_is_too_few() {
-        let too_few = |used, possible| Lanes { used, possible }.too_few();
+        let too_few = |used, possible| Lanes { used, possible }.too_few("AMD Ryzen 7 9800X3D 8-Core Processor");
         assert!(too_few(4, 16) && too_few(1, 16) && too_few(4, 8));
         assert!(!too_few(16, 16) && !too_few(8, 16) && !too_few(4, 4) && !too_few(8, 8));
+        // It has no more for the card.
+        let too_few = |used| Lanes { used, possible: 16 }.too_few("AMD Ryzen 5 8500G w/ Radeon 740M Graphics");
+        assert!(!too_few(4) && too_few(1));
     }
 
     #[test]

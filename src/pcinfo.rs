@@ -184,7 +184,7 @@ pub fn gather(updates: &str, today: NaiveDate) -> Vec<Section> {
     memory_details.extend(hookup::one_channel(&memory).map(|advice| Row::always("Channels", advice).warns(true)));
     // A laptop's maker decides how its graphics are connected.
     if services::on_desktop() {
-        graphics_details.extend(slot_rows(&adapters, released(&bios)));
+        graphics_details.extend(slot_rows(&adapters, &processor, released(&bios)));
     }
 
     let sections = vec![
@@ -567,10 +567,10 @@ pub fn graphics_rows(adapters: &[Adapter]) -> Vec<Row> {
 }
 
 /// What slows the graphics cards down from outside: a slot with few lanes, and Resizable BAR while it is off.
-fn slot_rows(adapters: &[Adapter], bios: Option<NaiveDate>) -> Vec<Row> {
+fn slot_rows(adapters: &[Adapter], processor: &str, bios: Option<NaiveDate>) -> Vec<Row> {
     let mut rows = Vec::new();
     for adapter in adapters {
-        if let Some(lanes) = hookup::lanes(adapter).filter(|lanes| lanes.too_few()) {
+        if let Some(lanes) = hookup::lanes(adapter).filter(|lanes| lanes.too_few(processor)) {
             let advice = format!(
                 "Only {} of its {} lanes are used, which slows games down. The motherboard's manual shows the slot for \
                  the graphics card, and what shares its lanes.",
