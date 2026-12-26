@@ -160,11 +160,12 @@ rest you tick off yourself.
   your graphics. winget doesn't have them, so **Download** opens the maker's page.
 - **Windows**, in the order Settings lists them: night light, your monitors' refresh rate, your headphones or
   speakers, your microphone, where your files are saved, network, dark mode, the arrows on shortcuts, the taskbar (on
-  Windows 10 only its Task view button), the shortcut for Sticky Keys and Delivery Optimization. **Turn on**,
+  Windows 10 only its Task view button), the shortcuts for Sticky Keys and Delivery Optimization. **Turn on**,
   **Apply** and **Hide** make Night light's schedule, dark mode and the taskbar changes as Settings does, for your
   account; **Open** opens the page for the others. **Turn off** for Sticky Keys ends the
-  question that comes up when you press Shift five times, as happens in games. If you use Sticky Keys, it isn't
-  offered. Night light is also set to strength 53. Windows may only take it up when you sign in again, and where
+  questions that come up when you press Shift five times, or hold the right Shift or Num Lock for a few seconds, as
+  happens in games: Windows then asks to turn on Sticky Keys, Filter Keys or Toggle Keys. The ones you use keep their
+  shortcut. Night light is also set to strength 53. Windows may only take it up when you sign in again, and where
   you never used Night light, it is **Open** as well. Hiding the shortcut arrows and **Turn off** for Delivery
   Optimization take administrator rights and are for every account; the arrows are fully gone after you sign in again.
   With Delivery Optimization off, updates come only from Microsoft, and your PC sends none on to others.
@@ -322,9 +323,10 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `HKCU\...\CurrentVersion\Search` at `3`, and in `HKCU\...\CurrentVersion\Explorer\Advanced` `ShowTaskViewButton`,
   `TaskbarGlomLevel` and `MMTaskbarGlomLevel` at `0`, and `TaskbarAl`, `MMTaskbarEnabled`, `TaskbarBadges` and
   `TaskbarFlashing` at `1`. File extensions set `HideFileExt` there to `0`. Each is followed by the
-  `WM_SETTINGCHANGE` Settings sends, and none is a policy, so Settings can still change them. The shortcut for Sticky Keys is the bit `4` of `Flags` in
-  `HKCU\Control Panel\Accessibility\StickyKeys`; the other bits stay, and `SystemParametersInfoW` has Windows go by it
-  at once.
+  `WM_SETTINGCHANGE` Settings sends, and none is a policy, so Settings can still change them. The shortcuts for
+  Sticky Keys, Filter Keys and Toggle Keys are the bit `4` of `Flags` in `StickyKeys`, `Keyboard Response` and
+  `ToggleKeys` under `HKCU\Control Panel\Accessibility`; the other bits stay, and `SystemParametersInfoW` has Windows
+  go by it at once, as [Microsoft's guide for games](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/disabling-shortcut-keys-in-games) does.
   Night light's schedule and color are inside `Data` in
   `HKCU\...\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.settings`; the hours in
   it stay, and a value of an unknown form is left alone. Delivery Optimization is read through WMI and

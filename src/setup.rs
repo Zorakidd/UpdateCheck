@@ -101,7 +101,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "Shortcut arrows",
             Tweak::Taskbar => "Taskbar",
             Tweak::TaskView => "Task view button",
-            Tweak::StickyKeys => "Sticky Keys shortcut",
+            Tweak::StickyKeys => "Sticky Keys shortcuts",
             Tweak::FileExtensions => "File extensions",
             Tweak::DeliveryOptimization => "Delivery Optimization",
             Tweak::Firefox => "Firefox",
@@ -125,7 +125,10 @@ impl Tweak {
                  an icon with its label, and the Task view button is gone."
             }
             Tweak::TaskView => "Off the taskbar. Windows key+Tab does the same.",
-            Tweak::StickyKeys => "Pressing Shift five times, as in games, no longer asks to turn on Sticky Keys.",
+            Tweak::StickyKeys => {
+                "Pressing Shift five times or holding it, as in games, no longer brings up a question. Goes for \
+                 Filter Keys and Toggle Keys too."
+            }
             Tweak::FileExtensions => "Full names in File Explorer, such as main.rs. An open folder may need F5.",
             Tweak::DeliveryOptimization => "Updates only from Microsoft, and none sent on to other PCs.",
             Tweak::Firefox => {
@@ -154,7 +157,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "Hid the arrows on shortcuts",
             Tweak::Taskbar => "Changed the taskbar",
             Tweak::TaskView => "Hid the Task view button",
-            Tweak::StickyKeys => "Turned off the shortcut for Sticky Keys",
+            Tweak::StickyKeys => "Turned off the shortcuts for Sticky Keys",
             Tweak::FileExtensions => "Turned on file extensions",
             Tweak::DeliveryOptimization => "Turned off downloads from other PCs",
             Tweak::Firefox => "Changed Firefox's settings",
@@ -216,14 +219,14 @@ impl Tweak {
     }
 
     /// Whether it is set. None where only Settings can make it, as Windows doesn't say how it is, or an organization
-    /// decides, and for the shortcut of Sticky Keys while they are in use.
+    /// decides, and for the shortcuts of Sticky Keys and the like while they are in use.
     pub fn is_set(self) -> Option<bool> {
         match self {
             Tweak::NightLight => night_light::scheduled(),
             Tweak::ShortcutArrows => {
                 Some(system::reg_string(Hive::LocalMachine, SHELL_ICONS, SHORTCUT_ARROW).is_some())
             }
-            Tweak::StickyKeys => sticky_keys::shortcut_off(),
+            Tweak::StickyKeys => sticky_keys::shortcuts_off(),
             Tweak::DeliveryOptimization => {
                 delivery::mode().filter(|mode| delivery::can_set(*mode)).map(|mode| mode == delivery::OFF)
             }
@@ -282,10 +285,7 @@ impl Tweak {
                 let back = "Steam's own settings turn each of them back on.";
                 self.set_for_good(&changes::journal(), back, steam::set)
             }
-            Tweak::StickyKeys => {
-                let set = sticky_keys::without_shortcut().ok_or("Windows doesn't say how it is set now.")?;
-                self.write(&[set])
-            }
+            Tweak::StickyKeys => self.write(&sticky_keys::without_shortcuts()),
             Tweak::DarkMode | Tweak::Taskbar | Tweak::TaskView | Tweak::FileExtensions => {
                 self.write(&sets_under(self.values(), ""))
             }
@@ -332,7 +332,7 @@ pub fn announce_values<'a>(values: impl Iterator<Item = (&'a str, &'a str)>) {
     let (mut colors, mut taskbar, mut names, mut keyboard) = (false, false, false, false);
     for (key, name) in values {
         colors |= key == PERSONALIZE;
-        keyboard |= key == sticky_keys::KEY;
+        keyboard |= sticky_keys::KEYS.contains(&key);
         names |= key == ADVANCED && name == HIDE_EXTENSIONS;
         taskbar |= key == SEARCH || key == ADVANCED;
     }

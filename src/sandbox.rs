@@ -16,7 +16,7 @@ use crate::system;
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
 /// What the app reads and may change, copied into a new sandbox so the window shows what it would on this PC.
-const COPIED: [&str; 19] = [
+const COPIED: [&str; 21] = [
     r"Software\Microsoft\Windows\CurrentVersion\Run",
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved",
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
@@ -35,7 +35,9 @@ const COPIED: [&str; 19] = [
     r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested",
     r"Control Panel\International\User Profile",
     crate::night_light::KEY,
-    crate::sticky_keys::KEY,
+    crate::sticky_keys::KEYS[0],
+    crate::sticky_keys::KEYS[1],
+    crate::sticky_keys::KEYS[2],
 ];
 
 /// The sandbox's folder while there is one.
