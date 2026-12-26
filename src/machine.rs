@@ -1,6 +1,6 @@
 //! Changes to the whole PC that only an administrator can make: how services start, whether scheduled tasks are
-//! enabled and where updates come from. All of one change goes in one script, so Windows asks once, and the same
-//! steps read backwards put everything back.
+//! enabled, where updates come from and what tuning guides left behind. All of one change goes in one script, so
+//! Windows asks once, and the same steps read backwards put everything back.
 
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::changes::Step;
 use crate::elevated::{self, Ran};
 use crate::services::{self, Start};
-use crate::{applog, delivery, firewall, sandbox};
+use crate::{applog, delivery, firewall, sandbox, tweaks};
 
 pub const NO_RIGHTS: &str = "Nothing changed: Windows didn't get administrator rights.";
 /// What a script writes for a firewall rule that isn't to be removed after all.
@@ -54,6 +54,7 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
             mode if delivery::can_set(mode) => Ok(json!({ "do": "D", "with": [mode] })),
             mode => Err(format!("The list of changes names a mode this app never sets: {mode}")),
         },
+        Step::Tweak { place, before, after, .. } => tweaks::call(place, before, after, back),
         Step::Firewall { .. } => Err("Firewall rules have a script of their own.".to_owned()),
         Step::Registry { .. }
         | Step::NightLight { .. }
@@ -66,15 +67,18 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
 }
 
 /// Does every call: a function by its name, and what to give it. For each it writes the code Windows gave. The short
-/// names mustn't be aliases, which PowerShell runs first.
+/// names mustn't be aliases, which PowerShell runs first. `X` runs one of Windows' own programs.
 const WORK: &str = "$w=[Environment]::SystemDirectory;\
-    function S($n,$t,$g){& ($w+'\\sc.exe') config $n start= $t|Out-Null;$c=$LASTEXITCODE;\
-    if($g){& ($w+'\\sc.exe') $g $n|Out-Null};$c}\
-    function T($p,$s){& ($w+'\\schtasks.exe') /Change /TN $p $s|Out-Null;$LASTEXITCODE}\
-    function F($o,$n){& ($w+'\\Dism.exe') /Online /NoRestart /Quiet $o $n|Out-Null;$LASTEXITCODE}\
+    function X($p){& ($w+'\\'+$p+'.exe') @args|Out-Null;$LASTEXITCODE}\
+    function S($n,$t,$g){X sc config $n start= $t;if($g){$null=X sc $g $n}}\
+    function T($p,$s){X schtasks /Change /TN $p $s}\
+    function F($o,$n){X Dism /Online /NoRestart /Quiet $o $n}\
     function D($m){$r=Invoke-CimMethod -Namespace root/Microsoft/Windows/DeliveryOptimization \
     -ClassName MSFT_DeliveryOptimizationConfig -MethodName SetDownloadMode -Arguments @{downloadMode=[byte]$m};\
     if($r){$r.ReturnValue}else{1}}\
+    function V($k,$n,$t,$v){$a='delete',$k,'/v',$n,'/f';if($t){$a[0]='add';$a+='/t',$t};if($v){$a+='/d',$v};X reg @a}\
+    function B($o,$v){$a='/deletevalue','{current}',$o;if($v){$a[0]='/set';$a+=$v};X bcdedit @a}\
+    function N($v){X netsh interface tcp set global ('autotuninglevel='+$v)}\
     foreach($r in $d){$a=@($r.with);W (& $r.do @a)}";
 
 /// The call of a service: how it is to start, and what `sc` is to do with it now, such as "stop", or nothing.
@@ -90,6 +94,21 @@ pub fn task(path: &str, on: bool) -> Value {
 /// The call of DISM with an option, and what it is for: `kind`, such as "/FeatureName:", and its name.
 pub fn dism(option: &str, kind: &str, name: &str) -> Value {
     json!({ "do": "F", "with": [option, format!("{kind}{name}")] })
+}
+
+/// The call that sets a value under HKEY_LOCAL_MACHINE, or deletes it if there is no `kind`.
+pub fn value(key: &str, name: &str, kind: &str, data: &str) -> Value {
+    json!({ "do": "V", "with": [format!(r"HKLM\{key}"), name, kind, data] })
+}
+
+/// The call that sets an option this Windows is started with, or takes it away if `to` is empty.
+pub fn boot_option(option: &str, to: &str) -> Value {
+    json!({ "do": "B", "with": [option, to] })
+}
+
+/// The call that sets how much a download may have under way, by netsh's word for it.
+pub fn receive_window(to: &str) -> Value {
+    json!({ "do": "N", "with": [to] })
 }
 
 /// Runs the calls as administrator. For each, in turn, the message has the code Windows gave.
@@ -168,6 +187,7 @@ fn pretend(step: &Step, back: bool) {
             sandbox::pretend(&format!("task {path}"), if if back { *before } else { *after } { "on" } else { "off" });
         }
         Step::Downloads { before, after } => delivery::pretend(if back { *before } else { *after }),
+        Step::Tweak { place, before, after, .. } => tweaks::pretend(place, if back { before } else { after }),
         Step::Registry { .. }
         | Step::Firewall { .. }
         | Step::NightLight { .. }
@@ -292,16 +312,17 @@ mod tests {
     fn windows_programs_get_what_the_steps_say() {
         let mut calls = steps().iter().map(|step| call(step, false).unwrap()).collect::<Vec<_>>();
         calls.push(dism("/Remove-Capability", "/CapabilityName:", "Browser.InternetExplorer~~~~0.0.11.0"));
+        calls.push(value(r"SOFTWARE\Two words", "Two words", "REG_SZ", "Medium"));
+        calls.push(value(r"SYSTEM\Key", "Files", "REG_MULTI_SZ", ""));
+        calls.push(value(r"SYSTEM\Key", "Gone", "", ""));
+        calls.push(boot_option("useplatformclock", ""));
+        calls.push(boot_option("useplatformclock", "yes"));
+        calls.push(receive_window("normal"));
         let echo = "$e={[Console]::Out.WriteLine('<'+($args -join '|')+'>');$global:LASTEXITCODE=0};";
-        let swaps = [
-            ("|Out-Null", ""),
-            ("& ($w+'\\sc.exe')", "&$e 'sc'"),
-            ("& ($w+'\\schtasks.exe')", "&$e 'schtasks'"),
-            ("& ($w+'\\Dism.exe')", "&$e 'dism'"),
-            ("$w=[Environment]::SystemDirectory;", echo),
-        ];
+        let swaps =
+            [("|Out-Null", ""), ("& ($w+'\\'+$p+'.exe')", "&$e $p"), ("$w=[Environment]::SystemDirectory;", echo)];
         let (codes, said) = run(&Value::Array(calls), &swaps);
-        assert_eq!(codes, ["0"; 3], "{said}");
+        assert_eq!(codes, ["0"; 9], "{said}");
         let said: Vec<&str> = said.lines().map(str::trim).collect();
         assert_eq!(
             said,
@@ -309,7 +330,13 @@ mod tests {
                 "<sc|config|PcaSvc|start=|disabled>",
                 "<sc|stop|PcaSvc>",
                 r"<schtasks|/Change|/TN|\Microsoft\Windows\WwanSvc\OobeDiscovery|/DISABLE>",
-                "<dism|/Online|/NoRestart|/Quiet|/Remove-Capability|/CapabilityName:Browser.InternetExplorer~~~~0.0.11.0>",
+                "<Dism|/Online|/NoRestart|/Quiet|/Remove-Capability|/CapabilityName:Browser.InternetExplorer~~~~0.0.11.0>",
+                r"<reg|add|HKLM\SOFTWARE\Two words|/v|Two words|/f|/t|REG_SZ|/d|Medium>",
+                r"<reg|add|HKLM\SYSTEM\Key|/v|Files|/f|/t|REG_MULTI_SZ>",
+                r"<reg|delete|HKLM\SYSTEM\Key|/v|Gone|/f>",
+                "<bcdedit|/deletevalue|{current}|useplatformclock>",
+                "<bcdedit|/set|{current}|useplatformclock|yes>",
+                "<netsh|interface|tcp|set|global|autotuninglevel=normal>",
             ]
         );
     }

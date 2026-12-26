@@ -10,10 +10,11 @@ use egui::{Color32, CornerRadius, Id, Rect, Sense, StrokeKind, Ui, UiBuilder, po
 use super::{Action, App, Dialog, Page, Task, finished};
 use crate::tidy::{self, Area, Control, Group, Item};
 use crate::ui::{self, Look};
-use crate::{applog, cleanup, system};
+use crate::{applog, cleanup, system, tweaks};
 
 /// Less than this isn't worth cleaning up from the checklist.
 const WORTH_CLEANING: u64 = 100 << 20;
+const SET_BACK: &str = "Set back";
 
 #[derive(Default)]
 pub(super) struct TidyPage {
@@ -195,6 +196,30 @@ impl App {
         });
     }
 
+    /// What old tuning guides changed, only where there is something to set back or something was just now.
+    pub(super) fn tweaks_row(&mut self, ui: &mut Ui) {
+        let area = Area::Tweaks;
+        let items = match self.found_in(area) {
+            Some(Ok(items)) => items.clone(),
+            _ => Vec::new(),
+        };
+        let p = ui::palette(ui.ctx());
+        if items.is_empty() {
+            if let Some(done) = self.tidied(area) {
+                ui::text(ui, done, ui::regular(12.0), p.success_text);
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let free = !self.tidy_waits(area);
+            if ui::button_with(ui, SET_BACK, Look::Secondary, free).clicked() {
+                self.actions.push(Action::AskTidy(area, items.clone(), false));
+            }
+            ui::text(ui, tweaks::FOUND, ui::regular(12.0), p.muted);
+        });
+    }
+
     /// The top of an area's page. Privacy has the button for all that is recommended there, which stays when there
     /// is nothing left for it to do, so nobody looks for it in vain.
     pub(super) fn area_header(&mut self, ui: &mut Ui, area: Area) {
@@ -367,6 +392,7 @@ pub(super) fn question(area: Area, items: &[Item], on: bool) -> (String, String)
             (format!("Remove the firewall rules of \u{201c}{}\u{201d}?", one.name), "Remove".to_owned())
         }
         (Area::Firewall, _) => (format!("Remove the firewall rules of {} programs?", items.len()), "Remove".to_owned()),
+        (Area::Tweaks, _) => ("Set these settings back?".to_owned(), SET_BACK.to_owned()),
         (_, [one]) => (format!("Turn {word} \u{201c}{}\u{201d}?", one.name), format!("Turn {word}")),
         _ => (format!("Turn {word} {} things?", items.len()), format!("Turn {word}")),
     }

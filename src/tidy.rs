@@ -1,7 +1,7 @@
 //! What the app can tidy up on the PC, by area: things to turn off, remove or clean up, each with what happens, what
 //! it brings, what it costs and the way back, so the window can say all of it before anything is done.
 
-use crate::{cleanup, firewall, old_updates, options};
+use crate::{cleanup, firewall, old_updates, options, tweaks};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Area {
@@ -14,20 +14,22 @@ pub enum Area {
     Privacy,
     /// What removed programs left in the firewall, for the checklist's Firewall.
     Firewall,
+    /// What old tuning guides changed for the whole PC, for the Apps tab.
+    Tweaks,
 }
 
 impl Area {
-    pub const ALL: [Area; 5] = [Area::Space, Area::Windows, Area::Folders, Area::Privacy, Area::Firewall];
+    pub const ALL: [Area; 6] = [Area::Space, Area::Windows, Area::Folders, Area::Privacy, Area::Firewall, Area::Tweaks];
 
     pub fn title(self) -> &'static str {
         match self {
             Area::Folders => "Big folders",
             Area::Privacy => "Privacy",
-            Area::Space | Area::Windows | Area::Firewall => "",
+            Area::Space | Area::Windows | Area::Firewall | Area::Tweaks => "",
         }
     }
 
-    /// What the area's page says at the top. The checklist's areas have none, only their step.
+    /// What the area's page says at the top. The checklist's areas have none, only their step, and tweaks a line.
     pub fn intro(self) -> &'static str {
         match self {
             Area::Folders => {
@@ -38,7 +40,7 @@ impl Area {
                 "What Windows notes down about you or shows you unasked. These are the same switches as in Windows' \
                  Settings, for your account only."
             }
-            Area::Space | Area::Windows | Area::Firewall => "",
+            Area::Space | Area::Windows | Area::Firewall | Area::Tweaks => "",
         }
     }
 }
@@ -139,6 +141,7 @@ pub fn look(area: Area) -> Result<Vec<Item>, String> {
         Area::Folders => Ok(cleanup::big_folders()),
         Area::Privacy => Ok(options::items()),
         Area::Firewall => Ok(firewall::items()),
+        Area::Tweaks => Ok(tweaks::items()),
     }
 }
 
@@ -159,6 +162,7 @@ pub fn run(area: Area, items: &[Item], on: bool) -> Result<String, String> {
         Area::Folders => Ok(String::new()),
         Area::Privacy => options::run(items, on),
         Area::Firewall => firewall::run(items),
+        Area::Tweaks => tweaks::run(items),
     }
 }
 

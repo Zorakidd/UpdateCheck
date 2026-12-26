@@ -146,6 +146,9 @@ so you see at a glance which steps matter this week.
 - Nothing happens on the first click. A question says in plain words what happens, what it brings, what you lose
   and the way back, and marks in red what can't be undone. Virus protection, the firewall itself, security updates
   and drivers are never offered to be turned off.
+- **Set back** appears where an old guide for faster games left something that slows Windows down or does nothing, such
+  as a forced system clock or a limited receive window. It puts back what Windows ships with, and Undo brings the old
+  values back. [What it looks for and why](docs/tuning-leftovers.md).
 - **Changes**, in **Settings**, lists what you turned off, removed, cleaned up or changed in Windows with Update
   Check, with **Undo** for all that it can put back. If something else has changed the same setting since, Undo
   leaves it alone.

@@ -485,7 +485,7 @@ fn settle(journal: &Journal, changes: &[Change], name: &str, there: bool, restar
 }
 
 /// When Windows last started afresh. Shutting down with fast startup on isn't that, and doesn't count here either.
-fn last_restart() -> Now {
+pub fn last_restart() -> Now {
     // SAFETY: Takes nothing and only returns a number.
     let running = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
     state::local_now() - chrono::Duration::milliseconds(running.cast_signed())

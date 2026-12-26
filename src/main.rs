@@ -45,6 +45,7 @@ mod support;
 mod system;
 mod temp_files;
 mod tidy;
+mod tweaks;
 mod ui;
 mod updater;
 mod usb;

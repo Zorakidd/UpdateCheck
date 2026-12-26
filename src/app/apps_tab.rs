@@ -93,6 +93,10 @@ impl App {
             self.start_scan();
         }
         self.look_at(Area::Privacy);
+        // Once is enough: nothing changes these behind the app's back.
+        if !self.looked_at(Area::Tweaks) {
+            self.look_at(Area::Tweaks);
+        }
     }
 
     pub(super) fn apps_focus_gained(&mut self) {
@@ -318,6 +322,7 @@ impl App {
 
         ui.add_space(12.0);
         self.privacy_row(ui);
+        self.tweaks_row(ui);
 
         let Some(scan) = offered else { return };
         let ignored = match &self.apps.scan {

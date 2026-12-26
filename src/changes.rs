@@ -14,7 +14,7 @@ use crate::folders::{Folder, Place};
 use crate::services::{self, Start};
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
-use crate::{applog, delivery, display, firewall, folders, machine, night_light, setup, sound, store};
+use crate::{applog, delivery, display, firewall, folders, machine, night_light, setup, sound, store, tweaks};
 
 /// How many changes the list keeps. The oldest that can't be undone go first.
 const KEPT: usize = 300;
@@ -56,6 +56,9 @@ pub enum Step {
     Store { setting: store::Setting, before: Option<bool>, after: Option<bool> },
     /// Where the user's folders are, with everything in them. One step, as they move together or not at all.
     Folders { before: Vec<Place>, after: Vec<Place> },
+    /// A setting for the whole PC, as `tweaks` tells it. `at` is when it was changed, as some show only after the
+    /// next restart.
+    Tweak { place: tweaks::Place, before: String, after: String, at: Now },
 }
 
 /// A value to set under HKEY_CURRENT_USER, or to delete with None.
@@ -176,6 +179,10 @@ fn there_now(step: &Step, mut task: impl FnMut() -> Option<bool>) -> Option<Step
             let now = |place: &Place| Some(Place { path: place.folder.path()?, ..*place });
             Some(Step::Folders { before: before.clone(), after: before.iter().map(now).collect::<Option<_>>()? })
         }
+        Step::Tweak { place, before, after, at } => {
+            let after = place.now(at, after)?;
+            Some(Step::Tweak { place: place.clone(), before: before.clone(), after, at: *at })
+        }
     }
 }
 
@@ -202,6 +209,7 @@ impl Step {
                     | Step::RefreshRate { .. }
                     | Step::Store { .. }
                     | Step::Folders { .. }
+                    | Step::Tweak { .. }
             )
     }
 
@@ -217,6 +225,7 @@ impl Step {
             Some(Step::RefreshRate { before, after, .. }) => before == after,
             Some(Step::Store { before, after, .. }) => before == after,
             Some(Step::Folders { before, after }) => before == after,
+            Some(Step::Tweak { before, after, .. }) => before == after,
             Some(now @ Step::Firewall { .. }) => now == self,
             None => false,
         }
@@ -254,6 +263,9 @@ impl Step {
                     places.iter().map(|place| (place.folder.name().to_owned(), path(place))).collect()
                 };
                 json!({ "folders": "moved", "before": paths(before), "after": paths(after) })
+            }
+            Step::Tweak { place, before, after, at } => {
+                json!({ "tweak": place.name(), "before": before, "after": after, "at": at.to_rfc3339() })
             }
         }
     }
@@ -293,6 +305,10 @@ impl Step {
             };
             let setting = store::Setting::from_name(&name)?;
             return Some(Step::Store { setting, before: on("before")?, after: on("after")? });
+        }
+        if let Some(name) = text("tweak") {
+            let (place, at) = (tweaks::Place::from_name(&name)?, state::parse_time(&text("at")?)?);
+            return Some(Step::Tweak { place, before: text("before")?, after: text("after")?, at });
         }
         if step.get("folders").is_some() {
             let places = |name: &str| -> Option<Vec<Place>> {
@@ -590,7 +606,7 @@ impl Journal {
     /// Brings the steps about as one change, of this account and of the whole PC. What takes an administrator comes
     /// first, so a "no" there changes nothing. `says` is the change's title and detail for the steps it is of, which
     /// are fewer once it only half worked. The error is for the user.
-    pub fn apply(&self, steps: Vec<Step>, says: impl Fn(&[Step]) -> (String, String)) -> Result<(), String> {
+    pub fn apply(&self, mut steps: Vec<Step>, says: impl Fn(&[Step]) -> (String, String)) -> Result<(), String> {
         let (title, detail) = says(&steps);
         let id = self
             .begin(&title, &detail, steps.clone(), None)
@@ -610,6 +626,10 @@ impl Journal {
         // One Windows is still working on may yet be made.
         if error == machine::STILL_RUNNING {
             return Err(error);
+        }
+        // These don't show before a restart, but without rights none was made.
+        if error == machine::NO_RIGHTS {
+            steps.retain(|step| !matches!(step, Step::Tweak { .. }));
         }
         if !self.keep_what_changed(id, &steps, says) {
             return Err(error);
@@ -682,7 +702,7 @@ impl Journal {
             match make(step, true) {
                 Ok(note) => {
                     back.push(step);
-                    notes.extend(note);
+                    notes.extend(note.filter(|note| !notes.contains(note)));
                 }
                 Err(error) if folders::was_stopped(&error) => return Ok(error.to_string()),
                 // It says itself that nothing was moved, and why.
@@ -759,6 +779,7 @@ fn make(step: &Step, back: bool) -> io::Result<Option<String>> {
         }
         Step::Store { setting, before, after } => store::set(*setting, if back { *before } else { *after }),
         Step::Service { .. } | Step::Task { .. } | Step::Firewall { .. } | Step::Downloads { .. } => Ok(()),
+        Step::Tweak { .. } => return Ok(tweaks::note(step)),
     };
     made.map(|()| None)
 }
@@ -1055,6 +1076,14 @@ mod tests {
         let one = json!({ "folders": "moved", "before": { "Music": r"C:\a" }, "after": { "Videos": r"D:\a" } });
         assert_eq!(Step::from_json(&one), None);
         assert_eq!(Step::from_json(&json!({ "store": "VideoAutoplay", "before": 1, "after": false })), None);
+        let tweak = Step::Tweak {
+            place: tweaks::Place::Boot("useplatformclock".to_owned()),
+            before: "yes".to_owned(),
+            after: "none".to_owned(),
+            at: state::local_now(),
+        };
+        assert_eq!(Step::from_json(&tweak.to_json()), Some(tweak));
+        assert_eq!(Step::from_json(&json!({ "tweak": "boot a", "before": "yes", "after": "none" })), None);
         assert_eq!(from_hex("0fF0"), Some(vec![0x0F, 0xF0]));
         assert_eq!(from_hex("0f0"), None);
         assert_eq!(from_hex("zz"), None);

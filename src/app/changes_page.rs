@@ -83,8 +83,8 @@ impl App {
             self.changes.loading = None;
             self.load_changes();
             self.setup_changed();
-            // The checklist counts the firewall rules, and the Apps tab what Windows notes down.
-            self.look_again([Area::Firewall, Area::Privacy]);
+            // The checklist counts the firewall rules, and the Apps tab the other two.
+            self.look_again([Area::Firewall, Area::Privacy, Area::Tweaks]);
             // The Apps tab says what is turned off.
             if self.apps_shown() {
                 self.start_scan();
@@ -233,7 +233,8 @@ pub(super) fn undo_text(change: &Change) -> String {
             | Step::Sound { .. }
             | Step::RefreshRate { .. }
             | Step::Store { .. }
-            | Step::Folders { .. } => settings += 1,
+            | Step::Folders { .. }
+            | Step::Tweak { .. } => settings += 1,
             Step::Service { name, .. } => services.push(name.as_str()),
             Step::Task { .. } => tasks += 1,
             Step::Firewall { rule, .. } => {
