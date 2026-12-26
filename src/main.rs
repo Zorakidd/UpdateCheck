@@ -42,7 +42,6 @@ mod sticky_keys;
 mod store;
 mod support;
 mod system;
-mod taskbar;
 mod temp_files;
 mod tidy;
 mod ui;

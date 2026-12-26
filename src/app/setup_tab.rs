@@ -14,7 +14,6 @@ use crate::display::Display;
 use crate::folders::{self, Progress, Whereabouts};
 use crate::setup::{self, Found, Guide, Offer, Setting, Source, Tweak};
 use crate::sound::{Device, Kind};
-use crate::taskbar::{self, Behavior};
 use crate::ui::{self, Look};
 use crate::{applog, changes, system};
 
@@ -70,7 +69,6 @@ struct Clicked {
     choose: Option<(Kind, Vec<Device>, &'static str)>,
     raise: Option<Vec<Display>>,
     place: Option<Whereabouts>,
-    taskbar: Option<Vec<(Behavior, bool)>>,
     toggle: Option<&'static str>,
     open: Option<String>,
 }
@@ -288,7 +286,7 @@ impl App {
         ui::section(ui, "App settings", 18.0);
         card_of(ui, app_settings, |ui, setting| setting_row(ui, setting, setup_done, enabled, &mut clicked));
 
-        let Clicked { set, choose, raise, place, taskbar, toggle, open } = clicked;
+        let Clicked { set, choose, raise, place, toggle, open } = clicked;
         if let Some(tweak) = set {
             let made = move || Made { title: tweak.title().to_owned(), ticks: None, says: None, result: tweak.set() };
             self.setup.setting = Some(Task::spawn(&self.ctx, "setting", made));
@@ -303,12 +301,6 @@ impl App {
         }
         if let Some(found) = place {
             self.setup.asking = Some(Task::spawn(&self.ctx, "folders look", move || folders::offer(&found)));
-        }
-        if let Some(before) = taskbar {
-            // As it is now, should Settings have changed it since the look.
-            let before: Vec<(Behavior, bool)> = before.into_iter().map(|(what, _)| (what, what.now())).collect();
-            let wanted = before.iter().map(|(_, on)| *on).collect();
-            self.push_dialog(Dialog::Taskbar { before, wanted });
         }
         if let Some(target) = open {
             self.actions.push(Action::OpenForStep { target, step: SETUP });
@@ -328,15 +320,6 @@ impl App {
             Made { title: device.name, ticks: Some(key), says: None, result }
         };
         self.setup.setting = Some(Task::spawn(&self.ctx, "sound device", made));
-    }
-
-    /// Has the taskbar behave as the user picked, and ticks off that they did.
-    pub(super) fn set_taskbar(&mut self, before: Vec<(Behavior, bool)>, wanted: Vec<bool>) {
-        let made = move || {
-            let result = taskbar::set(&before, &wanted);
-            Made { title: "Taskbar".to_owned(), ticks: Some(setup::TASKBAR), says: None, result }
-        };
-        self.setup.setting = Some(Task::spawn(&self.ctx, "taskbar", made));
     }
 
     /// Moves the user's files to the drive picked, or ticks off that they stay where they are.
@@ -463,14 +446,6 @@ fn setting_row(ui: &mut Ui, setting: &Setting, setup_done: &BTreeSet<String>, en
             let button = (!done).then_some(("Raise", Look::Secondary));
             if status_row(ui, Id::unique(key), done, "Refresh rate", &setup::rates_now(displays), button, enabled) {
                 clicked.raise = Some(displays.iter().filter(|display| !display.is_at_best()).cloned().collect());
-            }
-        }
-        Setting::Taskbar(now) => {
-            let (id, done) = (Id::unique(setting.key()), setting.is_done(setup_done));
-            let button = if done { ("Change", Look::Quiet) } else { ("Choose", Look::Secondary) };
-            let note = "Icons on the left, a button for each window, and more.";
-            if status_row(ui, id, done, "Taskbar", note, Some(button), enabled) {
-                clicked.taskbar = Some(now.clone());
             }
         }
         Setting::Folders(found) => {

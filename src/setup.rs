@@ -16,7 +16,6 @@ use crate::folders::{self, Whereabouts};
 use crate::graphics::{self, Vendor};
 use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
-use crate::taskbar::{self, Behavior};
 use crate::{applog, apps, cleanup, delivery, devices, firefox, night_light, nvidia, steam, sticky_keys, store};
 
 // --- Windows settings ---------------------------------------------------------------------------------------
@@ -24,6 +23,9 @@ use crate::{applog, apps, cleanup, delivery, devices, firefox, night_light, nvid
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\Search";
 const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+/// What of the taskbar is right in Windows 11 as long as there is no value for it.
+const RIGHT_AT_FIRST: [&str; 6] =
+    ["TaskbarAl", "TaskbarGlomLevel", "MMTaskbarGlomLevel", "MMTaskbarEnabled", "TaskbarBadges", "TaskbarFlashing"];
 /// The value in it that has Explorer leave the ending off the names of files.
 const HIDE_EXTENSIONS: &str = "HideFileExt";
 /// Where Explorer takes the icons it draws from in place of its own, for every account.
@@ -41,7 +43,10 @@ pub enum Tweak {
     NightLight,
     DarkMode,
     ShortcutArrows,
-    SearchLabel,
+    /// How the taskbar of Windows 11 looks, all at once. The Widgets button goes with Widgets on the Apps tab, as
+    /// Windows keeps its value from other programs, and so it does what is pinned.
+    Taskbar,
+    /// Windows 10 has only this one of it.
     TaskView,
     StickyKeys,
     /// Only in the developer build, as most people get by without them.
@@ -59,7 +64,7 @@ impl Tweak {
         Tweak::NightLight,
         Tweak::DarkMode,
         Tweak::ShortcutArrows,
-        Tweak::SearchLabel,
+        Tweak::Taskbar,
         Tweak::TaskView,
         Tweak::StickyKeys,
         Tweak::FileExtensions,
@@ -76,7 +81,7 @@ impl Tweak {
             Tweak::NightLight => "night-light",
             Tweak::DarkMode => "dark-mode",
             Tweak::ShortcutArrows => "shortcut-arrows",
-            Tweak::SearchLabel => "search-label",
+            Tweak::Taskbar => "taskbar",
             Tweak::TaskView => "task-view",
             Tweak::StickyKeys => "sticky-keys",
             Tweak::FileExtensions => "file-extensions",
@@ -94,7 +99,7 @@ impl Tweak {
             Tweak::NightLight => "Night light",
             Tweak::DarkMode => "Dark mode",
             Tweak::ShortcutArrows => "Shortcut arrows",
-            Tweak::SearchLabel => "Search on the taskbar",
+            Tweak::Taskbar => "Taskbar",
             Tweak::TaskView => "Task view button",
             Tweak::StickyKeys => "Sticky Keys shortcut",
             Tweak::FileExtensions => "File extensions",
@@ -115,7 +120,10 @@ impl Tweak {
             }
             Tweak::DarkMode => "Windows and apps in dark colors.",
             Tweak::ShortcutArrows => "Off shortcut icons for every account, after signing in again.",
-            Tweak::SearchLabel => "An icon with its label instead of the wide box.",
+            Tweak::Taskbar => {
+                "Icons in the middle, one for each app, on every display. They can flash and show numbers. Search is \
+                 an icon with its label, and the Task view button is gone."
+            }
             Tweak::TaskView => "Off the taskbar. Windows key+Tab does the same.",
             Tweak::StickyKeys => "Pressing Shift five times, as in games, no longer asks to turn on Sticky Keys.",
             Tweak::FileExtensions => "Full names in File Explorer, such as main.rs. An open folder may need F5.",
@@ -144,7 +152,7 @@ impl Tweak {
             Tweak::NightLight => "Turned on Night light's schedule",
             Tweak::DarkMode => "Turned on dark mode",
             Tweak::ShortcutArrows => "Hid the arrows on shortcuts",
-            Tweak::SearchLabel => "Changed the search on the taskbar",
+            Tweak::Taskbar => "Changed the taskbar",
             Tweak::TaskView => "Hid the Task view button",
             Tweak::StickyKeys => "Turned off the shortcut for Sticky Keys",
             Tweak::FileExtensions => "Turned on file extensions",
@@ -161,7 +169,8 @@ impl Tweak {
         match self {
             Tweak::NightLight | Tweak::DarkMode | Tweak::FileExtensions => "Turn on",
             Tweak::StickyKeys | Tweak::DeliveryOptimization | Tweak::Store | Tweak::NvidiaRewards => "Turn off",
-            Tweak::SearchLabel | Tweak::Firefox | Tweak::Steam => "Change",
+            Tweak::Firefox | Tweak::Steam => "Change",
+            Tweak::Taskbar => "Apply",
             Tweak::UblockOrigin => "Open",
             Tweak::ShortcutArrows | Tweak::TaskView => "Hide",
         }
@@ -187,8 +196,20 @@ impl Tweak {
             | Tweak::Store
             | Tweak::NvidiaRewards
             | Tweak::Steam => &[],
-            // 0 hides search, 1 shows its icon, 2 the box, and 3 the icon with its label.
-            Tweak::SearchLabel => &[(SEARCH, "SearchboxTaskbarMode", 3)],
+            Tweak::Taskbar => &[
+                // 0 hides search, 1 shows its icon, 2 the box, and 3 the icon with its label.
+                (SEARCH, "SearchboxTaskbarMode", 3),
+                (ADVANCED, "ShowTaskViewButton", 0),
+                // 0 is left, 1 the middle.
+                (ADVANCED, "TaskbarAl", 1),
+                // 0 always combines the windows of an app, 1 once the taskbar is full, and 2 never. The second one is
+                // for the other displays.
+                (ADVANCED, "TaskbarGlomLevel", 0),
+                (ADVANCED, "MMTaskbarGlomLevel", 0),
+                (ADVANCED, "MMTaskbarEnabled", 1),
+                (ADVANCED, "TaskbarBadges", 1),
+                (ADVANCED, "TaskbarFlashing", 1),
+            ],
             Tweak::TaskView => &[(ADVANCED, "ShowTaskViewButton", 0)],
             Tweak::FileExtensions => &[(ADVANCED, HIDE_EXTENSIONS, 0)],
         }
@@ -211,7 +232,7 @@ impl Tweak {
             Tweak::Store => store::all_off(),
             Tweak::NvidiaRewards => nvidia::rewards_off(),
             Tweak::Steam => Some(steam::is_set()),
-            Tweak::DarkMode | Tweak::SearchLabel | Tweak::TaskView | Tweak::FileExtensions => {
+            Tweak::DarkMode | Tweak::Taskbar | Tweak::TaskView | Tweak::FileExtensions => {
                 Some(is_set_under(self.values(), ""))
             }
         }
@@ -265,7 +286,7 @@ impl Tweak {
                 let set = sticky_keys::without_shortcut().ok_or("Windows doesn't say how it is set now.")?;
                 self.write(&[set])
             }
-            Tweak::DarkMode | Tweak::SearchLabel | Tweak::TaskView | Tweak::FileExtensions => {
+            Tweak::DarkMode | Tweak::Taskbar | Tweak::TaskView | Tweak::FileExtensions => {
                 self.write(&sets_under(self.values(), ""))
             }
         }
@@ -313,7 +334,7 @@ pub fn announce_values<'a>(values: impl Iterator<Item = (&'a str, &'a str)>) {
         colors |= key == PERSONALIZE;
         keyboard |= key == sticky_keys::KEY;
         names |= key == ADVANCED && name == HIDE_EXTENSIONS;
-        taskbar |= key == SEARCH || key == ADVANCED || key == taskbar::DEVELOPER;
+        taskbar |= key == SEARCH || key == ADVANCED;
     }
     if names {
         announce_file_types();
@@ -368,11 +389,20 @@ fn under(root: &str, key: &str) -> String {
 }
 
 fn is_set_under(values: &[(&str, &str, u32)], root: &str) -> bool {
-    values.iter().all(|&(key, name, data)| system::reg_dword(Hive::CurrentUser, &under(root, key), name) == Some(data))
+    sets_under(values, root).is_empty()
 }
 
+/// What is left to write. What is right already isn't touched.
 fn sets_under(values: &[(&str, &str, u32)], root: &str) -> Vec<Set> {
-    values.iter().map(|&(key, name, data)| Set::dword(&under(root, key), name, data)).collect()
+    let is_right = |key: &str, name: &str, data| match system::reg_dword(Hive::CurrentUser, key, name) {
+        Some(now) => now == data,
+        None => RIGHT_AT_FIRST.contains(&name),
+    };
+    let left = |&(key, name, data): &(&str, &str, u32)| {
+        let key = under(root, key);
+        (!is_right(&key, name, data)).then(|| Set::dword(&key, name, data))
+    };
+    values.iter().filter_map(left).collect()
 }
 
 /// Tells every window that a variable of this account changed.
@@ -532,8 +562,6 @@ pub struct Found {
     pub microphones: Vec<Device>,
     /// Where the user's files are, if they could be on another drive.
     pub folders: Option<Whereabouts>,
-    /// How the taskbar behaves, where the page can change that.
-    pub taskbar: Vec<(Behavior, bool)>,
 }
 
 impl Found {
@@ -698,8 +726,7 @@ impl Found {
             // Themes, Desktop icon settings
             tweak(Tweak::ShortcutArrows),
             // Taskbar
-            (!self.taskbar.is_empty()).then(|| Setting::Taskbar(self.taskbar.clone())),
-            tweak(Tweak::SearchLabel),
+            tweak(Tweak::Taskbar),
             tweak(Tweak::TaskView),
             // Accessibility > Keyboard
             tweak(Tweak::StickyKeys),
@@ -805,12 +832,15 @@ pub fn install_command(packages: &[String]) -> String {
 
 /// Looks at the PC. Takes some milliseconds, and wakes no drive.
 pub fn look() -> Found {
-    // Windows 10 has no label beside the search icon.
     let windows_11 = system::windows_build().is_some_and(|build| build >= system::WINDOWS_11);
     let tweaks = Tweak::ALL
         .into_iter()
-        .filter(|tweak| windows_11 || *tweak != Tweak::SearchLabel)
-        .filter(|tweak| cleanup::DEVELOPER || *tweak != Tweak::FileExtensions)
+        .filter(|tweak| match tweak {
+            Tweak::Taskbar => windows_11,
+            Tweak::TaskView => !windows_11,
+            Tweak::FileExtensions => cleanup::DEVELOPER,
+            _ => true,
+        })
         .filter_map(|tweak| Some((tweak, tweak.is_set()?)))
         .collect();
     let mut graphics: Vec<Vendor> =
@@ -827,9 +857,7 @@ pub fn look() -> Found {
         Some(id) if id.contains("Intel") => Some(Vendor::Intel),
         _ => None,
     };
-    let displays = display::displays();
     Found {
-        taskbar: taskbar::look(displays.len()),
         tweaks,
         programs: apps::installed_names(),
         packages: apps::installed_families(),
@@ -838,7 +866,7 @@ pub fn look() -> Found {
         devices: devices::present_ids().unwrap_or_default(),
         language: ui_language(),
         vendor_apps,
-        displays,
+        displays: display::displays(),
         speakers: sound::devices(Kind::Speakers),
         microphones: sound::devices(Kind::Microphones),
         folders: folders::look(),
@@ -885,8 +913,6 @@ pub enum Setting {
     Sound(Kind, Vec<Device>),
     RefreshRate(Vec<Display>),
     Folders(Whereabouts),
-    /// A matter of taste, so the page only asks.
-    Taskbar(Vec<(Behavior, bool)>),
 }
 
 impl Setting {
@@ -898,7 +924,6 @@ impl Setting {
             Setting::Sound(Kind::Microphones, _) => "main-microphone",
             Setting::RefreshRate(_) => "refresh-rate",
             Setting::Folders(_) => FOLDERS,
-            Setting::Taskbar(_) => TASKBAR,
         }
     }
 
@@ -906,7 +931,7 @@ impl Setting {
     pub fn is_done(&self, ticked: &BTreeSet<String>) -> bool {
         match self {
             Setting::Made(_, made) => *made,
-            Setting::ByHand(_) | Setting::Taskbar(_) => ticked.contains(self.key()),
+            Setting::ByHand(_) => ticked.contains(self.key()),
             // With only one there is nothing to choose.
             Setting::Sound(_, devices) => devices.len() == 1 || ticked.contains(self.key()),
             Setting::RefreshRate(displays) => displays.iter().all(Display::is_at_best),
@@ -918,8 +943,6 @@ impl Setting {
 
 /// What the drive for the user's files is ticked off under.
 pub const FOLDERS: &str = "folders";
-/// What the taskbar is ticked off under, once the user said how they like it.
-pub const TASKBAR: &str = "taskbar";
 
 /// The rate each monitor runs at, such as 'LG ULTRAGEAR at 144 Hz', or what those not at their best could do.
 pub fn rates_now(displays: &[Display]) -> String {
@@ -955,10 +978,11 @@ mod tests {
 
     #[test]
     fn settings_are_written_and_read_back_as_settings_writes_them() {
-        let root = system::TestKey::new("setup");
+        let key = system::TestKey::new("setup");
         let dir = crate::state::tests::temp_dir("setup");
         let journal = changes::Journal(dir.join("changes.json"));
         for tweak in Tweak::ALL.into_iter().filter(|tweak| !tweak.values().is_empty()) {
+            let root = under(&key, tweak.key());
             let set = || {
                 assert!(!is_set_under(tweak.values(), &root), "{tweak:?} counted as set before it was");
                 changes::all(journal.set(tweak.done(), tweak.note(), &sets_under(tweak.values(), &root))).unwrap();
@@ -969,8 +993,27 @@ mod tests {
             set();
         }
         // One value of two is not enough for dark mode.
+        let root = under(&key, Tweak::DarkMode.key());
         system::create_reg_dword(Hive::CurrentUser, &under(&root, PERSONALIZE), "SystemUsesLightTheme", 1).unwrap();
         assert!(!is_set_under(Tweak::DarkMode.values(), &root));
+    }
+
+    #[test]
+    fn the_taskbar_is_changed_only_where_it_differs() {
+        let root = system::TestKey::new("taskbar");
+        let left =
+            || -> Vec<String> { sets_under(Tweak::Taskbar.values(), &root).into_iter().map(|set| set.value).collect() };
+        // On a new PC, all but these two are as they should be, though Windows has no value for them yet.
+        assert_eq!(left(), ["SearchboxTaskbarMode", "ShowTaskViewButton"]);
+        // On the left, and combined only once the taskbar is full.
+        let write =
+            |key, name, data| system::create_reg_dword(Hive::CurrentUser, &under(&root, key), name, data).unwrap();
+        write(SEARCH, "SearchboxTaskbarMode", 3);
+        write(ADVANCED, "ShowTaskViewButton", 0);
+        write(ADVANCED, "TaskbarAl", 0);
+        write(ADVANCED, "TaskbarGlomLevel", 1);
+        write(ADVANCED, "TaskbarBadges", 1);
+        assert_eq!(left(), ["TaskbarAl", "TaskbarGlomLevel"]);
     }
 
     #[test]
@@ -1128,11 +1171,10 @@ mod tests {
         found.tweaks = vec![
             (Tweak::DarkMode, true),
             (Tweak::ShortcutArrows, false),
-            (Tweak::TaskView, false),
+            (Tweak::Taskbar, false),
             (Tweak::StickyKeys, true),
         ];
         let keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
-        // Without the search label, which Windows 10 doesn't have.
         assert_eq!(
             keys,
             [
@@ -1140,7 +1182,7 @@ mod tests {
                 "network",
                 "dark-mode",
                 "shortcut-arrows",
-                "task-view",
+                "taskbar",
                 "sticky-keys",
                 "delivery-optimization"
             ]
@@ -1158,13 +1200,6 @@ mod tests {
         found.microphones = found.speakers.clone();
         let keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
         assert_eq!(keys[..5], ["night-light", "refresh-rate", "main-speakers", "main-microphone", "network"]);
-        // What is a matter of taste is asked before the taskbar's own settings, until the user has said.
-        found.taskbar = vec![(Behavior::Left, false)];
-        let windows = found.windows();
-        let place = windows.iter().position(|setting| setting.key() == TASKBAR).unwrap();
-        assert_eq!(windows[place + 1].key(), "task-view");
-        assert!(!windows[place].is_done(&BTreeSet::new()));
-        assert!(windows[place].is_done(&BTreeSet::from([TASKBAR.to_owned()])));
         // The normal build never finds this one.
         found.tweaks.push((Tweak::FileExtensions, false));
         assert_eq!(found.windows()[4], Setting::Made(Tweak::FileExtensions, false));
