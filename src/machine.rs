@@ -123,6 +123,27 @@ pub fn codes(message: &str) -> Vec<i64> {
     message.lines().filter_map(|line| line.trim().parse().ok()).collect()
 }
 
+/// Why the steps weren't all made.
+#[derive(Debug)]
+pub struct Failed {
+    /// For the user.
+    pub error: String,
+    /// The steps that certainly weren't made.
+    pub refused: Vec<Step>,
+}
+
+/// The steps the script certainly didn't make. One it wrote no code for may have been made.
+fn refused(ran: &Result<Ran, String>, steps: &[&Step]) -> Vec<Step> {
+    let all = || steps.iter().copied().cloned().collect();
+    match ran {
+        Ok(Ran::Done(_, message)) => {
+            steps.iter().zip(codes(message)).filter(|(_, code)| *code != 0).map(|(step, _)| (*step).clone()).collect()
+        }
+        Ok(Ran::TimedOut(_)) => Vec::new(),
+        Ok(Ran::Cancelled) | Err(_) => all(),
+    }
+}
+
 /// Whether every one of `count` calls went well, from the lines the script wrote.
 pub fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
     let message = match ran {
@@ -145,16 +166,18 @@ pub fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
 
 /// Brings the steps about as administrator, or with `back` undoes them. In a sandbox it only writes down what they
 /// would have done.
-pub fn apply(steps: &[&Step], back: bool) -> Result<(), String> {
+pub fn apply(steps: &[&Step], back: bool) -> Result<(), Failed> {
+    let some = |error: String| Failed { error, refused: Vec::new() };
+    let none = |error: String| Failed { error, refused: steps.iter().copied().cloned().collect() };
     let rule = |step: &&Step| matches!(step, Step::Firewall { .. });
     let (rules, steps): (Vec<&Step>, Vec<&Step>) = steps.iter().copied().partition(rule);
-    let calls: Vec<Value> = steps.iter().map(|step| call(step, back)).collect::<Result<_, _>>()?;
+    let calls: Vec<Value> = steps.iter().map(|step| call(step, back)).collect::<Result<_, _>>().map_err(none)?;
     if !rules.is_empty() {
         let rules = rules.iter().filter_map(|step| match step {
             Step::Firewall { id, rule } => Some((id.as_str(), rule.as_str())),
             _ => None,
         });
-        firewall::apply(&rules.collect::<Vec<_>>(), back)?;
+        firewall::apply(&rules.collect::<Vec<_>>(), back).map_err(some)?;
     }
     if calls.is_empty() {
         return Ok(());
@@ -164,16 +187,18 @@ pub fn apply(steps: &[&Step], back: bool) -> Result<(), String> {
         return Ok(());
     }
     let count = calls.len();
-    finished(run("change", Duration::from_secs(120), calls), count)?;
+    let ran = run("change", Duration::from_secs(120), calls);
+    let refused = refused(&ran, &steps);
+    finished(ran, count).map_err(|error| Failed { error, refused })?;
     // An organization's policy goes before what was set here.
     let kept = |step: &&Step| match step {
         Step::Downloads { before, after } => delivery::stays_other_than(if back { *before } else { *after }),
         _ => false,
     };
     if steps.iter().any(kept) {
-        return Err(
-            "Windows took the setting but goes on as before. An organization may be in charge of it.".to_owned()
-        );
+        return Err(some(
+            "Windows took the setting but goes on as before. An organization may be in charge of it.".to_owned(),
+        ));
     }
     Ok(())
 }
@@ -224,6 +249,17 @@ mod tests {
         let back = calls(true);
         assert_eq!(back[0], call("S", &["PcaSvc", "delayed-auto", "start"]));
         assert_eq!(back[1], call("T", &[task, "/ENABLE"]));
+    }
+
+    #[test]
+    fn what_windows_refused_is_known() {
+        let [service, task] = steps();
+        let refused = |ran| refused(&ran, &[&service, &task]);
+        assert_eq!(refused(Ok(Ran::Done(0, "0\r\n1\r\n".to_owned()))), std::slice::from_ref(&task));
+        assert!(refused(Ok(Ran::Done(0, "0\r\n".to_owned()))).is_empty(), "the script may have ended in the middle");
+        assert!(refused(Ok(Ran::TimedOut(String::new()))).is_empty());
+        assert_eq!(refused(Ok(Ran::Cancelled)), steps());
+        assert_eq!(refused(Err("no".to_owned())), steps());
     }
 
     #[test]

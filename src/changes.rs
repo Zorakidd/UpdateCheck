@@ -612,7 +612,10 @@ impl Journal {
             .begin(&title, &detail, steps.clone(), None)
             .map_err(|error| format!("Nothing changed: the way back can't be written down. ({error})"))?;
         let admin: Vec<&Step> = steps.iter().filter(|step| machine::needs_admin(step)).collect();
-        let mut result = machine::apply(&admin, false);
+        let (mut result, refused) = match machine::apply(&admin, false) {
+            Ok(()) => (Ok(()), Vec::new()),
+            Err(failed) => (Err(failed.error), failed.refused),
+        };
         if result.is_ok() {
             for step in &steps {
                 if let Err(error) = make(step, false) {
@@ -627,10 +630,8 @@ impl Journal {
         if error == machine::STILL_RUNNING {
             return Err(error);
         }
-        // These don't show before a restart, but without rights none was made.
-        if error == machine::NO_RIGHTS {
-            steps.retain(|step| !matches!(step, Step::Tweak { .. }));
-        }
+        // Some don't show before a restart, so what is there now doesn't tell that these weren't made.
+        steps.retain(|step| !refused.contains(step));
         if !self.keep_what_changed(id, &steps, says) {
             return Err(error);
         }
@@ -696,7 +697,7 @@ impl Journal {
         }
         // First what Windows may refuse, so a "no" there leaves the whole change as it was.
         let admin: Vec<&Step> = standing.iter().copied().filter(|step| machine::needs_admin(step)).collect();
-        machine::apply(&admin, true)?;
+        machine::apply(&admin, true).map_err(|failed| failed.error)?;
         let (mut back, mut failed, mut notes) = (Vec::new(), None, Vec::new());
         for step in standing {
             match make(step, true) {
@@ -1087,6 +1088,21 @@ mod tests {
         assert_eq!(from_hex("0fF0"), Some(vec![0x0F, 0xF0]));
         assert_eq!(from_hex("0f0"), None);
         assert_eq!(from_hex("zz"), None);
+    }
+
+    #[test]
+    fn a_boot_option_that_wasnt_changed_isnt_on_the_list() {
+        let dir = temp_dir("changes-refused");
+        let journal = journal_in(&dir);
+        // One the app never changes, so it stops before Windows asks.
+        let step = Step::Tweak {
+            place: tweaks::Place::Boot("testsigning".to_owned()),
+            before: "yes".to_owned(),
+            after: "none".to_owned(),
+            at: state::local_now(),
+        };
+        assert!(journal.apply(vec![step], |_| (String::new(), String::new())).is_err());
+        assert!(journal.list().unwrap().is_empty());
     }
 
     #[test]
