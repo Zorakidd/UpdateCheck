@@ -804,7 +804,7 @@ const OPT_OUT: u32 = 1;
 /// The account's switches for ads, by key, value and the value that turns it off: the ones Win11Debloat turns
 /// off for suggestions, the ones that let Windows install the apps it promotes by itself, and the ones in
 /// Settings' Privacy & security > General and Search permissions. Settings writes the same values.
-const ADS: [(&str, &str, u32); 20] = [
+const ADS: [(&str, &str, u32); 22] = [
     // Installing the apps it promotes, such as games in Start, which can bring back the ones removed here.
     (CONTENT_DELIVERY, "SilentInstalledAppsEnabled", 0),
     (CONTENT_DELIVERY, "OemPreInstalledAppsEnabled", 0),
@@ -818,6 +818,9 @@ const ADS: [(&str, &str, u32); 20] = [
     // Tips, tricks and suggestions while using Windows.
     (CONTENT_DELIVERY, "SubscribedContent-338389Enabled", 0),
     (CONTENT_DELIVERY, "SoftLandingEnabled", 0),
+    // Fun facts, tips and tricks on the lock screen. Its picture stays.
+    (CONTENT_DELIVERY, "SubscribedContent-338387Enabled", 0),
+    (CONTENT_DELIVERY, "RotatingLockScreenOverlayEnabled", 0),
     // Suggested content in Settings.
     (CONTENT_DELIVERY, "SubscribedContent-338393Enabled", 0),
     (CONTENT_DELIVERY, "SubscribedContent-353694Enabled", 0),
