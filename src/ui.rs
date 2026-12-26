@@ -35,6 +35,7 @@ pub struct Palette {
     pub subtle_hover: Color32,
     pub selected: Color32,
     pub danger: Color32,
+    pub danger_text: Color32,
     pub danger_hover: Color32,
     pub danger_soft: Color32,
 }
@@ -61,6 +62,7 @@ pub const LIGHT: Palette = Palette {
     subtle_hover: hex(0xD1D5DB),
     selected: hex(0xFFFFFF),
     danger: hex(0xDC2626),
+    danger_text: hex(0xC81E1E),
     danger_hover: hex(0xB91C1C),
     danger_soft: hex(0xFEF2F2),
 };
@@ -83,6 +85,7 @@ pub const DARK: Palette = Palette {
     subtle_hover: hex(0x323741),
     selected: hex(0x3A3F48),
     danger: hex(0xEF4444),
+    danger_text: hex(0xF87171),
     danger_hover: hex(0xDC2626),
     danger_soft: hex(0x2A1416),
 };
@@ -635,6 +638,9 @@ mod tests {
                 assert!(contrast(p.muted, background) >= 4.5, "{:?} on {:?}", p.muted, background);
             }
             assert!(contrast(p.success_text, p.card) >= 4.5);
+            for behind in [p.card, p.bg, p.danger_soft] {
+                assert!(contrast(p.danger_text, behind) >= 4.5);
+            }
             for behind in [p.accent_tint, p.accent_soft] {
                 assert!(contrast(p.accent_text, behind) >= 4.5);
             }

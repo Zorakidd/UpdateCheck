@@ -38,7 +38,7 @@ use crate::services::Kind;
 use crate::state::{self, Now, State, Step};
 use crate::tidy::{self, Area};
 use crate::ui::{self, Look};
-use crate::{applog, apps, autostart, changes, folders, sound, system};
+use crate::{applog, apps, autostart, changes, folders, sound, support, system};
 
 use apps_tab::AppsPage;
 use changes_page::ChangesPage;
@@ -394,6 +394,8 @@ enum Dialog {
         body: String,
     },
     AskReminder,
+    /// That this version of Windows no longer gets updates, told once.
+    SupportEnded(support::Ended),
     RestoreDefaults,
     RemoveApps(Vec<apps::App>),
     UndoChange(Box<changes::Change>),
@@ -668,6 +670,11 @@ impl App {
         app.refresh_checks(false);
         if app.apps_shown() {
             app.start_scan();
+        }
+        if let Some(ended) = support::ended(state::local_now().date_naive())
+            && !app.state.notices_seen.contains(&ended.key())
+        {
+            app.push_dialog(Dialog::SupportEnded(ended));
         }
         // A test of a debug build opens a tab or page straight away, by its name, from UPDATE_CHECK_TAB="PC info"
         // or UPDATE_CHECK_TAB="Devices".
@@ -1124,6 +1131,13 @@ impl App {
             Dialog::Message { .. } => {}
             // Closing the question counts as "Not now", which is remembered like any answer.
             Dialog::AskReminder => self.set_autostart(answer == Some(0)),
+            Dialog::SupportEnded(ended) => {
+                self.state.notices_seen.insert(ended.key());
+                self.save();
+                if answer == Some(0) {
+                    self.actions.push(Action::OpenUrl(support::WINDOWS_UPDATE.to_owned()));
+                }
+            }
             Dialog::RestoreDefaults => {
                 if answer == Some(0) {
                     self.remember_for_undo("Restored the default steps".to_owned(), Vec::new());
@@ -1354,7 +1368,7 @@ impl App {
                     if index > 0 {
                         ui.add_space(10.0);
                     }
-                    let color = if point.warn { p.danger } else { p.muted };
+                    let color = if point.warn { p.danger_text } else { p.muted };
                     ui::text(ui, &point.label, ui::bold(12.0), color);
                     ui.add_space(1.0);
                     ui::text(ui, &point.text, ui::regular(13.0), p.text);
@@ -1691,6 +1705,12 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 ..Default::default()
             }
         }
+        Dialog::SupportEnded(ended) => DialogText {
+            title: ended.title(),
+            body: ended.text(),
+            buttons: vec![("Open Windows Update".to_owned(), Look::Primary), ("Close".to_owned(), Look::Secondary)],
+            ..Default::default()
+        },
         Dialog::Tidy { area, items, on } => {
             let (title, button) = tidy_page::question(*area, items, *on);
             let lasting = !on && items.iter().any(|item| item.preview.lasting);

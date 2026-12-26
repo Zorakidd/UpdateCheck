@@ -209,6 +209,10 @@ rest you tick off yourself.
 - *Is the BIOS up to date?* Nothing on the PC can tell, so the tab shows how old the BIOS is. **Find BIOS
   updates** opens Dell's, HP's or Lenovo's support site, which finds your PC's downloads by itself, Windows
   Update on a Surface, or else a web search for your model's BIOS.
+- *Does Windows still get updates?* Once Microsoft has ended them for your version of Windows 10 or 11 Home or
+  Pro, its name turns red, the tab says since when, and **Open Windows Update** leads to the newer version. The
+  app also tells you once when it starts, and never again for that version. A Windows 10 PC with the extended
+  security updates counts as supported until they end in October 2027.
 - A PC built from parts goes by its mainboard, also where whoever built it entered their company or
   anything else as the maker and model.
 - **Show connected devices** lists displays, keyboards and mice, audio, cameras, controllers, drives,

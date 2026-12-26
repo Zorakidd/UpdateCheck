@@ -331,7 +331,7 @@ impl App {
                     "Windows didn't get administrator rights, which resetting a drive needs.".to_owned(),
                     p.text,
                 ),
-                Err(error) => (COULD_NOT, error.clone(), p.danger),
+                Err(error) => (COULD_NOT, error.clone(), p.danger_text),
             };
             ui::text(ui, title, ui::bold(14.0), color);
             ui.add_space(2.0);
@@ -402,7 +402,7 @@ impl App {
             ui::text(ui, file_system.hint(), ui::regular(12.0), p.muted);
         } else {
             let text = format!("{} works only on drives up to 32 GB. Pick exFAT instead.", file_system.name());
-            ui::text(ui, text, ui::regular(12.0), p.danger);
+            ui::text(ui, text, ui::regular(12.0), p.danger_text);
         }
 
         ui::section(ui, "Name", 18.0);
@@ -429,7 +429,7 @@ impl App {
                 ui.add_space(6.0);
                 let text = "This looks like an external disk rather than a USB stick. If it holds backups, they are \
                             erased too.";
-                ui::text(ui, text, ui::regular(12.0), p.danger);
+                ui::text(ui, text, ui::regular(12.0), p.danger_text);
             }
             ui.add_space(12.0);
             let page = &mut self.usb;

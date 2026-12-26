@@ -306,7 +306,7 @@ impl App {
             }
             if page.missing_title {
                 ui.add_space(2.0);
-                ui::text(ui, "Give the step a title first.", ui::regular(12.0), p.danger);
+                ui::text(ui, "Give the step a title first.", ui::regular(12.0), p.danger_text);
             }
             ui.add_space(6.0);
             let detail = ui::text_field(ui, &mut page.detail, "What to check (optional)");

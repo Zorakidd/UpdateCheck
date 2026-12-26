@@ -21,6 +21,7 @@ use windows_sys::core::BOOL;
 
 use crate::graphics::{self, Adapter};
 use crate::hardware::{self, Disk, Memory, MemoryModule, Topology};
+use crate::support;
 use crate::system::{self, Hive, size};
 
 /// When a row is shown: in either view, only in the short one, or only with details turned on.
@@ -37,11 +38,17 @@ pub struct Row {
     /// Maybe running over several lines.
     pub value: String,
     pub show: Show,
+    /// Whether the value is in red, as something about it needs doing. The words of a row say what.
+    pub warns: bool,
 }
 
 impl Row {
     fn new(label: impl Into<String>, value: impl Into<String>, show: Show) -> Row {
-        Row { label: label.into(), value: value.into(), show }
+        Row { label: label.into(), value: value.into(), show, warns: false }
+    }
+
+    fn warns(self, warns: bool) -> Row {
+        Row { warns, ..self }
     }
 
     fn always(label: impl Into<String>, value: impl Into<String>) -> Row {
@@ -154,6 +161,8 @@ pub fn gather(updates: &str, today: NaiveDate) -> Vec<Section> {
     let build = text(&windows, "CurrentBuild");
     let ubr = system::reg_dword(Hive::LocalMachine, WINDOWS, "UBR");
     let install_date = system::reg_dword(Hive::LocalMachine, WINDOWS, "InstallDate");
+    let ended = support::ended(today);
+    let over = ended.is_some();
 
     let processor = system::reg_string(Hive::LocalMachine, PROCESSOR, "ProcessorNameString")
         .map(|name| collapse(&name))
@@ -195,16 +204,19 @@ pub fn gather(updates: &str, today: NaiveDate) -> Vec<Section> {
         Section::new("Memory", memory_details),
         Section::new("Graphics", graphics_details),
         Section::new("Drives", drive_details),
-        Section::new(
-            "Windows",
-            vec![
-                Row::always("Edition", windows_name(&text(&windows, "ProductName"), build.parse().unwrap_or(0))),
+        Section {
+            title: "Windows",
+            rows: vec![
+                Row::always("Edition", windows_name(&text(&windows, "ProductName"), build.parse().unwrap_or(0)))
+                    .warns(over),
                 Row::always(
                     "Version",
                     Some(text(&windows, "DisplayVersion"))
                         .filter(|v| !v.is_empty())
                         .unwrap_or_else(|| text(&windows, "ReleaseId")),
-                ),
+                )
+                .warns(over),
+                Row::always("Support", ended.map(|ended| ended.row()).unwrap_or_default()).warns(true),
                 Row::always(
                     "OS build",
                     match ubr {
@@ -217,7 +229,8 @@ pub fn gather(updates: &str, today: NaiveDate) -> Vec<Section> {
                 Row::always("System type", system_type()),
                 Row::always("Managed by", managed_by()),
             ],
-        ),
+            action: over.then(|| ("Open Windows Update", support::WINDOWS_UPDATE.to_owned())),
+        },
         Section {
             title: "Firmware",
             rows: vec![

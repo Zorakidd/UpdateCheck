@@ -149,11 +149,12 @@ fn info_row(ui: &mut Ui, row: &Row) {
     let width = ui.available_width();
     let painter = ui.painter().clone();
     let label = painter.layout(row.label.clone(), ui::regular(12.0), p.muted, LABEL_WIDTH - 10.0);
-    let value = painter.layout(row.value.clone(), ui::regular(13.0), p.text, (width - LABEL_WIDTH).max(80.0));
+    let color = if row.warns { p.danger_text } else { p.text };
+    let value = painter.layout(row.value.clone(), ui::regular(13.0), color, (width - LABEL_WIDTH).max(80.0));
     // The label sits a pixel lower, so both share a baseline.
     let height = value.size().y.max(label.size().y + 1.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}: {}", row.label, row.value)));
     painter.galley(pos2(rect.left(), rect.top() + 1.0), label, p.muted);
-    painter.galley(pos2(rect.left() + LABEL_WIDTH, rect.top()), value, p.text);
+    painter.galley(pos2(rect.left() + LABEL_WIDTH, rect.top()), value, color);
 }

@@ -162,6 +162,8 @@ pub struct State {
     pub winget_skipped: BTreeSet<String>,
     /// What the Set up page lists that the user ticked off by hand, by key.
     pub setup_done: BTreeSet<String>,
+    /// The notices shown only once that the user has seen, by key.
+    pub notices_seen: BTreeSet<String>,
 }
 
 impl Default for State {
@@ -184,6 +186,7 @@ impl Default for State {
             ignored_apps: BTreeSet::new(),
             winget_skipped: BTreeSet::new(),
             setup_done: BTreeSet::new(),
+            notices_seen: BTreeSet::new(),
         }
     }
 }
@@ -387,6 +390,7 @@ impl State {
             "ignored_apps": self.ignored_apps.iter().collect::<Vec<_>>(),
             "winget_skipped": self.winget_skipped.iter().collect::<Vec<_>>(),
             "setup_done": self.setup_done.iter().collect::<Vec<_>>(),
+            "notices_seen": self.notices_seen.iter().collect::<Vec<_>>(),
         })
     }
 
@@ -485,6 +489,7 @@ impl State {
             ignored_apps: strings("ignored_apps").unwrap_or_default().into_iter().collect(),
             winget_skipped: strings("winget_skipped").unwrap_or_default().into_iter().collect(),
             setup_done: strings("setup_done").unwrap_or_default().into_iter().collect(),
+            notices_seen: strings("notices_seen").unwrap_or_default().into_iter().collect(),
         };
         state.add_new_default_steps();
         state
@@ -766,6 +771,7 @@ pub mod tests {
         state.ignored_apps = ["Microsoft.BingWeather".to_owned(), "Microsoft OneDrive".to_owned()].into();
         state.winget_skipped = ["Epic Online Services 4.0.1 → 4.3.1".to_owned()].into();
         state.setup_done = ["night-light".to_owned(), "steam-settings".to_owned()].into();
+        state.notices_seen = ["windows-26100-2026-10-13".to_owned()].into();
         assert!(state.remember_waiting(|_| Some(["Mozilla Firefox 145.0.1 → 146.0".to_owned()].into())));
 
         save(&state, &path).unwrap();

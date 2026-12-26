@@ -40,6 +40,7 @@ mod state;
 mod steam;
 mod sticky_keys;
 mod store;
+mod support;
 mod system;
 mod temp_files;
 mod tidy;

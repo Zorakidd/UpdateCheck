@@ -151,7 +151,7 @@ impl App {
             Some(Err(error)) => {
                 ui::card(p).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui::text(ui, "Couldn't list the devices", ui::bold(14.0), p.danger);
+                    ui::text(ui, "Couldn't list the devices", ui::bold(14.0), p.danger_text);
                     ui.add_space(2.0);
                     ui::text(ui, error, ui::regular(12.0), p.muted);
                 });
@@ -225,8 +225,10 @@ fn device_row(ui: &mut Ui, device: &Device, place: usize, copied: bool) -> bool 
     let beside = button.x + connection.as_ref().map_or(0.0, |text| text.size().x + 16.0) + 16.0;
     let text_width = (width - beside).max(80.0);
     let name = painter.layout(device.name.clone(), ui::regular(13.0), p.text, text_width);
-    let problem =
-        device.problem.as_ref().map(|problem| painter.layout(problem.clone(), ui::regular(12.0), p.danger, text_width));
+    let problem = device
+        .problem
+        .as_ref()
+        .map(|problem| painter.layout(problem.clone(), ui::regular(12.0), p.danger_text, text_width));
     let text_height = name.size().y + problem.as_ref().map_or(0.0, |text| 2.0 + text.size().y);
     let (rect, response) = ui.allocate_exact_size(vec2(width, text_height.max(button.y)), Sense::hover());
     response.widget_info(|| {
@@ -241,7 +243,7 @@ fn device_row(ui: &mut Ui, device: &Device, place: usize, copied: bool) -> bool 
     let name_height = name.size().y;
     painter.galley(pos2(rect.left(), text_top), name, p.text);
     if let Some(problem) = problem {
-        painter.galley(pos2(rect.left(), text_top + name_height + 2.0), problem, p.danger);
+        painter.galley(pos2(rect.left(), text_top + name_height + 2.0), problem, p.danger_text);
     }
     let button_rect = Rect::from_min_size(pos2(rect.right() - button.x, rect.center().y - button.y / 2.0), button);
     if let Some(connection) = connection {
