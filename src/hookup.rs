@@ -85,20 +85,15 @@ impl Lanes {
     }
 }
 
-/// The lanes of the card's slot. Not for Intel, whose cards report the lanes inside of them.
+/// The lanes of the card's slot. Not for Intel's cards, nor for AMD's with a switch between the slot and the chip:
+/// their chip reports the lanes inside of the card, and Windows doesn't say how the switch is connected.
 pub fn lanes(card: &Adapter) -> Option<Lanes> {
-    let mut device = card.device;
     match card.vendor? {
         Vendor::Nvidia => {}
-        // AMD's chip is behind a switch on the card, and only the switch's outer end is in the slot.
-        Vendor::Amd => {
-            while let Some(outer) = parent(device).filter(|outer| vendor(*outer) == Some(Vendor::Amd)) {
-                device = outer;
-            }
-        }
-        Vendor::Intel => return None,
+        Vendor::Amd if parent(card.device).and_then(vendor) != Some(Vendor::Amd) => {}
+        Vendor::Amd | Vendor::Intel => return None,
     }
-    let read = |key| number(device, key).filter(|lanes| *lanes > 0);
+    let read = |key| number(card.device, key).filter(|lanes| *lanes > 0);
     Some(Lanes { used: read(&CURRENT_LANES)?, possible: read(&MOST_LANES)? })
 }
 
