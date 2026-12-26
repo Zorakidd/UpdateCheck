@@ -276,7 +276,10 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users on one PC each have their
   own. The task also runs on battery and catches up after sleep. Both are re-registered if the .exe moves. Windows
   starts the programs of the sign-in entries one after another and waits for each to be ready; the app says so right
-  away, so the others don't wait for its window or a download. Apps are only ever removed for the signed-in user; what new accounts get goes for the whole PC. Once Game Bar is gone, the
+  away, so the others don't wait for its window or a download. Apps are only ever removed for the signed-in user;
+  what new accounts get goes for the whole PC. On PCs with an AMD processor that needs Game Bar to run games on the
+  right cores (7900X3D, 7950X3D, 9900X3D, 9950X3D and the laptops' 7945HX3D and 9955HX3D), the app doesn't offer to
+  remove it. Once Game Bar is gone, the
   links `ms-gamebar`, `ms-gamebarservices` and `ms-gamingoverlay` under `HKCU\Software\Classes` open `systray.exe`,
   which ends at once, so that games don't ask for an app to open them with. The next look of the Apps tab after Game
   Bar is installed again takes that back. **Windows ads** sets `SilentInstalledAppsEnabled`,

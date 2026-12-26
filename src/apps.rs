@@ -49,9 +49,9 @@ const OFFICE_MOBILE: &str = "Retired. Keep it if you still open documents with i
 const PLAY: &str = "Keep it if you play it.";
 
 /// AMD's processors with the large cache on only one of their two groups of cores. Their driver learns from
-/// Game Bar that a game is running, and keeps it on the cores with the cache.
-const GAME_BAR_PROCESSORS: [&str; 4] = ["7900X3D", "7950X3D", "9900X3D", "9950X3D"];
-const GAME_BAR_NEEDED: &str = "Keep it if you play games. Your processor uses it to run them on the right cores.";
+/// Game Bar that a game is running, and keeps it on the cores with the cache. Of the last two, for laptops,
+/// that isn't known for sure.
+const GAME_BAR_PROCESSORS: [&str; 6] = ["7900X3D", "7950X3D", "9900X3D", "9950X3D", "7945HX3D", "9955HX3D"];
 
 pub const CATALOG: &[Known] = &[
     // Retired, or almost never used.
@@ -305,10 +305,10 @@ pub fn known(package: &str) -> Option<&'static Known> {
     })
 }
 
-/// Why someone might keep the app on a PC with this processor.
-fn note(known: &Known, processor: &str) -> &'static str {
+/// Whether a PC with this processor needs the app, so that it isn't offered there.
+fn is_needed(package: &str, processor: &str) -> bool {
     let needs_it = |word: &str| GAME_BAR_PROCESSORS.iter().any(|name| word.eq_ignore_ascii_case(name));
-    if is_game_bar(known.package) && processor.split_whitespace().any(needs_it) { GAME_BAR_NEEDED } else { known.note }
+    is_game_bar(package) && processor.split_whitespace().any(needs_it)
 }
 
 /// An app on the list that is installed for this account.
@@ -600,7 +600,9 @@ pub fn scan() -> Result<Scan, String> {
         let Ok(family) = id.FamilyName().map(|name| name.to_string()) else { continue };
         installed.push(family.clone());
         // Parts of Windows are signed by Windows itself and can't be removed for one account.
-        if package.SignatureKind().is_ok_and(|kind| kind == PackageSignatureKind::System) {
+        if is_needed(&name, &processor)
+            || package.SignatureKind().is_ok_and(|kind| kind == PackageSignatureKind::System)
+        {
             continue;
         }
         // One package per version or processor type the app is installed in, all of one family.
@@ -620,7 +622,7 @@ pub fn scan() -> Result<Scan, String> {
         };
         apps.push(App {
             name: display,
-            note: note(known, &processor).to_owned(),
+            note: known.note.to_owned(),
             recommended: known.recommended,
             package: name,
             merged: Vec::new(),
@@ -628,7 +630,9 @@ pub fn scan() -> Result<Scan, String> {
             removal: Removal::Packages(vec![family]),
         });
     }
-    add_new_accounts(&mut apps, provisioned::list(), &installed);
+    let mut kept = provisioned::list();
+    kept.retain(|package| !is_needed(&package.name, &processor));
+    add_new_accounts(&mut apps, kept, &installed);
     let mut resume_off = false;
     let startup = startup_apps::status();
     for switch in Switch::ALL {
@@ -1730,12 +1734,10 @@ mod tests {
     }
 
     #[test]
-    fn game_bar_says_so_when_the_processor_needs_it() {
-        let game_bar = GAME_BAR_PACKAGES.map(|package| known(package).unwrap());
-        let xbox = known("Microsoft.GamingApp").unwrap();
-        for processor in ["AMD Ryzen 9 7950X3D 16-Core Processor", "AMD Ryzen 9 9950X3D 16-Core Processor"] {
-            assert_eq!(game_bar.map(|known| note(known, processor)), [GAME_BAR_NEEDED; 2], "{processor}");
-            assert_eq!(note(xbox, processor), xbox.note);
+    fn game_bar_is_only_offered_when_the_processor_can_do_without_it() {
+        for processor in ["AMD Ryzen 9 7950X3D 16-Core Processor", "AMD Ryzen 9 9955HX3D 16-Core Processor"] {
+            assert_eq!(GAME_BAR_PACKAGES.map(|package| is_needed(package, processor)), [true; 2], "{processor}");
+            assert!(!is_needed("Microsoft.GamingApp", processor));
         }
         // Every core of a 7800X3D and a 9950X3D2 has the large cache.
         for processor in [
@@ -1744,7 +1746,7 @@ mod tests {
             "12th Gen Intel(R) Core(TM) i7-12700K",
             "",
         ] {
-            assert_eq!(game_bar.map(|known| note(known, processor)), game_bar.map(|known| known.note), "{processor}");
+            assert_eq!(GAME_BAR_PACKAGES.map(|package| is_needed(package, processor)), [false; 2], "{processor}");
         }
     }
 
