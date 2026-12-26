@@ -224,6 +224,30 @@ Don't turn off **Microsoft Compatibility Appraiser**. Windows Update uses its da
 - `PreventDeviceMetadataFromNetwork` (an HKLM policy) stops Windows from fetching makers' apps for connected devices.
 - The HKCU part of `Disable_Windows_Suggestions` is built in, as part of the entry "Windows ads" (see above).
 
+## Looked at: why start-up programs come late
+
+Read from the event log `Microsoft-Windows-Shell-Core/Operational` on a Windows 11 Pro 26H2 PC, for eight sign-ins in
+December 2026:
+
+- Windows is done with its own part of the sign-in after 1 to 3 seconds. The first program of the `Run` keys still only
+  starts after 14 to 22 seconds.
+- Then File Explorer starts the programs one after another: `HKLM`, `HKCU`, the Startup folder. It goes on with the next
+  one when the last one looks for input for the first time (`WaitForInputIdle`). A program that loads for 7 seconds
+  before that holds up everything behind it for 7 seconds.
+- Services and programs started by a scheduled task aren't part of that queue.
+
+Microsoft only says that the system
+[may delay these programs and promises no order](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys).
+The reason is [the first seconds on the desktop](https://devblogs.microsoft.com/oldnewthing/20160502-00/?p=93395): with
+everything starting at once, not even Start would open.
+
+The tweak that goes around for it sets `StartupDelayInMSec` and `WaitforIdleState` to 0 under
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize`. `explorer.exe` does contain both names. The app
+doesn't offer it: Microsoft documents neither value, the gain was only ever timed by people trying it, and on a slow PC
+the desktop would stutter instead. Turning off programs nobody needs at sign-in, as **Startup apps** does, shortens the
+queue without that; the first 14 to 22 seconds stay. Update Check itself says it is ready first thing when it starts and
+holds up the next program for about 0.1 seconds.
+
 ## Deliberately left out
 
 | What | Why |
