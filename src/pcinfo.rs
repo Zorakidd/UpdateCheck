@@ -164,9 +164,7 @@ pub fn gather(updates: &str, today: NaiveDate) -> Vec<Section> {
     let ended = support::ended(today);
     let over = ended.is_some();
 
-    let processor = system::reg_string(Hive::LocalMachine, PROCESSOR, "ProcessorNameString")
-        .map(|name| collapse(&name))
-        .unwrap_or_default();
+    let processor = processor();
     let topology = hardware::topology();
     let threads = hardware::threads();
     let installed = installed_memory();
@@ -607,6 +605,13 @@ fn values(key: &str, names: &[&'static str]) -> Values {
         .iter()
         .filter_map(|name| system::reg_string(Hive::LocalMachine, key, name).map(|value| (*name, value)))
         .collect()
+}
+
+/// The processor's name, or nothing where Windows doesn't know it.
+pub fn processor() -> String {
+    system::reg_string(Hive::LocalMachine, PROCESSOR, "ProcessorNameString")
+        .map(|name| collapse(&name))
+        .unwrap_or_default()
 }
 
 /// Text with its runs of spaces made single, as processor names come padded with them.

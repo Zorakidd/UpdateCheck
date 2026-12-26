@@ -135,6 +135,7 @@ Desktop programs, found by the start of their name. The name has to go on with a
   - The command runs `systray.exe`, a stub of Windows that ends at once and shows nothing.
   - `NoOpenWith` keeps Windows from offering to find an app.
   - It is for this account, needs no administrator rights and isn't a policy, so Settings shows no "managed by your organization".
+- Some AMD processors have the large cache on only one of their two groups of cores: 7900X3D, 7950X3D, 9900X3D and 9950X3D. AMD's driver learns from Game Bar that a game is running, and keeps it on those cores. On such a PC, the entry in the Apps tab says so. The laptop models built the same way, such as the 9955HX3D, aren't on the list, as nothing found says they need it.
 - When Game Bar is installed again, the scan takes the command away. Another app's command, for the account or the whole PC, stays.
 
 ## Built in: for the whole PC (one UAC prompt)
