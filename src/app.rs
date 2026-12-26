@@ -1731,9 +1731,9 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             };
             let body = format!(
                 "All files in {} move there, {} in all. Windows then saves new files there too.\n\nThe desktop and \
-                 Update Check's own folder stay where they are. If a program doesn't find a file afterwards, show it \
-                 the new place.\n\nUndo is under Settings\u{a0}>\u{a0}Changes and moves \
-                 everything back.",
+                 Update Check's own folder stay where they are. A program that remembers the old folder, such as a \
+                 browser or one that records videos, has to be shown the new one.\n\nUndo is under \
+                 Settings\u{a0}>\u{a0}Changes and moves everything back.",
                 folders::names(&offer.places),
                 system::size(offer.size)
             );

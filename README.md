@@ -175,7 +175,8 @@ rest you tick off yourself.
   Nothing changes before that. With a mixer that has a channel for each, leave them as they are.
   With a second drive in the PC, your files don't have to be on the one with Windows. **Choose** lists the drives
   with their free space, and **Move files** moves Documents, Downloads, Music, Pictures and Videos there, with
-  everything in them. Windows and most programs save there from then on. Every file is copied first and deleted at the
+  everything in them. Windows and most programs save there from then on. A program that remembers the old folder, such
+  as a browser or one that records videos, has to be shown the new one. Every file is copied first and deleted at the
   old place only once all are there, so nothing is lost if you cancel or something goes wrong. The desktop, folders in
   OneDrive or at a place you chose yourself, and Update Check's own folder stay where they are. USB drives aren't
   offered, as your files would be gone whenever one is unplugged. Undo moves everything back.
