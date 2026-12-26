@@ -12,17 +12,17 @@ Windows 11 that uses it.
 |---|---|---|
 | Boot option `useplatformclock` | not set | Forces the slow HPET clock. [AnandTech][hpet] measured 238 instead of 289 frames per second with it in one game, on an i7-8700K. A Ryzen 7 1800X lost almost nothing. Microsoft calls the option [one for debugging][bcdedit] |
 | Boot options `disabledynamictick`, `useplatformtick` | not set | Also [for debugging][bcdedit]. The processor is woken by every tick, even with nothing to do |
-| `autotuninglevel` of TCP | `normal` | Without it a connection has [64 KB under way at most][autotuning]. With a server 10 ms away that is about 50 Mbit/s |
+| `autotuninglevel` of TCP | `normal` | Without it a connection has [64 KB under way at most][autotuning]. With a server 10 ms away that is about 50 Mbit/s. `experimental` stays, as it allows even more |
 | `PagingFiles`, if empty | Windows chooses | Without a page file [programs fail once the memory is promised away][pagefile]. A size of one's own stays |
 | `NetworkThrottlingIndex` | 10 | Limits the network while sound or video plays, [so that they don't stutter][throttle] |
-| `SystemResponsiveness` | 20 | The share of the processor kept for everything else. [Below 10, Windows takes 20 anyway][mmcss] |
+| `SystemResponsiveness` | 20 | The share of the processor kept for everything else. Below 10, and guides often say 0, [Windows takes 20 anyway][mmcss], so that stays |
 | `Tasks\Games`: `Priority`, `Scheduling Category` | 2, `Medium` | Only count for programs that [register as a game][mmcss] with this service |
-| `TcpAckFrequency`, `TcpDelAckTicks` | not set | Made for [programs that send small pieces over TCP][ack]. Many online games use UDP for what happens in the game, among them [VALORANT][valorant] |
-| `GlobalTimerResolutionRequests` | not set | Brings back the [timer of before Windows 10 2004][timer], where one program made it fast for all. It costs power |
+| `TcpAckFrequency`, `TcpDelAckTicks` | not set | Made for [programs that send small pieces over TCP][ack]. Many online games use UDP for what happens in the game, among them [VALORANT][valorant]. A `TcpAckFrequency` of 2 is [what Windows does by itself][frequency] and stays, as does 0, which counts as 2 |
+| `GlobalTimerResolutionRequests` | not set | Brings back the [timer of before Windows 10 2004][timer], where one program made it fast for all. It costs power. 0 is off and stays |
 | `Win32PrioritySeparation` | 2 | 24 and 38 stay as well: Windows' own window writes them |
 | `DisablePagingExecutive` | 0 | Keeps the core and the drivers in memory, even what isn't used |
-| `SvcHostSplitThresholdInKB` | 3670016 | Above 3.5 GB of memory services [run by themselves][svchost]. Guides raise it to have fewer processes |
-| `MouseDataQueueSize`, `KeyboardDataQueueSize` | 100 | The [number of inputs Windows can hold][queue], and 100 is what its own setup files write. A smaller number doesn't make them faster, it loses some |
+| `SvcHostSplitThresholdInKB` | 3670016 | Above 3.5 GB of memory services [run by themselves][svchost]. Guides raise it to have fewer processes. A lower number stays |
+| `MouseDataQueueSize`, `KeyboardDataQueueSize` | 100 | The [number of inputs Windows can hold][queue], and 100 is what its own setup files write. A smaller number doesn't make them faster, it loses some. A larger one stays |
 
 Frames were only measured for the first. For the rest there are no numbers, only what the setting does.
 
@@ -48,6 +48,7 @@ Windows was started, so a change shows after the next start.
 [throttle]: https://learn.microsoft.com/en-us/archive/blogs/markrussinovich/vista-multimedia-playback-and-network-throughput
 [mmcss]: https://learn.microsoft.com/en-us/windows/win32/procthread/multimedia-class-scheduler-service
 [ack]: https://learn.microsoft.com/en-us/troubleshoot/windows-server/networking/slow-performance-copy-data-tcp-server-sockets-api
+[frequency]: https://learn.microsoft.com/en-us/troubleshoot/windows-server/networking/registry-entry-control-tcp-acknowledgment-behavior
 [valorant]: https://support.riotgames.com/en-us/valorant/support-tools/how-to-set-up-port-forwarding
 [timer]: https://randomascii.wordpress.com/2020/10/04/windows-timer-resolution-the-great-rule-change/
 [svchost]: https://learn.microsoft.com/en-us/windows/application-management/svchost-service-refactoring

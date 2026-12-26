@@ -16,8 +16,8 @@ use crate::{applog, machine, sandbox, services, state};
 /// What Windows is started with, from the boot options. Anyone may read it, while bcdedit takes an administrator.
 const START_OPTIONS: &str = r"SYSTEM\CurrentControlSet\Control";
 const NONE: &str = "none";
-/// The words netsh has for the receive window.
-const RECEIVE_WINDOWS: [&str; 5] = ["disabled", "highlyrestricted", "restricted", "normal", "experimental"];
+/// The words netsh has for a receive window this app sets back, and for the one it sets.
+const RECEIVE_WINDOWS: [&str; 4] = ["disabled", "highlyrestricted", "restricted", "normal"];
 /// What the Apps tab says where something was found.
 pub const FOUND: &str = "Some settings aren't as Windows ships them. Old tuning guides change these.";
 const RESTART: &str = "Restart the PC for it to take effect.";
@@ -121,6 +121,8 @@ enum Right {
     Among(&'static [&'static str]),
     /// The second instead of the first. Anything else is someone's choice.
     InsteadOf(&'static str, &'static str),
+    /// This, which Windows ships with, instead of a number that does harm. Anything else is fine.
+    Unless(&'static str, fn(u32) -> bool),
 }
 
 impl Right {
@@ -129,6 +131,10 @@ impl Right {
         match self {
             Right::Among(fine) => (now != NONE && !fine.contains(&now)).then(|| fine[0]),
             Right::InsteadOf(wrong, right) => (now == *wrong).then_some(*right),
+            Right::Unless(right, harms) => {
+                let number = now.strip_prefix("dword ")?.parse().ok()?;
+                harms(number).then_some(*right)
+            }
         }
     }
 }
@@ -165,7 +171,8 @@ const TOPICS: [Topic; 11] = [
         name: "Limited downloads",
         gain: "Downloads can use the whole connection again, also from servers far away.",
         cost: "",
-        settings: &[("tcp receive window", Right::Among(&["normal"]))],
+        // The other one allows even more.
+        settings: &[("tcp receive window", Right::Among(&["normal", "experimental"]))],
     },
     Topic {
         id: "page-file",
@@ -189,7 +196,8 @@ const TOPICS: [Topic; 11] = [
             ),
             (
                 r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\SystemResponsiveness",
-                Right::Among(&["dword 20"]),
+                // Windows rounds down to tens, and takes 20 for what is below 10 or above 100.
+                Right::Unless("dword 20", |share| (10..=100).contains(&share) && share / 10 != 2),
             ),
             (
                 r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games\Priority",
@@ -207,7 +215,11 @@ const TOPICS: [Topic; 11] = [
         gain: "Windows answers several packets at once again, which is less work. Most online games never used this.",
         cost: "",
         settings: &[
-            (r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\*\TcpAckFrequency", Right::Among(&[NONE])),
+            (
+                r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\*\TcpAckFrequency",
+                // Windows' own number is 2, and it takes 0 for that.
+                Right::Among(&[NONE, "dword 2", "dword 0"]),
+            ),
             (r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\*\TcpDelAckTicks", Right::Among(&[NONE])),
         ],
     },
@@ -218,13 +230,14 @@ const TOPICS: [Topic; 11] = [
         cost: "",
         settings: &[(
             r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel\GlobalTimerResolutionRequests",
-            Right::Among(&[NONE]),
+            // The other one is off as well.
+            Right::Among(&[NONE, "dword 0"]),
         )],
     },
     Topic {
         id: "processor",
         name: "How programs share the processor",
-        gain: "The window in front is preferred the way Windows does it. No test shows that another value helps games.",
+        gain: "The window in front is preferred the way Windows does it. No test was found where another value helps games.",
         cost: "",
         settings: &[(
             r"SYSTEM\CurrentControlSet\Control\PriorityControl\Win32PrioritySeparation",
@@ -247,7 +260,10 @@ const TOPICS: [Topic; 11] = [
         name: "Services packed together",
         gain: "Services run by themselves again, so one that crashes doesn't take others with it.",
         cost: "Some memory, as there are more processes.",
-        settings: &[(r"SYSTEM\CurrentControlSet\Control\SvcHostSplitThresholdInKB", Right::Among(&["dword 3670016"]))],
+        settings: &[(
+            r"SYSTEM\CurrentControlSet\Control\SvcHostSplitThresholdInKB",
+            Right::Unless("dword 3670016", |memory| memory > 3_670_016),
+        )],
     },
     Topic {
         id: "input-queues",
@@ -255,10 +271,13 @@ const TOPICS: [Topic; 11] = [
         gain: "Windows can hold as much input as it was built for, so none gets lost when the PC is busy.",
         cost: "",
         settings: &[
-            (r"SYSTEM\CurrentControlSet\Services\mouclass\Parameters\MouseDataQueueSize", Right::Among(&["dword 100"])),
+            (
+                r"SYSTEM\CurrentControlSet\Services\mouclass\Parameters\MouseDataQueueSize",
+                Right::Unless("dword 100", |inputs| inputs < 100),
+            ),
             (
                 r"SYSTEM\CurrentControlSet\Services\kbdclass\Parameters\KeyboardDataQueueSize",
-                Right::Among(&["dword 100"]),
+                Right::Unless("dword 100", |inputs| inputs < 100),
             ),
         ],
     },
@@ -434,7 +453,7 @@ mod tests {
             .flat_map(|topic| topic.settings)
             .map(|(name, right)| match right {
                 Right::Among(fine) => (*name, fine[0]),
-                Right::InsteadOf(_, right) => (*name, *right),
+                Right::InsteadOf(_, right) | Right::Unless(right, _) => (*name, *right),
             })
             .collect();
         assert!(found(&shipped).is_empty());
@@ -455,6 +474,43 @@ mod tests {
         ];
         assert_eq!(found(&set), ["tick", "receive-window", "page-file", "media", "acknowledgments"]);
         assert!(found(&[(INTERFACE, "binary")]).is_empty(), "it couldn't be put back");
+    }
+
+    #[test]
+    fn a_number_that_does_no_harm_is_left_alone() {
+        let named = |end: &str| {
+            let mut names = TOPICS.iter().flat_map(|topic| topic.settings).map(|(name, _)| *name);
+            names.find(|name| name.ends_with(end)).unwrap()
+        };
+        let share = named("SystemResponsiveness");
+        let services = named("SvcHostSplitThresholdInKB");
+        let (mouse, keyboard) = (named("MouseDataQueueSize"), named("KeyboardDataQueueSize"));
+        for (name, value) in [
+            // Windows does the same with these as with its own.
+            (share, "dword 0"),
+            (share, "dword 9"),
+            (share, "dword 29"),
+            (share, "dword 101"),
+            (INTERFACE, "dword 2"),
+            (named("GlobalTimerResolutionRequests"), "dword 0"),
+            // Not what the topic is about.
+            (services, "dword 380000"),
+            (mouse, "dword 200"),
+            (keyboard, "text 20"),
+            ("tcp receive window", "experimental"),
+        ] {
+            assert!(found(&[(name, value)]).is_empty(), "{name}: {value}");
+        }
+        for (name, value, topic) in [
+            (share, "dword 10", "media"),
+            (share, "dword 30", "media"),
+            (share, "dword 100", "media"),
+            (services, "dword 67108864", "service-groups"),
+            (mouse, "dword 20", "input-queues"),
+            (keyboard, "dword 99", "input-queues"),
+        ] {
+            assert_eq!(found(&[(name, value)]), [topic], "{name}: {value}");
+        }
     }
 
     #[test]
