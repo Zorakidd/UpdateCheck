@@ -49,9 +49,9 @@ const OFFICE_MOBILE: &str = "Retired. Keep it if you still open documents with i
 const PLAY: &str = "Keep it if you play it.";
 
 /// AMD's processors with the large cache on only one of their two groups of cores. Their driver learns from
-/// Game Bar that a game is running, and keeps it on the cores with the cache. Of the last two, for laptops,
-/// that isn't known for sure.
-const GAME_BAR_PROCESSORS: [&str; 6] = ["7900X3D", "7950X3D", "9900X3D", "9950X3D", "7945HX3D", "9955HX3D"];
+/// Game Bar that a game is running, and keeps it on the cores with the cache. Of the last three, for laptops and
+/// company PCs, that isn't known for sure.
+const GAME_BAR_PROCESSORS: [&str; 7] = ["7900X3D", "7950X3D", "9900X3D", "9950X3D", "7945HX3D", "9955HX3D", "9965X3D"];
 
 pub const CATALOG: &[Known] = &[
     // Retired, or almost never used.
@@ -1736,7 +1736,11 @@ mod tests {
 
     #[test]
     fn game_bar_is_only_offered_when_the_processor_can_do_without_it() {
-        for processor in ["AMD Ryzen 9 7950X3D 16-Core Processor", "AMD Ryzen 9 9955HX3D 16-Core Processor"] {
+        for processor in [
+            "AMD Ryzen 9 7950X3D 16-Core Processor",
+            "AMD Ryzen 9 9955HX3D 16-Core Processor",
+            "AMD Ryzen 9 PRO 9965X3D 16-Core Processor",
+        ] {
             assert_eq!(GAME_BAR_PACKAGES.map(|package| is_needed(package, processor)), [true; 2], "{processor}");
             assert!(!is_needed("Microsoft.GamingApp", processor));
         }
@@ -1744,6 +1748,7 @@ mod tests {
         for processor in [
             "AMD Ryzen 7 7800X3D 8-Core Processor",
             "AMD Ryzen 9 9950X3D2 Dual Edition 16-Core Processor",
+            "AMD Ryzen 7 PRO 9755X3D 8-Core Processor",
             "12th Gen Intel(R) Core(TM) i7-12700K",
             "",
         ] {
