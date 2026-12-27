@@ -723,18 +723,7 @@ impl Journal {
             return Err(format!("Windows couldn't put everything back: {error}"));
         }
         applog::info("changes", format!("Undid {:?} of {}", change.title, change.at.format("%Y-%m-%d %H:%M")));
-        let mut text = match changed {
-            0 if !notes.is_empty() => format!("Undone. {}", notes.join(" ")),
-            0 if unread.is_empty() => "Undone. Everything is as it was before.".to_owned(),
-            0 => "Undone.".to_owned(),
-            1 => "Undone, except for 1 setting that was changed again since.".to_owned(),
-            _ => format!("Undone, except for {changed} settings that were changed again since."),
-        };
-        match unread.len() {
-            0 => {}
-            1 => text.push_str(" 1 setting can't be read right now and stays on the list."),
-            count => text.push_str(&format!(" {count} settings can't be read right now and stay on the list.")),
-        }
+        let text = undone(changed, &notes, unread.len());
         self.update(|changes| {
             if let Some(change) = changes.iter_mut().find(|change| change.id == id) {
                 if unread.is_empty() {
@@ -746,6 +735,26 @@ impl Journal {
         });
         Ok(text)
     }
+}
+
+/// What to say once a change is undone: how many settings were left alone because they were changed again since, what
+/// the user should know, and how many couldn't be read.
+fn undone(changed: usize, notes: &[String], unread: usize) -> String {
+    let mut text = match changed {
+        0 if notes.is_empty() && unread == 0 => "Undone. Everything is as it was before.".to_owned(),
+        0 => "Undone.".to_owned(),
+        1 => "Undone, except for 1 setting that was changed again since.".to_owned(),
+        _ => format!("Undone, except for {changed} settings that were changed again since."),
+    };
+    for note in notes {
+        text.push_str(&format!(" {note}"));
+    }
+    match unread {
+        0 => {}
+        1 => text.push_str(" 1 setting can't be read right now and stays on the list."),
+        _ => text.push_str(&format!(" {unread} settings can't be read right now and stay on the list.")),
+    }
+    text
 }
 
 /// What is there now instead of what the steps were to bring about, without the places that hold what they held
@@ -867,6 +876,18 @@ mod tests {
         assert_eq!(list[0].undo_state(), Undo::Unread);
         assert!(journal.undo(&list[0]).unwrap_err().contains("connect that first"));
         assert_eq!(journal.list().unwrap(), list);
+    }
+
+    #[test]
+    fn what_the_user_should_know_is_said_in_every_case() {
+        let restart = ["Restart the PC for it to take effect.".to_owned()];
+        assert_eq!(undone(0, &restart, 0), "Undone. Restart the PC for it to take effect.");
+        assert_eq!(
+            undone(1, &restart, 2),
+            "Undone, except for 1 setting that was changed again since. Restart the PC for it to take effect. 2 settings \
+             can't be read right now and stay on the list."
+        );
+        assert_eq!(undone(2, &[], 0), "Undone, except for 2 settings that were changed again since.");
     }
 
     #[test]
