@@ -82,7 +82,15 @@ impl Place {
 
     /// What is set there since a change made at `at` left it at `left`.
     pub fn now(&self, at: &state::Now, left: &str) -> Option<String> {
-        if self.shows_later(at) { Some(left.to_owned()) } else { self.read() }
+        if self.shows_later(at) {
+            return Some(left.to_owned());
+        }
+        // This app never leaves a value it couldn't tell, so someone else set that one.
+        let another = || match self {
+            Place::Value { key, name } => system::reg_data(Hive::LocalMachine, key, name).map(|_| "another".to_owned()),
+            Place::Boot(_) | Place::ReceiveWindow => None,
+        };
+        self.read().or_else(another)
     }
 
     /// Whether a change made then can't be seen before the next start.
@@ -602,6 +610,19 @@ mod tests {
         assert_eq!(place.now(&state::local_now(), NONE).as_deref(), Some(NONE));
         assert!(!place.shows_later(&(services::last_restart() - chrono::Duration::days(1))));
         assert!(!Place::ReceiveWindow.shows_later(&state::local_now()));
+    }
+
+    #[test]
+    fn a_value_of_another_kind_was_changed_since() {
+        let at = state::local_now();
+        let clock = |name: &str| Place::Value {
+            key: r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation".to_owned(),
+            name: name.to_owned(),
+        };
+        // The day winter time starts is in bytes.
+        assert_eq!(clock("StandardStart").read(), None);
+        assert_eq!(clock("StandardStart").now(&at, NONE).as_deref(), Some("another"));
+        assert_eq!(clock("not there").now(&at, "dword 1").as_deref(), Some(NONE));
     }
 
     #[test]
