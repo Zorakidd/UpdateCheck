@@ -41,16 +41,21 @@ const WINDOWS_10_END: (i32, u32, u32) = (2025, 10, 14);
 /// The last update of Windows 10 for everyone. A PC with a later one is enrolled for the extended updates.
 const WINDOWS_10_LAST_UPDATE: u32 = 6466;
 const EXTENDED_END: (i32, u32, u32) = (2027, 10, 12);
+/// One of the extended updates from about three months ago, and when it came. An enrolled PC without it no longer
+/// gets them, or hasn't been on for as long. Raised from time to time by the list on
+/// <https://learn.microsoft.com/en-us/windows/release-health/release-information>.
+const EXTENDED_RECENT: (u32, &str) = (7807, "October 2026");
 /// What a sandbox files another version under, as "Professional 26100 1", to see what the app says then.
 const PRETENDED: &str = "windows version";
 
-/// A version of Windows that no longer gets updates.
+/// A version of Windows that no longer gets updates, or a Windows 10 whose extended ones seem to have stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ended {
     build: u32,
     /// Such as "Windows 11, version 24H2".
     pub version: String,
-    /// The last day it got them. None for the versions of Windows 10 before the last, which ended earlier.
+    /// The last day it got them. None for the versions of Windows 10 before the last, which ended earlier, and for the
+    /// last while the extended updates are only missing here.
     on: Option<NaiveDate>,
     /// The day the extended updates for Windows 10 end, while the PC can still have them.
     extended: Option<NaiveDate>,
@@ -65,25 +70,49 @@ impl Ended {
         }
     }
 
+    /// Whether the PC was enrolled for the extended updates, but has none of the last months.
+    fn lapsed(&self) -> bool {
+        self.build == WINDOWS_10_LAST && self.on.is_none()
+    }
+
     /// For the PC info tab.
     pub fn row(&self) -> String {
+        if self.lapsed() {
+            return format!("No security update from {} or later, although this PC was enrolled.", EXTENDED_RECENT.1);
+        }
         let since = self.on.map(|on| format!("Ended {}. ", pcinfo::date_text(on))).unwrap_or_default();
         format!("{since}This version of Windows no longer gets security updates.")
     }
 
     pub fn title(&self) -> String {
+        if self.lapsed() {
+            return format!("{} hasn't been updated for months", self.version);
+        }
         format!("{} no longer gets updates", self.version)
     }
 
     /// What that means and what to do, in a few sentences.
     pub fn text(&self) -> String {
+        const ONCE: &str = "Update Check tells you this only once. PC info keeps showing it in red.";
+        if self.lapsed() {
+            let until = self.extended.map(|until| format!(" until {}", pcinfo::date_text(until))).unwrap_or_default();
+            return format!(
+                "This PC was enrolled for the extended security updates, but has none from {} or later. Microsoft can \
+                 stop them once nobody signs in with the Microsoft account used to enroll.\n\nLet Windows Update look \
+                 for updates. If the page says Enroll now, enrolling again brings them{until}.\n\n{ONCE}",
+                EXTENDED_RECENT.1
+            );
+        }
         let since = match self.on {
             Some(on) => format!("Microsoft ended them on {}.", pcinfo::date_text(on)),
             None => "Microsoft has ended them.".to_owned(),
         };
         let extended = self.extended.map(pcinfo::date_text);
         let way = match (self.build, extended) {
-            (22000.., _) => "Windows Update has a newer version for free. Your files and apps stay.".to_owned(),
+            (22000.., _) => {
+                "Windows Update has a newer version for free if this PC can run it. Your files and apps stay."
+                    .to_owned()
+            }
             (WINDOWS_10_LAST, Some(until)) => format!(
                 "Windows Update has Windows 11 for free if this PC can run it. If it can't, Enroll now on the same \
                  page brings security updates until {until}."
@@ -94,10 +123,7 @@ impl Ended {
             ),
             (_, None) => "Windows Update has Windows 11 for free if this PC can run it.".to_owned(),
         };
-        format!(
-            "{since} Security holes found since then stay open on this PC.\n\n{way}\n\nUpdate Check tells you this \
-             only once. PC info keeps showing it in red."
-        )
+        format!("{since} Security holes found since then stay open on this PC.\n\n{way}\n\n{ONCE}")
     }
 }
 
@@ -123,7 +149,9 @@ fn judge(edition: &str, build: u32, update: u32, today: NaiveDate) -> Option<End
     let extended = day(EXTENDED_END).filter(|end| today <= *end);
     let ended = match build {
         WINDOWS_10_LAST if update > WINDOWS_10_LAST_UPDATE => {
-            Ended { build, version: "Windows 10".to_owned(), on: Some(day(EXTENDED_END)?), extended: None }
+            let extended = extended.filter(|_| update < EXTENDED_RECENT.0);
+            let on = if extended.is_none() { Some(day(EXTENDED_END)?) } else { None };
+            Ended { build, version: "Windows 10".to_owned(), on, extended }
         }
         WINDOWS_10_LAST => Ended { build, version: "Windows 10".to_owned(), on: Some(day(WINDOWS_10_END)?), extended },
         WINDOWS_10_FIRST..WINDOWS_10_LAST => {
@@ -169,13 +197,27 @@ mod tests {
         let ended = judge("Core", 19045, 6466, today).unwrap();
         assert_eq!(ended.title(), "Windows 10 no longer gets updates");
         assert!(ended.text().contains("Oct 14, 2025") && ended.text().contains("Enroll now"));
-        assert_eq!(judge("Core", 19045, 6575, today), None);
+        assert_eq!(judge("Core", 19045, 7943, today), None);
         let later = judge("Core", 19045, 7000, on("2027-10-13")).unwrap();
         assert!(later.row().starts_with("Ended Oct 12, 2027.") && !later.text().contains("Enroll"));
         // It tells of the second end too, although it told of the first.
         assert_ne!(ended.key(), later.key());
         let old = judge("Professional", 18363, 1, today).unwrap();
         assert!(old.row().starts_with("This version") && old.text().contains("the last version of Windows 10"));
+    }
+
+    #[test]
+    fn extended_updates_that_stopped_are_noticed() {
+        let today = on("2026-12-28");
+        let lapsed = judge("Professional", 19045, 6575, today).unwrap();
+        assert_eq!(lapsed.title(), "Windows 10 hasn't been updated for months");
+        assert!(lapsed.row().contains("October 2026") && lapsed.text().contains("brings them until Oct 12, 2027"));
+        assert_eq!(judge("Professional", 19045, EXTENDED_RECENT.0, today), None);
+        // It is told of apart from both ends, and gives way to the second.
+        let never = judge("Professional", 19045, 6466, today).unwrap();
+        let over = judge("Professional", 19045, 6575, on("2027-10-13")).unwrap();
+        assert!(!never.lapsed() && !over.lapsed());
+        assert!(lapsed.key() != never.key() && lapsed.key() != over.key());
     }
 
     #[test]
