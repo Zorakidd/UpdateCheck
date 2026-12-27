@@ -60,6 +60,9 @@ so you see at a glance which steps matter this week.
    Not Program Files: the app replaces its own .exe when it updates itself, which it can't do there.
 3. **Start it.** The app isn't signed with a paid certificate, so Windows may say *Windows protected your
    PC* the first time. Click **More info**, then **Run anyway**.
+   On some PCs with Windows 11, mostly new ones, [Smart App Control](https://support.microsoft.com/en-us/topic/what-is-smart-app-control-285ea03d-fa88-4d56-882e-6698afdb7003)
+   is on. It blocks apps it doesn't know, has no **Run anyway** and can't make an exception for one app, so Update Check
+   may not run there.
 4. **Say yes to the weekly reminder,** and Update Check starts with Windows and comes back each week at the
    time you set. You can change the day and time, and switch the reminder off, at any time.
 
