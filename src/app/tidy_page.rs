@@ -392,6 +392,7 @@ pub(super) fn question(area: Area, items: &[Item], on: bool) -> (String, String)
             (format!("Remove the firewall rules of \u{201c}{}\u{201d}?", one.name), "Remove".to_owned())
         }
         (Area::Firewall, _) => (format!("Remove the firewall rules of {} programs?", items.len()), "Remove".to_owned()),
+        (Area::Tweaks, [one]) => (format!("Set back \u{201c}{}\u{201d}?", one.name), SET_BACK.to_owned()),
         (Area::Tweaks, _) => ("Set these settings back?".to_owned(), SET_BACK.to_owned()),
         (_, [one]) => (format!("Turn {word} \u{201c}{}\u{201d}?", one.name), format!("Turn {word}")),
         _ => (format!("Turn {word} {} things?", items.len()), format!("Turn {word}")),
