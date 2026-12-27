@@ -147,8 +147,8 @@ so you see at a glance which steps matter this week.
   and the way back, and marks in red what can't be undone. Virus protection, the firewall itself, security updates
   and drivers are never offered to be turned off.
 - **Set back** appears where an old guide for faster games left something that slows Windows down or does nothing, such
-  as a forced system clock or a limited receive window. It puts back what Windows ships with, and Undo brings the old
-  values back. [What it looks for and why](docs/tuning-leftovers.md).
+  as a forced system clock or a limited receive window. It puts back what Windows ships with, for every account and with
+  administrator rights, and Undo brings the old values back. [What it looks for and why](docs/tuning-leftovers.md).
 - **Changes**, in **Settings**, lists what you turned off, removed, cleaned up or changed in Windows with Update
   Check, with **Undo** for all that it can put back. If something else has changed the same setting since, Undo
   leaves it alone.
@@ -286,8 +286,9 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   versions yourself. The app then never contacts GitHub, and Settings says that your organization keeps it
   up to date.
 - **Rights.** The app runs without administrator rights. Check system files, Repair Windows, Clean up Windows,
-  Clear DNS cache, Reset a USB drive, the parts for the whole PC, the apps for new accounts, removing firewall rules,
-  hiding the shortcut arrows and turning off Delivery Optimization ask through UAC, as does OneDrive's own uninstaller.
+  Clear DNS cache, Reset a USB drive, Set back, the parts for the whole PC, the apps for new accounts, removing
+  firewall rules, hiding the shortcut arrows, turning off Delivery Optimization and Patch for Razer Synapse ask through
+  UAC, as does OneDrive's own uninstaller.
   The reminder is a per-user sign-in entry (`HKCU\...\Run`) and a per-user Task Scheduler task,
   `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users on one PC each have their
   own. The task also runs on battery and catches up after sleep. Both are re-registered if the .exe moves. Windows
