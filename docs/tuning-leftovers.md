@@ -12,7 +12,7 @@ Windows 11 that uses it.
 |---|---|---|
 | Boot option `useplatformclock` | not set | Forces the slow HPET clock. [AnandTech][hpet] measured 238 instead of 289 frames per second with it in one game, on an i7-8700K. A Ryzen 7 1800X lost almost nothing. Microsoft calls the option [one for debugging][bcdedit] |
 | Boot options `disabledynamictick`, `useplatformtick` | not set | Also [for debugging][bcdedit]. The processor is woken by every tick, even with nothing to do |
-| `autotuninglevel` of TCP | `normal` | Without it a connection has [64 KB under way at most][autotuning]. With a server 10 ms away that is about 50 Mbit/s. `experimental` stays, as it allows even more |
+| `autotuninglevel` of TCP | `normal` | With `disabled` a connection has [64 KB under way at most][autotuning]. With a server 10 ms away that is about 50 Mbit/s. `highlyrestricted` allows 256 KB and `restricted` 1 MB. `experimental` stays, as it allows even more than `normal` |
 | `PagingFiles`, if empty | Windows chooses | Without a page file [programs fail once the memory is promised away][pagefile]. A size of one's own stays |
 | `NetworkThrottlingIndex` | 10 | Limits the network while sound or video plays, [so that they don't stutter][throttle] |
 | `SystemResponsiveness` | 20 | The share of the processor kept for everything else. Below 10, and guides often say 0, [Windows takes 20 anyway][mmcss], so that stays |
