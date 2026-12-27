@@ -816,6 +816,10 @@ const CONTENT_DELIVERY: &str = r"Software\Microsoft\Windows\CurrentVersion\Conte
 const EXPLORER_ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 
 const SEARCH_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\SearchSettings";
+const PRIVACY: &str = r"Software\Microsoft\Windows\CurrentVersion\Privacy";
+/// Where Windows 10 and the first versions of Windows 11 keep the switch for offers and tips, there named Tailored
+/// experiences: 1 is on. Later ones keep a 2 there and go by `PersonalizedOffersEnabled`.
+const TAILORED: (&str, &str) = (PRIVACY, "TailoredExperiencesWithDiagnosticDataEnabled");
 /// What Windows reads the other way round: 1 is off.
 const OPT_OUT: u32 = 1;
 
@@ -856,7 +860,7 @@ const ADS: [(&str, &str, u32); 25] = [
     // The apps Windows promotes among the ones to share something with.
     (r"Software\Microsoft\Windows\CurrentVersion\CDP", "EnablePromotionalAppsForShare", 0),
     // Offers and tips from Microsoft, picked by how the PC is used.
-    (r"Software\Microsoft\Windows\CurrentVersion\Privacy", "PersonalizedOffersEnabled", 0),
+    (PRIVACY, "PersonalizedOffersEnabled", 0),
     // The advertising ID, which apps show personalized ads with.
     (r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0),
     // The language list websites may read to show locally relevant content.
@@ -872,14 +876,24 @@ fn ads_on() -> Option<bool> {
     if !system::reg_key_exists(Hive::CurrentUser, CONTENT_DELIVERY) {
         return None;
     }
-    Some(ADS.iter().any(|(key, value, off)| system::reg_dword(Hive::CurrentUser, key, value) != Some(*off)))
+    let on = |(key, value, off): &(&str, &str, u32)| system::reg_dword(Hive::CurrentUser, key, value) != Some(*off);
+    Some(tailored() == Some(1) || ADS.iter().any(on))
+}
+
+fn tailored() -> Option<u32> {
+    system::reg_dword(Hive::CurrentUser, TAILORED.0, TAILORED.1)
 }
 
 /// Turns all of the switches off, and goes on past one that fails. The error is the first one.
 fn turn_off_ads() -> io::Result<()> {
-    let sets = ADS.map(|(key, value, off)| Set::dword(key, value, off));
     let detail = "Ads, tips and suggested apps in Windows, for your account.";
-    changes::all(changes::journal().set("Turned off Windows ads", detail, &sets))
+    changes::all(changes::journal().set("Turned off Windows ads", detail, &ads_off(tailored())))
+}
+
+/// The values that turn them off, with the older switch only where it is on.
+fn ads_off(tailored: Option<u32>) -> Vec<Set> {
+    let older = (tailored == Some(1)).then(|| Set::dword(TAILORED.0, TAILORED.1, 0));
+    ADS.map(|(key, value, off)| Set::dword(key, value, off)).into_iter().chain(older).collect()
 }
 
 // Game Bar's links.
@@ -1998,6 +2012,16 @@ mod tests {
         values.dedup();
         assert_eq!(values.len(), ADS.len());
         assert!(ADS.iter().all(|(_, _, off)| [0, OPT_OUT].contains(off)));
+    }
+
+    #[test]
+    fn the_older_switch_for_offers_is_only_written_where_it_is_on() {
+        for tailored in [None, Some(0), Some(2)] {
+            assert_eq!(ads_off(tailored).len(), ADS.len(), "{tailored:?}");
+        }
+        let sets = ads_off(Some(1));
+        assert_eq!(sets.len(), ADS.len() + 1);
+        assert_eq!(sets.last(), Some(&Set::dword(TAILORED.0, TAILORED.1, 0)));
     }
 
     #[test]

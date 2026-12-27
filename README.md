@@ -294,18 +294,18 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   starts the programs of the sign-in entries one after another and waits for each to be ready; the app says so right
   away, so the others don't wait for its window or a download. Apps are only ever removed for the signed-in user;
   what new accounts get goes for the whole PC. On PCs with an AMD processor that needs Game Bar to run games on the
-  right cores (7900X3D, 7950X3D, 9900X3D, 9950X3D and the laptops' 7945HX3D and 9955HX3D), the app doesn't offer to
-  remove it. Once Game Bar is gone, the
-  links `ms-gamebar`, `ms-gamebarservices` and `ms-gamingoverlay` under `HKCU\Software\Classes` open `systray.exe`,
-  which ends at once, so that games don't ask for an app to open them with. The next look of the Apps tab after Game
-  Bar is installed again takes that back. **Windows ads** sets `SilentInstalledAppsEnabled`,
-  `OemPreInstalledAppsEnabled` and `PreInstalledAppsEnabled` in
-  `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager` to `0`, and the values Win11Debloat's
-  `Disable_Windows_Suggestions.reg` sets under `HKCU` (listed in `src/apps.rs`) as well, plus `Enabled` in
-  `HKCU\...\CurrentVersion\AdvertisingInfo`, `IsMSACloudSearchEnabled` and `IsAADCloudSearchEnabled` in
-  `HKCU\...\CurrentVersion\SearchSettings` to `0` and `HttpAcceptLanguageOptOut` in
-  `HKCU\Control Panel\International\User Profile` to `1`, the values Settings writes. Setting them to `1` and
-  deleting `HttpAcceptLanguageOptOut` undoes it. **Startup apps** writes what Task Manager does: for a sign-in entry in
+  right cores (7900X3D, 7950X3D, 9900X3D, 9950X3D, 9965X3D and the laptops' 7945HX3D and 9955HX3D), the app doesn't
+  offer to remove it. Once Game Bar is gone, the links `ms-gamebar`, `ms-gamebarservices` and `ms-gamingoverlay` under
+  `HKCU\Software\Classes` open `systray.exe`, which ends at once, so that games don't ask for an app to open them with.
+  The next look of the Apps tab after Game Bar is installed again takes that back. **Windows ads** sets
+  `SilentInstalledAppsEnabled`, `OemPreInstalledAppsEnabled` and `PreInstalledAppsEnabled` in
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager` to `0`, and most of the values Win11Debloat's
+  `Disable_Windows_Suggestions.reg` and `Disable_Lockscreen_Tips.reg` set under `HKCU` (listed in `src/apps.rs`) as
+  well, plus `PersonalizedOffersEnabled` and, if it is `1`, `TailoredExperiencesWithDiagnosticDataEnabled` in
+  `HKCU\...\CurrentVersion\Privacy`, `Enabled` in `HKCU\...\CurrentVersion\AdvertisingInfo`, `IsMSACloudSearchEnabled`
+  and `IsAADCloudSearchEnabled` in `HKCU\...\CurrentVersion\SearchSettings` to `0` and `HttpAcceptLanguageOptOut` in
+  `HKCU\Control Panel\International\User Profile` to `1`, the values Settings writes. Setting them to `1` and deleting
+  `HttpAcceptLanguageOptOut` undoes it. **Startup apps** writes what Task Manager does: for a sign-in entry in
   `HKCU\...\CurrentVersion\Run`, the binary value of the same name in
   `HKCU\...\CurrentVersion\Explorer\StartupApproved\Run` (`03 00 00 00` and the time, `02` and zeros to turn it on);
   for a Store app's startup task, `State` under
