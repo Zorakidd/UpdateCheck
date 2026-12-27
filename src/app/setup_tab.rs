@@ -418,7 +418,8 @@ fn setting_row(ui: &mut Ui, setting: &Setting, setup_done: &BTreeSet<String>, en
             let id = Id::unique(("tweak", tweak.key()));
             let look = if tweak.only_opens() { Look::Quiet } else { Look::Secondary };
             let button = (!made).then_some((tweak.button(), look));
-            if status_row(ui, id, *made, tweak.title(), tweak.note(), button, enabled) {
+            let note = if *made { tweak.note().to_owned() } else { tweak.before() };
+            if status_row(ui, id, *made, tweak.title(), &note, button, enabled) {
                 clicked.set = Some(*tweak);
             }
         }

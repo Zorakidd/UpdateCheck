@@ -159,6 +159,25 @@ impl Tweak {
         }
     }
 
+    /// Who can take it back where Undo can't.
+    fn undone_by(self) -> Option<&'static str> {
+        match self {
+            Tweak::ShortcutArrows => Some("an administrator"),
+            Tweak::Firefox => Some("Firefox's own settings"),
+            Tweak::NvidiaRewards => Some("NVIDIA App's own settings"),
+            Tweak::Steam => Some("Steam's own settings"),
+            _ => None,
+        }
+    }
+
+    /// What the page says beside the button: the note, and whether Undo can take it back.
+    pub fn before(self) -> String {
+        match self.undone_by() {
+            Some(who) => format!("{} Undo can't take this back, only {who} can.", self.note()),
+            None => self.note().to_owned(),
+        }
+    }
+
     /// What the list of changes calls it. uBlock Origin isn't on it, as the user adds it.
     fn done(self) -> &'static str {
         match self {
@@ -330,6 +349,7 @@ impl Tweak {
         back: &str,
         make: impl FnOnce() -> Result<Option<String>, String>,
     ) -> Result<(), String> {
+        debug_assert!(self.undone_by().is_some(), "{} is said to be undone", self.title());
         let entry = journal
             .begin(self.done(), self.note(), Vec::new(), Some(back))
             .map_err(|error| format!("Nothing changed: it can't be written down. ({error})"))?;
