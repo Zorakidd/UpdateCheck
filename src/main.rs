@@ -31,6 +31,7 @@ mod pcinfo;
 mod pending;
 mod programs;
 mod provisioned;
+mod razer;
 mod sandbox;
 mod services;
 mod setup;

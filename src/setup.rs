@@ -16,7 +16,7 @@ use crate::folders::{self, Whereabouts};
 use crate::graphics::{self, Vendor};
 use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
-use crate::{applog, apps, cleanup, delivery, devices, firefox, night_light, nvidia, steam, sticky_keys, store};
+use crate::{applog, apps, cleanup, delivery, devices, firefox, night_light, nvidia, razer, steam, sticky_keys, store};
 
 // --- Windows settings ---------------------------------------------------------------------------------------
 
@@ -56,11 +56,13 @@ pub enum Tweak {
     UblockOrigin,
     Store,
     NvidiaRewards,
+    /// The services that come with Razer Synapse, which it works without.
+    RazerExtras,
     Steam,
 }
 
 impl Tweak {
-    pub const ALL: [Tweak; 13] = [
+    pub const ALL: [Tweak; 14] = [
         Tweak::NightLight,
         Tweak::DarkMode,
         Tweak::ShortcutArrows,
@@ -73,6 +75,7 @@ impl Tweak {
         Tweak::UblockOrigin,
         Tweak::Store,
         Tweak::NvidiaRewards,
+        Tweak::RazerExtras,
         Tweak::Steam,
     ];
 
@@ -90,6 +93,7 @@ impl Tweak {
             Tweak::UblockOrigin => "ublock-origin",
             Tweak::Store => STORE,
             Tweak::NvidiaRewards => "nvidia-rewards",
+            Tweak::RazerExtras => "razer-extras",
             Tweak::Steam => "steam-settings",
         }
     }
@@ -108,6 +112,7 @@ impl Tweak {
             Tweak::UblockOrigin => "uBlock Origin",
             Tweak::Store => "Microsoft Store",
             Tweak::NvidiaRewards => "NVIDIA rewards",
+            Tweak::RazerExtras => "Razer Synapse",
             Tweak::Steam => "Steam",
         }
     }
@@ -142,6 +147,10 @@ impl Tweak {
             }
             Tweak::Store => "Video autoplay and Personalized experiences off, once the Store is next opened.",
             Tweak::NvidiaRewards => "No more notifications about rewards, after a restart at the latest.",
+            Tweak::RazerExtras => {
+                "No more services for usage data, finding games, streaming and vibrating headsets. Synapse and lighting \
+                 still work, but profiles may no longer switch with a game. Synapse updates turn the services on again."
+            }
             Tweak::Steam => {
                 "Opens in the Library, with 24-hour chat times. Start with Windows, Remote Play, Broadcasting, \
                  smooth scrolling, game news and library extras off. For every account here. Closes Steam briefly."
@@ -164,6 +173,7 @@ impl Tweak {
             Tweak::UblockOrigin => "",
             Tweak::Store => "Changed the Microsoft Store's settings",
             Tweak::NvidiaRewards => "Turned off NVIDIA's notifications about rewards",
+            Tweak::RazerExtras => "Turned off Razer's extra services",
             Tweak::Steam => "Changed Steam's settings",
         }
     }
@@ -174,6 +184,7 @@ impl Tweak {
             Tweak::StickyKeys | Tweak::DeliveryOptimization | Tweak::Store | Tweak::NvidiaRewards => "Turn off",
             Tweak::Firefox | Tweak::Steam => "Change",
             Tweak::Taskbar => "Apply",
+            Tweak::RazerExtras => "Patch",
             Tweak::UblockOrigin => "Open",
             Tweak::ShortcutArrows | Tweak::TaskView => "Hide",
         }
@@ -184,8 +195,8 @@ impl Tweak {
         self == Tweak::UblockOrigin
     }
 
-    /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name. None for the shortcut arrows and
-    /// Delivery Optimization, which are the PC's, for Night light and Sticky Keys, whose values are more than a number,
+    /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name. None for the shortcut arrows,
+    /// Delivery Optimization and Razer's services, which are the PC's, for Night light and Sticky Keys, whose values are more than a number,
     /// and for the apps, which keep their settings in places of their own.
     fn values(self) -> &'static [(&'static str, &'static str, u32)] {
         match self {
@@ -198,6 +209,7 @@ impl Tweak {
             | Tweak::UblockOrigin
             | Tweak::Store
             | Tweak::NvidiaRewards
+            | Tweak::RazerExtras
             | Tweak::Steam => &[],
             Tweak::Taskbar => &[
                 // 0 hides search, 1 shows its icon, 2 the box, and 3 the icon with its label.
@@ -234,6 +246,7 @@ impl Tweak {
             Tweak::UblockOrigin => Some(firefox::has_ublock_origin()),
             Tweak::Store => store::all_off(),
             Tweak::NvidiaRewards => nvidia::rewards_off(),
+            Tweak::RazerExtras => razer::extras_off(),
             Tweak::Steam => Some(steam::is_set()),
             Tweak::DarkMode | Tweak::Taskbar | Tweak::TaskView | Tweak::FileExtensions => {
                 Some(is_set_under(self.values(), ""))
@@ -281,6 +294,7 @@ impl Tweak {
                 let back = "NVIDIA App's own settings turn them back on.";
                 self.set_for_good(&changes::journal(), back, || nvidia::turn_rewards_off().map(|()| None))
             }
+            Tweak::RazerExtras => self.apply(razer::steps()),
             Tweak::Steam => {
                 let back = "Steam's own settings turn each of them back on.";
                 self.set_for_good(&changes::journal(), back, steam::set)
@@ -787,6 +801,10 @@ impl Found {
             settings.push(Setting::ByHand(Guide { key: "nvidia-app-settings", title: "NVIDIA App", text, open }));
             settings.extend(rewards);
         }
+        // Not by its offer, which is only there while a Razer device is plugged in.
+        if self.has(&["Razer Synapse"], &[]) {
+            settings.extend(self.made(Tweak::RazerExtras));
+        }
         if installed("steam") {
             settings.extend(self.made(Tweak::Steam));
         }
@@ -1163,6 +1181,13 @@ mod tests {
         let Setting::ByHand(guide) = &found.app_settings()[3] else { panic!() };
         assert!(!guide.text.contains("Rewards"));
         assert_eq!(found.app_settings()[4], Setting::Made(Tweak::NvidiaRewards, false));
+        // Services left behind by a Synapse that is gone aren't offered. No Razer device has to be plugged in.
+        found.tweaks.push((Tweak::RazerExtras, false));
+        assert!(!keys(&found).contains(&"razer-extras"));
+        found.programs.push("Razer Synapse".into());
+        found.devices.clear();
+        assert_eq!(found.app_settings()[5], Setting::Made(Tweak::RazerExtras, false));
+        assert_eq!(found.app_settings()[6], Setting::Made(Tweak::Steam, true));
     }
 
     #[test]
@@ -1282,7 +1307,7 @@ mod tests {
     #[test]
     fn guide_keys_are_unique() {
         let mut found = found();
-        found.programs = vec!["Steam".into(), "Mozilla Firefox".into()];
+        found.programs = vec!["Steam".into(), "Mozilla Firefox".into(), "Razer Synapse".into()];
         found.vendor_apps = vec![(Vendor::Nvidia, PathBuf::from("n.exe")), (Vendor::Amd, PathBuf::from("a.exe"))];
         found.graphics = vec![Vendor::Nvidia, Vendor::Amd];
         found.devices = vec![r"USB\VID_1532&PID_0E03".into(), r"USB\VID_046D&PID_C52B".into()];

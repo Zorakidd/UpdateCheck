@@ -18,6 +18,7 @@ use crate::elevated::Ran;
 use crate::machine::{self, NO_RIGHTS, STILL_RUNNING};
 use crate::programs;
 use crate::provisioned::{self, Package};
+use crate::razer;
 use crate::sandbox;
 use crate::state::{self, Now};
 use crate::system::{self, Hive};
@@ -375,7 +376,7 @@ impl Part {
 
 // What is on.
 
-const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
+pub const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
 const TASKS: &str = r"\Microsoft\Windows\";
 const BIOS: &str = r"HARDWARE\DESCRIPTION\System\BIOS";
 /// The kinds of case SMBIOS has for PCs that stay in one place: desktops and towers, all-in-ones, servers and
@@ -843,7 +844,8 @@ pub fn turn_off(parts: &[Part], spare: &[Package]) -> Done {
 
 /// Whether the app ever changes this service, for checking what the list of changes names.
 pub fn changes_service(name: &str) -> bool {
-    Part::all().any(|part| part.spec().services.iter().any(|service| service.name.eq_ignore_ascii_case(name)))
+    let ours = |part: Part| part.spec().services.iter().any(|service| service.name.eq_ignore_ascii_case(name));
+    Part::all().any(ours) || razer::is_extra(name)
 }
 
 /// Whether the app ever turns this task, by its full path, on or off.

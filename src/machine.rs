@@ -324,6 +324,14 @@ mod tests {
         }
     }
 
+    /// The real sc.exe, but without a change: there is no such service. It says so only if it got the name whole.
+    #[test]
+    fn a_service_with_spaces_in_its_name_stays_one() {
+        let calls = json!([service("UpdateCheck test missing 3", Start::Disabled, "stop")]);
+        let (codes, said) = run(&calls, &[]);
+        assert_eq!(codes, ["1060"], "{said}");
+    }
+
     /// The real cmdlet of Windows' own modules, but without a change: there is no such class.
     #[test]
     fn powershell_knows_how_to_set_where_updates_come_from() {
