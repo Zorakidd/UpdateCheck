@@ -9,7 +9,7 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_Next_Res_Des, CM_Get_Parent, CM_Get_Res_Des_Data, CM_Get_Res_Des_Data_Size, CR_SUCCESS, MEM_DES,
     ResType_All, ResType_Mem, ResType_MemLarge,
 };
-use windows_sys::Win32::Devices::Properties::DEVPKEY_Device_HardwareIds;
+use windows_sys::Win32::Devices::Properties::{DEVPKEY_Device_BusNumber, DEVPKEY_Device_HardwareIds};
 use windows_sys::Win32::Foundation::DEVPROPKEY;
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2, MIB_IF_TYPE_ETHERNET,
@@ -31,9 +31,15 @@ const fn pci_property(pid: u32) -> DEVPROPKEY {
 
 const NETWORK_ADAPTERS: &str = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}";
 
-/// What to do about memory that is on only one of the processor's channels. None if it isn't, or if the slots'
-/// names don't tell.
-pub fn one_channel(memory: &Memory) -> Option<&'static str> {
+/// What to do about memory that is on only one of the processor's channels. None if it isn't, if the processor has
+/// no more, or if the slots' names don't tell.
+pub fn one_channel(memory: &Memory, processor: &str) -> Option<&'static str> {
+    // Windows calls them "Intel(R) N100", "Intel(R) Core(TM) i3-N305" and "Intel(R) Core(TM) 3 N350". The firmware
+    // of some of their boards lists a second slot that isn't there.
+    const HAVE_ONE: [&str; 11] = ["N50", "N95", "N97", "N100", "N150", "N200", "N250", "N300", "N305", "N350", "N355"];
+    if processor.split_whitespace().any(|word| HAVE_ONE.contains(&word.trim_start_matches("i3-"))) {
+        return None;
+    }
     // A virtual machine's memory has no such kind, and soldered memory is on the channels its maker chose.
     let modules = &memory.modules;
     if modules.iter().any(|module| module.soldered || !module.kind.is_some_and(|kind| kind.starts_with("DDR"))) {
@@ -71,7 +77,46 @@ fn channel(slot: &str) -> Option<String> {
     ends.then(|| format!("{before}{letter}"))
 }
 
-/// How a graphics card is connected.
+/// How one of the PC's graphics adapters is connected.
+#[derive(Clone, Debug)]
+pub struct Slot {
+    pub adapter: String,
+    /// Surely a card of its own, rather than part of the processor.
+    pub card: bool,
+    pub memory: Option<u64>,
+    /// None where Windows doesn't say how many the slot has.
+    pub lanes: Option<Lanes>,
+    /// Whether it is on. None for adapters without it.
+    pub resizable_bar: Option<bool>,
+}
+
+pub fn slots(adapters: &[Adapter]) -> Vec<Slot> {
+    let slot = |adapter: &Adapter| Slot {
+        adapter: adapter.label(),
+        card: is_card(adapter),
+        memory: adapter.memory,
+        lanes: lanes(adapter),
+        resizable_bar: resizable_bar(adapter),
+    };
+    adapters.iter().map(slot).collect()
+}
+
+fn is_card(adapter: &Adapter) -> bool {
+    match adapter.vendor {
+        Some(Vendor::Nvidia) => true,
+        Some(Vendor::Amd) => has_switch(adapter),
+        // The graphics inside of Intel's processors are always on the first bus, and a card never is.
+        Some(Vendor::Intel) => number(adapter.device, &DEVPKEY_Device_BusNumber).is_some_and(|bus| bus > 0),
+        None => false,
+    }
+}
+
+/// Whether this is one of AMD's cards with a switch between the slot and the chip.
+fn has_switch(adapter: &Adapter) -> bool {
+    parent(adapter.device).and_then(vendor) == Some(Vendor::Amd)
+}
+
+/// The lanes between a graphics card and its slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lanes {
     pub used: u32,
@@ -80,9 +125,10 @@ pub struct Lanes {
 
 impl Lanes {
     /// Whether another slot could help. Half of the lanes cost next to nothing, and some cards have only four. So do
-    /// a few processors for the graphics card, whatever the slot.
+    /// a few processors for the graphics card, whatever the slot: these Ryzens, and the Athlons for AM4, such as the
+    /// "AMD Athlon 3000G with Radeon Vega Graphics". Windows calls the older ones "Athlon(tm)".
     pub fn too_few(self, processor: &str) -> bool {
-        const FOUR_AT_MOST: [&str; 4] = ["8300G", "8300GE", "8500G", "8500GE"];
+        const FOUR_AT_MOST: [&str; 7] = ["Athlon", "8300G", "8300GE", "8500G", "8500GE", "435G", "435GE"];
         let at_most = processor.split_whitespace().any(|word| FOUR_AT_MOST.contains(&word));
         self.possible >= 8 && self.used <= if at_most { 3 } else { 4 }
     }
@@ -90,10 +136,10 @@ impl Lanes {
 
 /// The lanes of the card's slot. Not for Intel's cards, nor for AMD's with a switch between the slot and the chip:
 /// their chip reports the lanes inside of the card, and Windows doesn't say how the switch is connected.
-pub fn lanes(card: &Adapter) -> Option<Lanes> {
+fn lanes(card: &Adapter) -> Option<Lanes> {
     match card.vendor? {
         Vendor::Nvidia => {}
-        Vendor::Amd if parent(card.device).and_then(vendor) != Some(Vendor::Amd) => {}
+        Vendor::Amd if !has_switch(card) => {}
         Vendor::Amd | Vendor::Intel => return None,
     }
     let read = |key| number(card.device, key).filter(|lanes| *lanes > 0);
@@ -101,13 +147,19 @@ pub fn lanes(card: &Adapter) -> Option<Lanes> {
 }
 
 /// Whether Resizable BAR is on: the processor then reaches all of the card's memory rather than 256 MB at a time.
-/// None for cards without it.
-pub fn resizable_bar(card: &Adapter) -> Option<bool> {
+/// None for cards without it, and for graphics inside of a processor: Intel calls some of them "Arc B390", like a card.
+fn resizable_bar(card: &Adapter) -> Option<bool> {
     const WINDOW: u64 = 256 * 1024 * 1024;
-    if !can_resize(card.vendor?, &card.name) {
+    let vendor = card.vendor?;
+    if !can_resize(vendor, &card.name) || (vendor == Vendor::Intel && !is_card(card)) {
         return None;
     }
     largest_window(card.device).map(|size| size > WINDOW)
+}
+
+/// Whether the card came out before Resizable BAR did, so that the first ones need new firmware for it.
+pub fn may_need_firmware(name: &str) -> bool {
+    ["RTX 3060 Ti", "RTX 3070", "RTX 3080", "RTX 3090"].iter().any(|card| name.ends_with(card))
 }
 
 /// NVIDIA has it from the RTX 30 series on, AMD from the RX 6000 series on, and Intel in all of its cards.
@@ -122,7 +174,7 @@ fn can_resize(vendor: Vendor, name: &str) -> bool {
     match vendor {
         Vendor::Nvidia => words.contains(&"GeForce") && model("RTX").is_some_and(|model| model >= 3000),
         Vendor::Amd => model("RX").is_some_and(|model| model >= 6000),
-        // Graphics inside of a processor are called Arc too, but not A or B with a number.
+        // Most graphics inside of a processor are called Arc too, but not A or B with a number.
         Vendor::Intel => after("Arc").is_some_and(|word| {
             word.strip_prefix(['A', 'B'])
                 .and_then(|number| number.get(..3))
@@ -313,21 +365,35 @@ mod tests {
         Memory { modules: names.iter().map(module).collect(), slots }
     }
 
+    const PROCESSOR: &str = "AMD Ryzen 7 9800X3D 8-Core Processor";
+
     #[test]
     fn a_single_module_uses_one_channel() {
-        assert!(one_channel(&memory(Some("DDR5"), 4, &["DIMM_A2"])).unwrap().contains("a second one"));
+        let advice = |memory: &Memory| one_channel(memory, PROCESSOR);
+        assert!(advice(&memory(Some("DDR5"), 4, &["DIMM_A2"])).unwrap().contains("a second one"));
         // Nowhere to put another, a virtual machine, and nothing read.
-        assert_eq!(one_channel(&memory(Some("DDR5"), 1, &["DIMM 0"])), None);
-        assert_eq!(one_channel(&memory(None, 64, &["RAM slot #0"])), None);
-        assert_eq!(one_channel(&Memory::default()), None);
+        assert_eq!(advice(&memory(Some("DDR5"), 1, &["DIMM 0"])), None);
+        assert_eq!(advice(&memory(None, 64, &["RAM slot #0"])), None);
+        assert_eq!(advice(&Memory::default()), None);
         let mut laptop = memory(Some("DDR5"), 2, &["DIMM 0"]);
         laptop.modules[0].soldered = true;
-        assert_eq!(one_channel(&laptop), None);
+        assert_eq!(advice(&laptop), None);
+    }
+
+    #[test]
+    fn a_processor_with_one_channel_gets_no_advice_about_a_second() {
+        let one = memory(Some("DDR4"), 2, &["Controller0-ChannelA-DIMM0"]);
+        for processor in ["Intel(R) N100", "Intel(R) Core(TM) i3-N305", "Intel(R) Core(TM) 3 N350"] {
+            assert_eq!(one_channel(&one, processor), None, "{processor}");
+        }
+        for processor in ["Intel(R) Celeron(R) N5105 @ 2.00GHz", "13th Gen Intel(R) Core(TM) i3-13100", ""] {
+            assert!(one_channel(&one, processor).is_some(), "{processor}");
+        }
     }
 
     #[test]
     fn two_modules_on_one_channel_are_found_by_their_slots() {
-        let two = |names: &[&str]| one_channel(&memory(Some("DDR4"), 4, names)).is_some();
+        let two = |names: &[&str]| one_channel(&memory(Some("DDR4"), 4, names), PROCESSOR).is_some();
         assert!(two(&["DIMM_A1", "DIMM_A2"]));
         assert!(two(&["ChannelA-DIMM0", "ChannelA-DIMM1"]));
         assert!(two(&["P0 CHANNEL A DIMM 0", "P0 CHANNEL A DIMM 1"]));
@@ -345,12 +411,29 @@ mod tests {
 
     #[test]
     fn only_a_quarter_of_the_lanes_or_less_is_too_few() {
-        let too_few = |used, possible| Lanes { used, possible }.too_few("AMD Ryzen 7 9800X3D 8-Core Processor");
+        let too_few = |used, possible| Lanes { used, possible }.too_few(PROCESSOR);
         assert!(too_few(4, 16) && too_few(1, 16) && too_few(4, 8));
         assert!(!too_few(16, 16) && !too_few(8, 16) && !too_few(4, 4) && !too_few(8, 8));
-        // It has no more for the card.
-        let too_few = |used| Lanes { used, possible: 16 }.too_few("AMD Ryzen 5 8500G w/ Radeon 740M Graphics");
-        assert!(!too_few(4) && too_few(1));
+        // These have no more for the card.
+        for processor in [
+            "AMD Ryzen 5 8500G w/ Radeon 740M Graphics",
+            "AMD Ryzen AI 5 435G w/ Radeon 840M",
+            "AMD Athlon 3000G with Radeon Vega Graphics",
+            "AMD Athlon PRO 200GE w/ Radeon Vega Graphics",
+        ] {
+            let too_few = |used| Lanes { used, possible: 16 }.too_few(processor);
+            assert!(!too_few(4) && too_few(1), "{processor}");
+        }
+        assert!(Lanes { used: 4, possible: 16 }.too_few("AMD Athlon(tm) X4 860K Quad Core Processor"));
+    }
+
+    #[test]
+    fn only_the_first_cards_with_resizable_bar_need_new_firmware() {
+        assert!(may_need_firmware("NVIDIA GeForce RTX 3060 Ti") && may_need_firmware("NVIDIA GeForce RTX 3080"));
+        for later in ["RTX 3060", "RTX 3070 Ti", "RTX 3080 Ti", "RTX 3090 Ti", "RTX 5080"] {
+            assert!(!may_need_firmware(&format!("NVIDIA GeForce {later}")), "{later}");
+        }
+        assert!(!may_need_firmware("AMD Radeon RX 6800 XT"));
     }
 
     #[test]
@@ -396,10 +479,10 @@ mod tests {
     #[ignore = "reads this PC's hardware"]
     fn this_pc() {
         let started = std::time::Instant::now();
-        println!("one channel: {:?}", one_channel(&crate::hardware::memory()));
-        for card in graphics::adapters().unwrap() {
-            let window = largest_window(card.device).map(|size| size >> 20);
-            println!("{}: {:?}, BAR {:?}, {window:?} MB", card.name, lanes(&card), resizable_bar(&card));
+        println!("one channel: {:?}", one_channel(&crate::hardware::memory(), &crate::pcinfo::processor()));
+        let adapters = graphics::adapters().unwrap();
+        for (adapter, slot) in adapters.iter().zip(slots(&adapters)) {
+            println!("{slot:?}, window {:?} MB", largest_window(adapter.device).map(|size| size >> 20));
         }
         println!("{:?}", cables());
         println!("{:?}", started.elapsed());

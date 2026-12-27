@@ -21,7 +21,7 @@ use windows_sys::core::BOOL;
 
 use crate::graphics::{self, Adapter};
 use crate::hardware::{self, Disk, Memory, MemoryModule, Topology};
-use crate::hookup::{self, Cable};
+use crate::hookup::{self, Cable, Slot};
 use crate::services;
 use crate::support;
 use crate::system::{self, Hive, size};
@@ -181,10 +181,15 @@ pub fn gather(updates: &str, today: NaiveDate) -> Vec<Section> {
     // A row of the short view gives way to its section of details, unless there is nothing in that.
     let summary = |details: &[Row]| if details.is_empty() { Show::Always } else { Show::Summary };
     let (memory_shown, graphics_shown) = (summary(&memory_details), summary(&graphics_details));
-    memory_details.extend(hookup::one_channel(&memory).map(|advice| Row::always("Channels", advice).warns(true)));
+    let one_channel = hookup::one_channel(&memory, &processor);
+    memory_details.extend(one_channel.map(|advice| Row::always("Channels", advice).warns(true)));
+    let boot_mode = boot_mode();
     // A laptop's maker decides how its graphics are connected.
     if services::on_desktop() {
-        graphics_details.extend(slot_rows(&adapters, &processor, released(&bios)));
+        // Boards got the setting with BIOS versions from the end of 2020 on. With it on, the PC only starts in UEFI
+        // mode, which a Windows installed for the old one can't.
+        let has_setting = boot_mode == "UEFI" && released(&bios).is_some_and(|day| day.year() >= 2021);
+        graphics_details.extend(slot_rows(&hookup::slots(&adapters), &processor, has_setting));
     }
 
     let sections = vec![
@@ -244,7 +249,7 @@ pub fn gather(updates: &str, today: NaiveDate) -> Vec<Section> {
             rows: vec![
                 Row::always("BIOS", bios_version(&bios, today)),
                 Row::details("Motherboard", motherboard(&bios)),
-                Row::always("Boot mode", boot_mode()),
+                Row::always("Boot mode", boot_mode),
                 Row::always("Secure Boot", secure_boot()),
                 Row::always("TPM", tpm()),
             ],
@@ -566,24 +571,35 @@ pub fn graphics_rows(adapters: &[Adapter]) -> Vec<Row> {
         .collect()
 }
 
-/// What slows the graphics cards down from outside: a slot with few lanes, and Resizable BAR while it is off.
-fn slot_rows(adapters: &[Adapter], processor: &str, bios: Option<NaiveDate>) -> Vec<Row> {
+/// What slows the graphics cards down from outside: a slot with few lanes, and Resizable BAR while it is off, if the
+/// BIOS may have a setting for that.
+fn slot_rows(slots: &[Slot], processor: &str, has_setting: bool) -> Vec<Row> {
+    let too_few = |slot: &Slot| slot.lanes.filter(|lanes| lanes.too_few(processor));
+    // Another card that is no smaller and not short of lanes is the one for games. This one has the slot that is left.
+    let is_second =
+        |slot: &Slot| slots.iter().any(|other| other.card && other.memory >= slot.memory && too_few(other).is_none());
     let mut rows = Vec::new();
-    for adapter in adapters {
-        if let Some(lanes) = hookup::lanes(adapter).filter(|lanes| lanes.too_few(processor)) {
+    for slot in slots {
+        let name = if slots.len() > 1 { format!("{}\n", slot.adapter) } else { String::new() };
+        if let Some(lanes) = too_few(slot).filter(|_| !is_second(slot)) {
             let advice = format!(
-                "Only {} of its {} lanes are used, which slows games down. The motherboard's manual shows the slot for \
-                 the graphics card, and what shares its lanes.",
+                "{name}Only {} of its {} lanes are used, which slows games down. In an external dock that is normal. \
+                 Otherwise the motherboard's manual shows the slot for the graphics card, and what shares its lanes.",
                 lanes.used, lanes.possible
             );
             rows.push(Row::always("Slot", advice).warns(true));
         }
-        // Boards got the setting for it with BIOS versions from the end of 2020 on.
-        if bios.is_some_and(|day| day.year() >= 2021) && hookup::resizable_bar(adapter) == Some(false) {
-            rows.push(Row::always(
-                "Resizable BAR",
-                "Off. If your BIOS has a setting for it, turning it on makes many games a few percent faster.",
-            ));
+        if has_setting && slot.resizable_bar == Some(false) {
+            let firmware = if hookup::may_need_firmware(&slot.adapter) {
+                " If it stays off, the card may need newer firmware from its maker first."
+            } else {
+                ""
+            };
+            let advice = format!(
+                "{name}Off. If your BIOS has a setting for it, turning it on makes many games a few percent \
+                 faster.{firmware}"
+            );
+            rows.push(Row::always("Resizable BAR", advice));
         }
     }
     rows
@@ -594,8 +610,8 @@ fn cable_rows(cables: &[Cable]) -> Vec<Row> {
     let slow = cables.iter().filter(|cable| cable.too_slow());
     slow.map(|cable| {
         let advice = format!(
-            "{}\nOnly {} Mbit/s, though it can do more. Often the cable is damaged or old, or the router's port is set \
-             to save power.",
+            "{}\nOnly {} Mbit/s, though it can do more. Often the cable is damaged or old. The router or powerline \
+             adapter at its other end may also be the limit, or be set to save power.",
             cable.adapter,
             cable.speed / 1_000_000
         );
@@ -831,6 +847,7 @@ mod tests {
     use super::*;
     use crate::graphics::Vendor;
     use crate::hardware::{BUS_NVME, BUS_USB, Volume};
+    use crate::hookup::Lanes;
 
     const GB: u64 = 1024 * 1024 * 1024;
 
@@ -1122,6 +1139,47 @@ mod tests {
         );
         // It is there without "Show details" too.
         assert!(Section::new("Network", rows).is_visible(false));
+    }
+
+    #[test]
+    fn a_slot_is_only_shown_for_the_card_that_games_run_on() {
+        let slot = |adapter: &str, gigabytes: u64, lanes: Option<(u32, u32)>| Slot {
+            adapter: adapter.to_owned(),
+            card: !adapter.contains("(TM)"),
+            memory: Some(gigabytes * GB),
+            lanes: lanes.map(|(used, possible)| Lanes { used, possible }),
+            resizable_bar: Some(true),
+        };
+        let rows = |slots: &[Slot]| slot_rows(slots, "AMD Ryzen 7 9800X3D 8-Core Processor", true);
+        let short = slot("NVIDIA GeForce RTX 4070", 12, Some((4, 16)));
+        assert!(rows(std::slice::from_ref(&short))[0].value.starts_with("Only 4 of its 16 lanes are used"));
+        // The processor's own graphics have nothing to do with it, but then it has to say which one it means.
+        let built_in = slot("AMD Radeon(TM) Graphics", 16, Some((16, 16)));
+        let found = rows(&[short.clone(), built_in]);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].warns && found[0].value.starts_with("NVIDIA GeForce RTX 4070\nOnly 4 of its 16"));
+        // Next to a bigger one with all of its lanes, or one that Windows says nothing about.
+        assert!(rows(&[short.clone(), slot("NVIDIA GeForce RTX 5080", 16, Some((16, 16)))]).is_empty());
+        assert!(rows(&[short.clone(), slot("AMD Radeon RX 9070", 16, None)]).is_empty());
+        // The small one is in the slot for the big one.
+        assert_eq!(rows(&[short.clone(), slot("NVIDIA GeForce GT 1030", 2, Some((4, 4)))]).len(), 1);
+        assert_eq!(rows(&[short.clone(), short]).len(), 2);
+    }
+
+    #[test]
+    fn resizable_bar_is_only_shown_where_it_can_be_turned_on() {
+        let off = |adapter: &str| Slot {
+            adapter: adapter.to_owned(),
+            card: true,
+            memory: Some(10 * GB),
+            lanes: Some(Lanes { used: 16, possible: 16 }),
+            resizable_bar: Some(false),
+        };
+        let row = |adapter: &str| slot_rows(&[off(adapter)], "", true).remove(0);
+        assert!(!row("NVIDIA GeForce RTX 5080").warns);
+        assert!(row("NVIDIA GeForce RTX 5080").value.ends_with("a few percent faster."));
+        assert!(row("NVIDIA GeForce RTX 3080").value.ends_with("newer firmware from its maker first."));
+        assert!(slot_rows(&[off("NVIDIA GeForce RTX 5080")], "", false).is_empty());
     }
 
     #[test]
