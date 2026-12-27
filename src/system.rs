@@ -197,6 +197,15 @@ pub fn windows_build() -> Option<u32> {
         .ok()
 }
 
+/// The memory Windows can use, in bytes. A little less than what is built in.
+pub fn usable_memory() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: Windows fills in the struct, whose size is set.
+    let read = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
+    read.then_some(status.ullTotalPhys)
+}
+
 /// A folder of the user's or of Windows', by its known-folder ID, wherever it was moved to.
 pub fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     known_folder_as(id, 0)

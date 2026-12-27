@@ -21,7 +21,7 @@ Windows 11 that uses it.
 | `GlobalTimerResolutionRequests` | not set | Brings back the [timer of before Windows 10 2004][timer], where one program made it fast for all. It costs power. 0 is off and stays |
 | `Win32PrioritySeparation` | 2 | 24 and 38 stay as well: Windows' own window writes them |
 | `DisablePagingExecutive` | 0 | Keeps the core and the drivers in memory, even what isn't used |
-| `SvcHostSplitThresholdInKB` | 3670016 | Above 3.5 GB of memory services [run by themselves][svchost]. Guides raise it to have fewer processes. A lower number stays |
+| `SvcHostSplitThresholdInKB` | 3670016 | Above 3.5 GB of memory services [run by themselves][svchost]. Guides raise it to have fewer processes. A number below the PC's memory stays, as services still run by themselves then |
 | `MouseDataQueueSize`, `KeyboardDataQueueSize` | 100 | The [number of inputs Windows can hold][queue], and 100 is what its own setup files write. A smaller number doesn't make them faster, it loses some. A larger one stays |
 
 Frames were only measured for the first. For the rest there are no numbers, only what the setting does.

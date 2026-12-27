@@ -16,6 +16,9 @@ use crate::{applog, machine, sandbox, services, state};
 /// What Windows is started with, from the boot options. Anyone may read it, while bcdedit takes an administrator.
 const START_OPTIONS: &str = r"SYSTEM\CurrentControlSet\Control";
 const NONE: &str = "none";
+/// The memory in KB from which on Windows runs each service in a process of its own, and what it ships with.
+const SPLIT_THRESHOLD: &str = r"SYSTEM\CurrentControlSet\Control\SvcHostSplitThresholdInKB";
+const SPLITS_FROM: u32 = 3_670_016;
 /// The words netsh has for a receive window this app sets back, and for the one it sets.
 const RECEIVE_WINDOWS: [&str; 4] = ["disabled", "highlyrestricted", "restricted", "normal"];
 /// What the Apps tab says where something was found.
@@ -260,10 +263,7 @@ const TOPICS: [Topic; 11] = [
         name: "Services packed together",
         gain: "Services run by themselves again, so one that crashes doesn't take others with it.",
         cost: "Some memory, as there are more processes.",
-        settings: &[(
-            r"SYSTEM\CurrentControlSet\Control\SvcHostSplitThresholdInKB",
-            Right::Unless("dword 3670016", |memory| memory > 3_670_016),
-        )],
+        settings: &[(SPLIT_THRESHOLD, Right::Unless("dword 3670016", |memory| memory > SPLITS_FROM))],
     },
     Topic {
         id: "input-queues",
@@ -319,9 +319,21 @@ fn wrong_here() -> Vec<(&'static Topic, Vec<Wrong>)> {
             _ => None,
         })
         .collect();
-    let read = |place: &Place| if waiting.contains(place) { None } else { place.read() };
+    let memory = system::usable_memory();
+    let read = |place: &Place| {
+        let now = if waiting.contains(place) { None } else { place.read() }?;
+        (!splits_the_same(place, &now, memory)).then_some(now)
+    };
     let below = |key: &str| system::reg_subkeys(Hive::LocalMachine, key);
     TOPICS.iter().map(|topic| (topic, wrong(topic, below, read))).filter(|(_, wrong)| !wrong.is_empty()).collect()
+}
+
+/// Whether it is a number for the services that changes nothing here, as the PC has more memory than that, or too
+/// little even for Windows' own.
+fn splits_the_same(place: &Place, now: &str, memory: Option<u64>) -> bool {
+    let number = now.strip_prefix("dword ").and_then(|number| number.parse::<u64>().ok());
+    let same = |(memory, number)| memory > number || memory <= u64::from(SPLITS_FROM);
+    place.name() == SPLIT_THRESHOLD && memory.map(|bytes| bytes / 1024).zip(number).is_some_and(same)
 }
 
 /// The topics with something to set back.
@@ -511,6 +523,23 @@ mod tests {
         ] {
             assert_eq!(found(&[(name, value)]), [topic], "{name}: {value}");
         }
+    }
+
+    #[test]
+    fn services_only_share_a_process_where_the_number_is_above_the_memory() {
+        let threshold = Place::from_name(SPLIT_THRESHOLD).unwrap();
+        let same = |number: u32, gigabytes: f64| {
+            let memory = (gigabytes * f64::from(1 << 30)) as u64;
+            splits_the_same(&threshold, &format!("dword {number}"), Some(memory))
+        };
+        // The 32 GB built in, of which Windows can use a little less.
+        assert!(!same(33_554_432, 31.8) && same(33_554_432, 63.8) && same(8_388_608, 31.8));
+        assert!(same(33_554_432, 3.4), "too little memory either way");
+        assert!(!splits_the_same(&threshold, "dword 8388608", None), "nothing known about the memory");
+        let other =
+            Place::from_name(r"SYSTEM\CurrentControlSet\Services\mouclass\Parameters\MouseDataQueueSize").unwrap();
+        assert!(!splits_the_same(&other, "dword 20", Some(1 << 35)));
+        assert!(system::usable_memory().is_some_and(|bytes| bytes > 1 << 30));
     }
 
     #[test]
