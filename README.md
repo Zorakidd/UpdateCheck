@@ -204,10 +204,12 @@ rest you tick off yourself.
   in Firefox, as only you can add it. It is the only blocker here because
   [its makers advise against a second one](https://github.com/gorhill/uBlock#readme).
   **Patch** for Razer Synapse turns off services it brings along but works without: those for usage data, finding your
-  games, diagnostics, showing your lighting to viewers of a stream and vibration in games, and an updater that only
-  updates itself. The ones for lighting stay. Leave it if you want your profiles to switch with a game or your
-  headset to vibrate in games. It takes administrator rights and is for every account, and Undo under
-  **Settings > Changes** turns them on again. So does every Synapse update, after which **Patch** is back.
+  games, diagnostics, showing your lighting to viewers of a stream, Screen Sync, Mood Analyzer and vibration that
+  follows a game, and an updater that only updates itself. The ones for other lighting stay, and with Synapse 3 or
+  Razer Cortex also the one that finds games, as both need it. Leave it if your profiles should switch with a game, or
+  if you have a headset, seat cushion or controller with Razer Sensa. It takes administrator rights and is for every
+  account, and Undo under **Settings > Changes** turns them on again. An update of Synapse may do that too, after which
+  **Patch** is back.
   Steam's **Change** makes its settings itself, as Steam writes them, for every account
   signed in on the PC: it no longer starts with Windows and opens in the Library, chat times are in 24 hours,
   Remote Play, Broadcasting, smooth scrolling and the windows with news about games are off, and the library uses

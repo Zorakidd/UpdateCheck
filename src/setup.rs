@@ -148,8 +148,9 @@ impl Tweak {
             Tweak::Store => "Video autoplay and Personalized experiences off, once the Store is next opened.",
             Tweak::NvidiaRewards => "No more notifications about rewards, after a restart at the latest.",
             Tweak::RazerExtras => {
-                "No more services for usage data, finding games, streaming and vibrating headsets. Synapse and lighting \
-                 still work, but profiles may no longer switch with a game. Synapse updates turn the services on again."
+                "Stops services for usage data, finding games, Screen Sync, Mood Analyzer and showing your lighting on \
+                 streams. Razer headsets and cushions no longer vibrate with a game, and profiles may no longer switch \
+                 with one. Other lighting still works. Updates may turn the services on again."
             }
             Tweak::Steam => {
                 "Opens in the Library, with 24-hour chat times. Start with Windows, Remote Play, Broadcasting, \
@@ -196,8 +197,8 @@ impl Tweak {
     }
 
     /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name. None for the shortcut arrows,
-    /// Delivery Optimization and Razer's services, which are the PC's, for Night light and Sticky Keys, whose values are more than a number,
-    /// and for the apps, which keep their settings in places of their own.
+    /// Delivery Optimization and Razer's services, which are the PC's, for Night light and Sticky Keys, whose values
+    /// are more than a number, and for the apps, which keep their settings in places of their own.
     fn values(self) -> &'static [(&'static str, &'static str, u32)] {
         match self {
             Tweak::DarkMode => &[(PERSONALIZE, "AppsUseLightTheme", 0), (PERSONALIZE, "SystemUsesLightTheme", 0)],
