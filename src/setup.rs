@@ -148,9 +148,9 @@ impl Tweak {
             Tweak::Store => "Video autoplay and Personalized experiences off, once the Store is next opened.",
             Tweak::NvidiaRewards => "No more notifications about rewards, after a restart at the latest.",
             Tweak::RazerExtras => {
-                "Stops services for usage data, finding games, Screen Sync, Mood Analyzer and showing your lighting on \
-                 streams. Razer headsets and cushions no longer vibrate with a game, and profiles may no longer switch \
-                 with one. Other lighting still works. Updates may turn the services on again."
+                "Stops services for usage data, Screen Sync, Mood Analyzer and showing your lighting on streams. \
+                 Razer headsets and cushions no longer vibrate with a game, and profiles may no longer switch with \
+                 one. Other lighting still works. Updates may turn the services on again."
             }
             Tweak::Steam => {
                 "Opens in the Library, with 24-hour chat times. Start with Windows, Remote Play, Broadcasting, \
