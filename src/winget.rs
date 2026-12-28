@@ -221,6 +221,12 @@ pub fn get(cancel: &Receiver<()>, show: impl FnMut(Progress)) -> Got {
     if !missing() {
         return Got::Here;
     }
+    // The Store gets its apps with Windows Update, and with that turned off Windows says so after two minutes at best.
+    let off = update_services::off();
+    if off.contains(&"wuauserv") {
+        applog::warning("winget", "App Installer comes with Windows Update, which is turned off.");
+        return Got::Failed(Trouble::UpdatesOff(off));
+    }
     applog::info("winget", "Getting App Installer from Microsoft Store.");
     let started = Instant::now();
     let end = if sandbox::on() {
