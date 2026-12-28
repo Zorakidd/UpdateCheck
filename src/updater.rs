@@ -21,6 +21,8 @@ use crate::system::{self, VERSION};
 pub const GITHUB_REPO: &str = "Zorakidd/UpdateCheck";
 /// A release's .exe is a few megabytes; anything near this is not one.
 const DOWNLOAD_LIMIT: usize = 100 * 1024 * 1024;
+/// How often putting one .exe in another one's place is tried. A virus scanner can take a while with a new one.
+const SWAP_TRIES: u32 = 8;
 /// Where the data folder keeps when GitHub was last asked.
 const LAST_CHECKED: &str = "last-checked.txt";
 
@@ -253,8 +255,9 @@ fn install(asset: &Asset, exe: &Path) -> Result<(), String> {
     let swapped = state::write_to_disk(&new, &response.body).map_err(|error| error.to_string()).and_then(|()| {
         let _swapping = lock(&SWAPPING);
         // Windows won't overwrite or delete a running .exe, but it does allow renaming it.
-        std::fs::rename(exe, &old).map_err(|error| error.to_string())?;
-        std::fs::rename(&new, exe).map_err(|error| match std::fs::rename(&old, exe) {
+        state::put_in_place(exe, &old, SWAP_TRIES).map_err(|error| error.to_string())?;
+        // Less patient: until this is done, there is no .exe under the app's name.
+        state::put_in_place(&new, exe, 5).map_err(|error| match state::put_in_place(&old, exe, SWAP_TRIES) {
             Ok(()) => error.to_string(),
             Err(back) => {
                 format!("{error}, and the running version couldn't be put back ({back}): it is {}", old.display())
@@ -306,7 +309,7 @@ fn start_or_put_back(exe: &Path, args: &[OsString]) -> Result<(), String> {
     let Err(error) = started else { return Ok(()) };
     applog::error("updater", format!("Couldn't start the new version: {error}"));
     let old = with_suffix(exe, ".old");
-    std::fs::rename(&old, exe).map_err(|back| {
+    state::put_in_place(&old, exe, SWAP_TRIES).map_err(|back| {
         format!(
             "the new version doesn't start ({error}), and the one before couldn't be put back ({back}): it is {}",
             old.display()
