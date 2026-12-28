@@ -2252,8 +2252,8 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
     }
 }
 
-/// A title and a line under it on the left, and a button on the right, centered on each other. Returns the
-/// button's response.
+/// A title and a line under it on the left, and a button on the right, centered on each other. On a narrow page the
+/// button goes below them. Returns the button's response.
 fn button_row(ui: &mut Ui, id: Id, title: &str, text: &str, button: &str, look: Look, enabled: bool) -> egui::Response {
     let mut responses = buttons_row(ui, id, title, text, &[(button, look)], enabled);
     responses.remove(0)
@@ -2270,36 +2270,53 @@ fn buttons_row(
     enabled: bool,
 ) -> Vec<egui::Response> {
     const GAP: f32 = 8.0;
+    // The least a text needs beside the buttons to be read easily.
+    const TEXT_WIDTH: f32 = 110.0;
     let p = ui::palette(ui.ctx());
     let width = ui.available_width();
     let sizes: Vec<_> = buttons.iter().map(|&(label, look)| ui::button_size(ui, label, look)).collect();
     let buttons_width = sizes.iter().map(|size| size.x).sum::<f32>() + GAP * sizes.len().saturating_sub(1) as f32;
-    let buttons_height = sizes.iter().map(|size| size.y).fold(0.0, f32::max);
-    let text_width = (width - buttons_width - 16.0).max(80.0);
+    let line = sizes.iter().map(|size| size.y).fold(0.0, f32::max);
+    let beside = width - buttons_width - 16.0 >= TEXT_WIDTH;
+    // Where each button goes within the space for all of them. Below the text they may need several lines.
+    let mut corners = Vec::with_capacity(sizes.len());
+    let mut next = egui::Vec2::ZERO;
+    for size in &sizes {
+        if !beside && next.x > 0.0 && next.x + size.x > width {
+            next = vec2(0.0, next.y + line + GAP);
+        }
+        corners.push(next);
+        next.x += size.x + GAP;
+    }
+    let buttons_height = next.y + line;
+    let text_width = if beside { width - buttons_width - 16.0 } else { width };
     let painter = ui.painter().clone();
     let title_text = painter.layout(title.to_owned(), ui::bold(14.0), p.text, text_width);
     let below = (!text.is_empty()).then(|| painter.layout(text.to_owned(), ui::regular(12.0), p.muted, text_width));
     let text_height = title_text.size().y + below.as_ref().map_or(0.0, |below| 2.0 + below.size().y);
-    let height = text_height.max(buttons_height);
+    let height = if beside { text_height.max(buttons_height) } else { text_height + 10.0 + buttons_height };
     let (rect, texts) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     texts.widget_info(|| WidgetInfo::labeled(Role::Label, true, ui::spoken(title, text)));
-    let mut y = rect.center().y - text_height / 2.0;
+    let mut y = if beside { rect.center().y - text_height / 2.0 } else { rect.top() };
     let title_height = title_text.size().y;
     painter.galley(pos2(rect.left(), y), title_text, p.text);
     y += title_height + 2.0;
     if let Some(below) = below {
         painter.galley(pos2(rect.left(), y), below, p.muted);
     }
-    let mut left = rect.right() - buttons_width;
+    let first = if beside {
+        pos2(rect.right() - buttons_width, rect.center().y - buttons_height / 2.0)
+    } else {
+        pos2(rect.left(), rect.bottom() - buttons_height)
+    };
     let mut responses = Vec::with_capacity(buttons.len());
-    for (index, (&(label, look), size)) in buttons.iter().zip(sizes).enumerate() {
-        let place = Rect::from_min_size(pos2(left, rect.center().y - size.y / 2.0), size);
+    for (index, ((&(label, look), size), corner)) in buttons.iter().zip(sizes).zip(corners).enumerate() {
+        let place = Rect::from_min_size(first + corner + vec2(0.0, (line - size.y) / 2.0), size);
         // The first button keeps the row's own id, so a row with one button behaves as it always has.
         let button_id = if index == 0 { id } else { id.with(index) };
         // Several buttons, as for a list, say themselves what they do.
         let name = || if buttons.len() == 1 { ui::spoken(label, title) } else { label.to_owned() };
         responses.push(ui::named_button(ui, place, button_id, label, name, look, enabled));
-        left += size.x + GAP;
     }
     responses
 }
@@ -2339,6 +2356,41 @@ mod tests {
         let several = [("Remove selected", Look::Danger), ("Select all", Look::Quiet)];
         let list = names(|ui| row(ui, "2 apps", "", &several));
         assert_eq!(list, ["2 apps", "Remove selected", "Select all"]);
+    }
+
+    #[test]
+    fn the_buttons_of_a_row_never_cover_its_text() {
+        let ctx = egui::Context::default();
+        ui::install(&ctx);
+        let (title, text) = ("3 apps can still be removed", "1 recommended, 2 more here");
+        let looks = [("Select all", Look::Secondary), ("Select recommended", Look::Secondary)];
+        // The space the texts take, and where the buttons are.
+        let row = |width: f32| {
+            let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 400.0));
+            let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+            let mut buttons = Vec::new();
+            let mut output = ctx.run_ui(input, |ui| {
+                let responses = buttons_row(ui, Id::unique("row"), title, text, &looks, true);
+                buttons = responses.iter().map(|response| response.rect).collect();
+            });
+            output.textures_delta.clear();
+            let mut texts = Rect::NOTHING;
+            for shape in &output.shapes {
+                if let egui::Shape::Text(shape) = &shape.shape
+                    && [title, text].contains(&shape.galley.text())
+                {
+                    texts |= shape.visual_bounding_rect();
+                }
+            }
+            (texts, buttons)
+        };
+        let (texts, wide) = row(500.0);
+        assert!(texts.right() < wide[0].left() && texts.y_range().contains(wide[0].center().y), "{texts} {wide:?}");
+        for width in [300.0, 170.0] {
+            let (texts, narrow) = row(width);
+            assert!(narrow.iter().all(|button| texts.bottom() < button.top() && button.right() <= width), "{narrow:?}");
+            assert!(texts.right() <= width && !narrow[0].intersects(narrow[1]), "{texts} {narrow:?}");
+        }
     }
 
     /// One frame of a dialog in a window of 760 by 700, and what it tells a screen reader.
