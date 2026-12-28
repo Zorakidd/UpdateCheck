@@ -438,7 +438,8 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   (search highlights), `IsWebSuggestionsEnabled` and
   `IsGlobalWebSearchProviderToggleEnabled` in the same key with `BingSearchEnabled` in `...\CurrentVersion\Search` (web
   results in search, only offered on Windows 11, as Windows 10 doesn't go by these) and `HasAccepted` in
-  `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy` (online speech recognition). Where a policy
+  `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy` (online speech recognition; without one there,
+  Windows goes by the same value under `HKLM`, which the app only reads). Where a policy
   below `HKLM\SOFTWARE\Policies\Microsoft` keeps one of them off or on, whatever the user chooses, the page says so
   instead of showing a switch. The app only reads those: `AllowInputPersonalization`, `RestrictImplicitTextCollection`
   and `RestrictImplicitInkCollection` in `InputPersonalization`, `EnableDynamicContentInWSB` and, on Enterprise and

@@ -59,6 +59,8 @@ const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Adva
 const TYPING: &str = r"Software\Microsoft\InputPersonalization";
 const FEEDBACK: &str = r"Software\Microsoft\Siuf\Rules";
 const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\SearchSettings";
+/// Named the same below HKEY_LOCAL_MACHINE.
+const SPEECH: &str = r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy";
 const TYPING_POLICY: &str = r"SOFTWARE\Policies\Microsoft\InputPersonalization";
 const SEARCH_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\Windows Search";
 const WEB_POLICY: &str = "ConnectedSearchUseWeb";
@@ -166,7 +168,7 @@ const SWITCHES: [Switch; 6] = [
         gain: "Your voice stays on this PC.",
         cost: "Dictation with Windows key + H and apps that rely on the online service stop understanding you.",
         place: "Privacy & security > Speech",
-        values: &[value(r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", 0, Some(1))],
+        values: &[value(SPEECH, "HasAccepted", 0, Some(1))],
         policy: &[value(TYPING_POLICY, "AllowInputPersonalization", 0, None)],
         decides: Decides::All,
         on_by_default: false,
@@ -209,7 +211,7 @@ impl Switch {
     }
 
     fn item(&self, windows_10: bool) -> Item {
-        let read = |key: &str, value: &str| system::reg_dword(Hive::CurrentUser, key, value);
+        let read = |key: &str, value: &str| setting(key, |hive| system::reg_dword(hive, key, value));
         self.shown(self.kept(read_policy), self.on(windows_10, read))
     }
 
@@ -261,6 +263,12 @@ impl Switch {
         };
         self.values(windows_10).map(set).collect()
     }
+}
+
+/// A value of the user's. Setting up Windows answers the question about online speech recognition for the whole PC,
+/// which counts until the user changes it.
+fn setting(key: &str, read: impl Fn(Hive) -> Option<u32>) -> Option<u32> {
+    read(Hive::CurrentUser).or_else(|| if key == SPEECH { read(Hive::LocalMachine) } else { None })
 }
 
 /// A value of a policy: the PC's, or else the user's where there is one.
@@ -352,6 +360,17 @@ mod tests {
         // Off in Settings, but the picture is still there.
         let left = |_: &str, value: &str| (value == "IsDynamicSearchBoxEnabled").then_some(0);
         assert!(highlights.on(true, left) && !highlights.on(false, left));
+    }
+
+    #[test]
+    fn online_speech_recognition_goes_by_the_pc_until_the_user_chooses() {
+        let read =
+            |user: Option<u32>, pc: Option<u32>| move |hive| if matches!(hive, Hive::CurrentUser) { user } else { pc };
+        assert_eq!(setting(SPEECH, read(None, Some(1))), Some(1));
+        assert_eq!(setting(SPEECH, read(Some(0), Some(1))), Some(0));
+        assert_eq!(setting(SPEECH, read(Some(1), Some(0))), Some(1));
+        assert_eq!(setting(SPEECH, read(None, None)), None);
+        assert_eq!(setting(SEARCH, read(None, Some(1))), None);
     }
 
     #[test]
