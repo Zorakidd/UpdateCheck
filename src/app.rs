@@ -378,6 +378,12 @@ struct Scrolled {
 }
 
 impl Scrolled {
+    fn of<R>(output: &egui::scroll_area::ScrollAreaOutput<R>) -> Scrolled {
+        let page = output.inner_rect.height();
+        let max = (output.content_size.y - page).max(0.0);
+        Scrolled { offset: output.state.clamped_offset().y, max, page }
+    }
+
     /// How far down a key scrolls the page, or up where negative.
     fn delta(self, key: Key) -> f32 {
         // A page down keeps the last lines of the page before in sight.
@@ -391,6 +397,11 @@ impl Scrolled {
         };
         target.clamp(0.0, self.max) - self.offset
     }
+}
+
+/// Page Up or Page Down, Home or End, if one of them was just pressed.
+fn scroll_key(ctx: &egui::Context) -> Option<Key> {
+    ctx.input_mut(|input| SCROLL_KEYS.into_iter().find(|key| input.consume_key(Modifiers::NONE, *key)))
 }
 
 enum Dialog {
@@ -604,6 +615,9 @@ pub struct App {
     winget_setup: Option<Task<(AfterWinget, Result<(), String>)>>,
     dialogs: VecDeque<Dialog>,
     dialog_focus_pending: bool,
+    /// How many dialogs are done with.
+    dialogs_answered: u32,
+    dialog_scrolled: Scrolled,
     actions: Vec<Action>,
     undo: Option<Undo>,
     save_failed_shown: bool,
@@ -679,6 +693,8 @@ impl App {
             winget_setup: None,
             dialogs: VecDeque::new(),
             dialog_focus_pending: false,
+            dialogs_answered: 0,
+            dialog_scrolled: Scrolled::default(),
             actions: Vec::new(),
             undo: None,
             save_failed_shown: false,
@@ -1372,13 +1388,9 @@ impl App {
 
     fn page_area(&mut self, ui: &mut Ui) {
         let p = ui::palette(ui.ctx());
-        // Page Up and Page Down, Home and End scroll the page, unless a text field, a dialog or a pop-up has them.
+        // The keys scroll the page, unless a text field, a dialog or a pop-up has them.
         let busy = !self.dialogs.is_empty() || self.typing || self.popup_open;
-        let key = if busy {
-            None
-        } else {
-            ui.input_mut(|input| SCROLL_KEYS.into_iter().find(|key| input.consume_key(Modifiers::NONE, *key)))
-        };
+        let key = if busy { None } else { scroll_key(ui.ctx()) };
         let delta = key.map(|key| self.scrolled.delta(key));
         egui::CentralPanel::no_frame().frame(Frame::new().fill(p.bg)).show(ui, |ui| {
             let scroll = ScrollArea::vertical().id_salt(("scroll", self.page, self.tab)).auto_shrink(false);
@@ -1401,67 +1413,18 @@ impl App {
                     }
                 });
             });
-            let page = output.inner_rect.height();
-            self.scrolled = Scrolled {
-                offset: output.state.clamped_offset().y,
-                max: (output.content_size.y - page).max(0.0),
-                page,
-            };
+            self.scrolled = Scrolled::of(&output);
         });
     }
 
     fn dialog(&mut self, ctx: &egui::Context) {
         let Some(dialog) = self.dialogs.front() else { return };
-        let p = ui::palette(ctx);
         let text = dialog_text(dialog, &self.state.settings);
+        let id = dialog_id(dialog, self.dialogs_answered);
         let focus = std::mem::take(&mut self.dialog_focus_pending);
-        let shadow = Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(70) };
-        let frame = ui::card(p).inner_margin(Margin::same(24)).shadow(shadow);
-        // As high as the window has room for, beside the title, the buttons and some of the page behind.
-        let room = (ctx.content_rect().height() - 240.0).max(200.0);
-        let mut picks = None;
-        let modal = egui::Modal::new(Id::unique("dialog")).frame(frame).show(ctx, |ui| {
-            ui.set_width(380.0);
-            ui::text(ui, &text.title, ui::bold(16.0), p.text);
-            ui.add_space(8.0);
-            ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| {
-                if !text.body.is_empty() {
-                    ui::text(ui, &text.body, ui::regular(13.0), p.text);
-                }
-                for (index, point) in text.points.iter().enumerate() {
-                    if index > 0 {
-                        ui.add_space(10.0);
-                    }
-                    let color = if point.warn { p.danger_text } else { p.muted };
-                    ui::text(ui, &point.label, ui::bold(12.0), color);
-                    ui.add_space(1.0);
-                    ui::text(ui, &point.text, ui::regular(13.0), p.text);
-                }
-                if !text.choices.is_empty() {
-                    ui.add_space(12.0);
-                }
-                for (index, (name, note, chosen)) in text.choices.iter().enumerate() {
-                    if ui::choice_row(ui, Id::unique(("choice", index)), *chosen, name, note).clicked() {
-                        picks = Some(index);
-                    }
-                }
-            });
-            ui.add_space(20.0);
-            let mut answer = None;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // From the right, so the first button ends up on the left, as Windows places it.
-                for (index, (label, look)) in text.buttons.iter().enumerate().rev() {
-                    let response = ui::button(ui, label, *look);
-                    if focus && index == text.focus {
-                        response.request_focus();
-                    }
-                    if response.clicked() {
-                        answer = Some(index);
-                    }
-                }
-            });
-            answer
-        });
+        let delta = scroll_key(ctx).map(|key| self.dialog_scrolled.delta(key));
+        let ShownDialog { modal, picks, scrolled } = show_dialog(ctx, id, &text, focus, delta);
+        self.dialog_scrolled = scrolled;
         if let (Some(index), Some(Dialog::ChooseDevice { picked, .. } | Dialog::ChooseDrive { picked, .. })) =
             (picks, self.dialogs.front_mut())
         {
@@ -1473,6 +1436,7 @@ impl App {
             None => return,
         };
         if let Some(dialog) = self.dialogs.pop_front() {
+            self.dialogs_answered += 1;
             self.dialog_focus_pending = !self.dialogs.is_empty();
             self.answer(dialog, answer);
         }
@@ -1484,7 +1448,8 @@ impl App {
         let text = format!("{}.", undo.text);
         // Above the footer on the checklist, and near the bottom elsewhere.
         let offset = if self.page == Page::Main { -96.0 } else { -24.0 };
-        egui::Area::new(Id::unique("undo"))
+        // Placed by the size egui remembers under the id, so another text needs another id.
+        egui::Area::new(Id::unique(("undo", &undo.text)))
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, offset))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
@@ -1746,6 +1711,83 @@ pub fn windows_update_text(status: Status, restart: bool) -> String {
         text.push_str("\nRestart to finish installing updates");
     }
     text
+}
+
+/// The id of a dialog: its own, whatever it says, as one that counts down says something else every second.
+fn dialog_id(dialog: &Dialog, answered: u32) -> Id {
+    Id::unique(("dialog", answered, std::mem::discriminant(dialog)))
+}
+
+struct ShownDialog {
+    /// Holds the button pressed.
+    modal: egui::ModalResponse<Option<usize>>,
+    /// The choice clicked on.
+    picks: Option<usize>,
+    scrolled: Scrolled,
+}
+
+/// Draws a dialog, scrolled on by `delta`. egui remembers its size under `id` and places the next frame by it: under the
+/// id of a bigger one, a dialog would first be drawn far too high.
+fn show_dialog(ctx: &egui::Context, id: Id, text: &DialogText, focus: bool, delta: Option<f32>) -> ShownDialog {
+    let p = ui::palette(ctx);
+    let shadow = Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(70) };
+    let frame = ui::card(p).inner_margin(Margin::same(24)).shadow(shadow);
+    // As high as the window has room for, beside the title, the buttons and some of the page behind.
+    let room = (ctx.content_rect().height() - 240.0).max(200.0);
+    let mut picks = None;
+    let mut scrolled = Scrolled::default();
+    // A screen reader says the name when the dialog opens. The height is what it may take while it is measured.
+    let height = ctx.content_rect().height();
+    let area = egui::Modal::default_area(id).accessible_name(&text.title).default_height(height);
+    let modal = egui::Modal::new(id).area(area).frame(frame).show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui::text(ui, &text.title, ui::bold(16.0), p.text);
+        ui.add_space(8.0);
+        let output = ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+            if let Some(delta) = delta {
+                ui.scroll_with_delta(vec2(0.0, -delta));
+            }
+            if !text.body.is_empty() {
+                ui::text(ui, &text.body, ui::regular(13.0), p.text);
+            }
+            for (index, point) in text.points.iter().enumerate() {
+                if index > 0 {
+                    ui.add_space(10.0);
+                }
+                let color = if point.warn { p.danger_text } else { p.muted };
+                ui::text(ui, &point.label, ui::bold(12.0), color);
+                ui.add_space(1.0);
+                ui::text(ui, &point.text, ui::regular(13.0), p.text);
+            }
+            if !text.choices.is_empty() {
+                ui.add_space(12.0);
+            }
+            for (index, (name, note, chosen)) in text.choices.iter().enumerate() {
+                if ui::choice_row(ui, Id::unique(("choice", index)), *chosen, name, note).clicked() {
+                    picks = Some(index);
+                }
+            }
+        });
+        scrolled = Scrolled::of(&output);
+        ui.add_space(20.0);
+        let mut answer = None;
+        // No higher than a button: a layout of its own would take all the room there is.
+        let row = vec2(ui.available_width(), ui::BUTTON_HEIGHT);
+        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // From the right, so the first button ends up on the left, as Windows places it.
+            for (index, (label, look)) in text.buttons.iter().enumerate().rev() {
+                let response = ui::button(ui, label, *look);
+                if focus && index == text.focus {
+                    response.request_focus();
+                }
+                if response.clicked() {
+                    answer = Some(index);
+                }
+            }
+        });
+        answer
+    });
+    ShownDialog { modal, picks, scrolled }
 }
 
 fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
@@ -2098,6 +2140,79 @@ mod tests {
         let several = [("Remove selected", Look::Danger), ("Select all", Look::Quiet)];
         let list = names(|ui| row(ui, "2 apps", "", &several));
         assert_eq!(list, ["2 apps", "Remove selected", "Select all"]);
+    }
+
+    /// One frame of a dialog in a window of 760 by 700, and what it tells a screen reader.
+    fn dialog_frame(
+        ctx: &egui::Context,
+        id: &str,
+        text: &DialogText,
+        at: f64,
+        delta: Option<f32>,
+    ) -> (ShownDialog, egui::accesskit::TreeUpdate) {
+        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(760.0, 700.0));
+        let input = egui::RawInput { screen_rect: Some(window), time: Some(at), ..Default::default() };
+        let mut shown = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            shown = Some(show_dialog(ui.ctx(), Id::unique(id), text, at == 0.0, delta));
+        });
+        output.textures_delta.clear();
+        (shown.unwrap(), output.platform_output.accesskit_update.take().unwrap())
+    }
+
+    fn dialog_context() -> egui::Context {
+        let ctx = egui::Context::default();
+        ui::install(&ctx);
+        ctx.enable_accesskit();
+        ctx
+    }
+
+    fn message(title: &str, lines: usize) -> DialogText {
+        let body = vec!["One line."; lines].join("\n");
+        dialog_text(&Dialog::Message { title: title.to_owned(), body }, &checklist().settings)
+    }
+
+    #[test]
+    fn a_dialog_is_as_big_as_what_it_says_whatever_came_before() {
+        // The first frame only measures and isn't shown.
+        let shown = |ctx: &egui::Context, id: &str, text: &DialogText| {
+            dialog_frame(ctx, id, text, 0.0, None);
+            [0.1, 0.2].map(|at| dialog_frame(ctx, id, text, at, None).0.modal.response.rect)
+        };
+        let small = message("That didn't work", 1);
+        let alone = shown(&dialog_context(), "one", &small);
+        assert!(alone[0].height() < 160.0, "{alone:?}");
+        assert_eq!(alone[0], alone[1]);
+        assert_eq!(alone[0].center(), pos2(380.0, 350.0));
+
+        let ctx = dialog_context();
+        let long = shown(&ctx, "one", &message("Remove 30 apps?", 60));
+        assert!(long[0].height() > 500.0, "{long:?}");
+        assert_eq!(long[0], long[1]);
+        assert_eq!(shown(&ctx, "two", &small), alone);
+
+        let dialog = |until| Dialog::KeepRate { displays: Vec::new(), until };
+        let (now, later) = (dialog(Instant::now()), dialog(Instant::now() + Duration::from_secs(9)));
+        assert_eq!(dialog_id(&now, 3), dialog_id(&later, 3));
+        assert_ne!(dialog_id(&now, 3), dialog_id(&now, 4));
+    }
+
+    #[test]
+    fn keys_scroll_a_long_dialog_and_a_screen_reader_hears_its_title() {
+        let ctx = dialog_context();
+        let text = message("Remove 30 apps?", 60);
+        dialog_frame(&ctx, "one", &text, 0.0, None);
+        let (shown, tree) = dialog_frame(&ctx, "one", &text, 0.1, None);
+        let node = |wanted: &dyn Fn(&egui::accesskit::Node) -> bool| tree.nodes.iter().find(|(_, node)| wanted(node));
+        let window = node(&|node| node.role() == egui::accesskit::Role::Dialog).unwrap();
+        assert_eq!(window.1.label(), Some("Remove 30 apps?"));
+        assert_eq!(node(&|node| node.label() == Some("OK")).unwrap().0, tree.focus);
+
+        assert_eq!(shown.scrolled.offset, 0.0);
+        assert!(shown.scrolled.max > 300.0, "{:?}", shown.scrolled);
+        dialog_frame(&ctx, "one", &text, 0.2, Some(shown.scrolled.delta(Key::End)));
+        let last = [0.3, 0.6, 0.9, 1.2, 1.5].map(|at| dialog_frame(&ctx, "one", &text, at, None).0.scrolled);
+        assert_eq!(last[4].offset, shown.scrolled.max);
     }
 
     fn checklist() -> State {

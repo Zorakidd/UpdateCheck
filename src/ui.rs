@@ -239,7 +239,7 @@ pub enum Look {
 
 /// The room left and right of a button's text.
 pub const BUTTON_PAD: f32 = 12.0;
-const BUTTON_HEIGHT: f32 = 28.0;
+pub const BUTTON_HEIGHT: f32 = 28.0;
 
 fn button_font(look: Look) -> FontId {
     match look {
