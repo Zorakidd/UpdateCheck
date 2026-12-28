@@ -456,11 +456,11 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   and `DisableSearchBoxSuggestions` can also be set for the user, below `HKCU\SOFTWARE\Policies\Microsoft`. Where
   Windows has its own switch for web results, turning them off does what that switch does and leaves
   `BingSearchEnabled` alone: with a 0 there, the switch in Settings could no longer bring them back. In any other region,
-  only `BingSearchEnabled` takes them away. It is no policy, but with it Settings on Windows 11 says there under
-  **Privacy & security > Search** that some settings are managed by your organization and keeps Search highlights off,
-  until web results are back on. The app says so before, and **Turn off recommended** leaves web results alone there. An
-  old consent to Cortana (`CortanaConsent` beside it at 1) keeps them on there all the same, so turning web results off
-  sets that to 0 as well.
+  `BingSearchEnabled` is what takes them away on every PC. It is no policy, but with it Settings on Windows 11 says there
+  under **Privacy & security > Search** that some settings are managed by your organization and keeps Search highlights
+  off, until web results are back on. The app says so before, and **Turn off recommended** leaves web results alone on
+  Windows 11 there. Outside Europe an old consent to Cortana (`CortanaConsent` beside it at 1) keeps them on all the
+  same, so turning web results off there sets that to 0 as well.
 - **Firewall.** Reads the rules in
   `HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules` and lists those
   that let a program through whose file is gone. It leaves out what is on a drive that isn't there or isn't a
