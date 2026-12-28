@@ -22,8 +22,6 @@ const LABEL_WIDTH: f32 = 104.0;
 #[derive(Default)]
 pub(super) struct InfoPage {
     sections: Vec<Section>,
-    /// Whether Windows waits for a restart to finish changes.
-    restart: bool,
     loading: Option<Task<Vec<Section>>>,
     read_at: Option<Instant>,
     details: bool,
@@ -33,7 +31,7 @@ pub(super) struct InfoPage {
 impl App {
     pub(super) fn info_visited(&mut self) {
         // Asked each time, as it changes once updates are installed, and it takes microseconds.
-        self.info.restart = pcinfo::restart_pending();
+        self.registry.restart = pcinfo::restart_pending();
         if self.info.loading.is_some() || self.info.read_at.is_some_and(|at| at.elapsed() < READ_AGAIN_AFTER) {
             return;
         }
@@ -57,7 +55,7 @@ impl App {
 
     /// The sections as read, with what Windows Update says now.
     fn info_sections(&self) -> Vec<Section> {
-        let updates = super::windows_update_text(self.pending.status(pending::WINDOWS_UPDATE), self.info.restart);
+        let updates = super::windows_update_text(self.pending.status(pending::WINDOWS_UPDATE), self.registry.restart);
         let mut sections = self.info.sections.clone();
         for section in sections.iter_mut().filter(|section| section.title == "Windows") {
             for row in section.rows.iter_mut().filter(|row| row.label == "Updates") {

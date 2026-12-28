@@ -2063,7 +2063,7 @@ fn upgrades_everything(action: &str) -> bool {
 pub fn windows_update_text(status: Status, restart: bool) -> String {
     let mut text = match status {
         Status::Checking => "Asking Windows Update\u{2026}".to_owned(),
-        // The restart is said below, from `restart`, which the tab reads afresh on each visit.
+        // The restart is said below, from `restart`.
         Status::NothingPending | Status::RestartPending => "Up to date".to_owned(),
         Status::Pending(count) => pending::describe(pending::WINDOWS_UPDATE, count, 0),
         Status::CheckFailed => "Couldn't ask Windows Update".to_owned(),
