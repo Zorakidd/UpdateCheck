@@ -58,6 +58,9 @@ const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 const ERROR_INVALID_PARAMETER: u32 = 87;
 const ERROR_MORE_DATA: u32 = 234;
+/// What conhost.exe ends with, before it shows anything, where the account it runs in uses the legacy console: it
+/// starts no program itself there.
+const E_INVALIDARG: u32 = 0x8007_0057;
 
 /// Text as Windows wants it: UTF-16 with a terminating zero.
 pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
@@ -1073,8 +1076,8 @@ pub fn command_line<S: AsRef<str>>(args: &[S]) -> String {
 
 // The shell.
 
-/// Open a file, folder, web address or settings page the way Explorer would, or run a program with `verb`
-/// "runas" as administrator, without waiting for it.
+/// Open a file, folder, web address or settings page the way Explorer would, or start a program, without
+/// waiting for it.
 pub fn shell_execute(verb: &str, file: &str, parameters: Option<&str>) -> Result<(), u32> {
     if crate::sandbox::on() {
         return Ok(());
@@ -1221,8 +1224,8 @@ fn repair_script(repair: bool) -> String {
     }
 }
 
-/// Run DISM and System File Checker as administrator, in a console window that stays open. Returns false if
-/// the user said no to administrator rights.
+/// Run DISM and System File Checker as administrator, in a console window that stays until a key is pressed.
+/// Returns false if the user said no to administrator rights.
 pub fn repair_windows() -> Result<bool, String> {
     run_as_admin_console(&repair_script(true))
 }
@@ -1232,16 +1235,36 @@ pub fn check_system_files() -> Result<bool, String> {
     run_as_admin_console(&repair_script(false))
 }
 
-/// cmd.exe's command line for a console that runs `script` and stays open. /d leaves out the AutoRun commands
-/// the registry may name, which cmd would otherwise run first, as administrator; the user's own part of the
-/// registry is open to any program the user runs.
+/// cmd's command line for a console that runs `script`, then waits for a key and closes. The password may be another
+/// person's, who is gone by the time the script is done, so it never leaves a prompt that takes commands as
+/// administrator: with /c cmd ends after the script and after Ctrl+C. /d leaves out the AutoRun commands the registry
+/// may name, which cmd would otherwise run first, as administrator; the user's own part of the registry is open to any
+/// program the user runs.
 fn admin_console_parameters(script: &str) -> String {
-    format!("/d /k {script}")
+    format!("/d /c {script} & echo Press any key to close this window. & pause >nul")
 }
 
 fn run_as_admin_console(script: &str) -> Result<bool, String> {
-    match shell_execute("runas", &system32("cmd.exe").to_string_lossy(), Some(&admin_console_parameters(script))) {
-        Ok(()) => Ok(true),
+    if crate::sandbox::on() {
+        return Ok(true);
+    }
+    // conhost ends at once if it doesn't take the program, and otherwise with the console.
+    let wait = Duration::from_secs(2);
+    admin_console(script, |program, parameters| run_as_admin(program, parameters, SW_SHOWNORMAL, wait))
+}
+
+/// Starts the console with `run`, which gives the exit code of what ended at once. It is a window of Windows' own, which
+/// has no button for a new tab, as Windows Terminal does. With the legacy console only cmd itself gets one, and that is
+/// never Windows Terminal either. Whether the account has it can't be looked up before, as it may be another person's.
+fn admin_console(script: &str, run: impl Fn(&Path, &str) -> Result<Option<u32>, u32>) -> Result<bool, String> {
+    let cmd = system32("cmd.exe");
+    let parameters = admin_console_parameters(script);
+    let mut started = run(&system32("conhost.exe"), &format!("{} {parameters}", cmd.display()));
+    if started == Ok(Some(E_INVALIDARG)) {
+        started = run(&cmd, &parameters);
+    }
+    match started {
+        Ok(_) => Ok(true),
         Err(ERROR_CANCELLED) => Ok(false),
         Err(code) => Err(error_text(code)),
     }
@@ -1264,6 +1287,10 @@ pub fn run_elevated(program: &Path, parameters: &str, timeout: Duration) -> Resu
     if crate::sandbox::on() {
         return Err(ERROR_CANCELLED);
     }
+    run_as_admin(program, parameters, SW_HIDE, timeout)
+}
+
+fn run_as_admin(program: &Path, parameters: &str, show: i32, timeout: Duration) -> Result<Option<u32>, u32> {
     let verb = wide("runas");
     let file = wide(program);
     let parameters = wide(parameters);
@@ -1274,7 +1301,7 @@ pub fn run_elevated(program: &Path, parameters: &str, timeout: Duration) -> Resu
     info.lpVerb = verb.as_ptr();
     info.lpFile = file.as_ptr();
     info.lpParameters = parameters.as_ptr();
-    info.nShow = SW_HIDE;
+    info.nShow = show;
     // SAFETY: `cbSize` is set, and the three strings end with a zero and live until the function returns.
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         return Err(last_error());
@@ -1781,13 +1808,65 @@ mod tests {
         let dism = format!(r#""{}" /Online /Cleanup-Image /RestoreHealth"#, system32("Dism.exe").display());
         for repair in [true, false] {
             let parameters = admin_console_parameters(&repair_script(repair));
-            assert!(parameters.starts_with("/d /k title "), "{parameters}");
+            assert!(parameters.starts_with("/d /c title "), "{parameters}");
+            assert!(parameters.ends_with("& pause >nul") && !parameters.contains("/k"), "{parameters}");
             assert!(parameters.contains(&sfc), "{parameters}");
             assert_eq!(parameters.contains(&dism), repair, "{parameters}");
             // Never by a bare name, which cmd.exe would first look for in the folder it starts in.
             assert!(!parameters.contains("& sfc") && !parameters.contains("& DISM"), "{parameters}");
         }
         assert!(system32("sfc.exe").is_file() && system32("Dism.exe").is_file());
+    }
+
+    #[test]
+    fn the_repair_console_opens_with_the_legacy_console_too() {
+        let (host, cmd) = (system32("conhost.exe"), system32("cmd.exe"));
+        let line = admin_console_parameters("echo hi");
+        let in_host = (host.clone(), format!("{} {line}", cmd.display()));
+        let alone = (cmd, line);
+        for (of_host, of_cmd, expected, runs) in [
+            (Ok(None), Ok(None), Ok(true), vec![&in_host]),
+            // Closed at once by the user.
+            (Ok(Some(0)), Ok(None), Ok(true), vec![&in_host]),
+            (Err(ERROR_CANCELLED), Ok(None), Ok(false), vec![&in_host]),
+            (Err(ERROR_ACCESS_DENIED), Ok(None), Err(error_text(ERROR_ACCESS_DENIED)), vec![&in_host]),
+            (Ok(Some(E_INVALIDARG)), Ok(None), Ok(true), vec![&in_host, &alone]),
+            (Ok(Some(E_INVALIDARG)), Err(ERROR_CANCELLED), Ok(false), vec![&in_host, &alone]),
+        ] {
+            let ran = std::cell::RefCell::new(Vec::new());
+            let result = admin_console("echo hi", |program, parameters| {
+                ran.borrow_mut().push((program.to_owned(), parameters.to_owned()));
+                if program == host { of_host } else { of_cmd }
+            });
+            assert_eq!(result, expected, "{of_host:?}, {of_cmd:?}");
+            assert_eq!(ran.borrow().iter().collect::<Vec<_>>(), runs, "{of_host:?}, {of_cmd:?}");
+        }
+    }
+
+    #[test]
+    fn the_repair_console_closes_with_a_key_and_takes_no_commands() {
+        let folder = crate::state::tests::temp_dir("repair-console");
+        let parameters = admin_console_parameters("echo done>ran.txt");
+        let line = format!("--headless {} {parameters}", system32("cmd.exe").display());
+        let mut host = Command::new(system32("conhost.exe"));
+        host.raw_arg(line).current_dir(&*folder).stdin(Stdio::piped()).stdout(Stdio::null());
+        let mut host = host.spawn().unwrap();
+        let mut input = host.stdin.take().unwrap();
+        let started = Instant::now();
+        while host.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_secs(20) {
+            if folder.join("ran.txt").exists() {
+                // The first key closes it. A prompt would run the line instead.
+                let _ = std::io::Write::write_all(&mut input, b"echo typed>typed.txt\r");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let ended = host.try_wait().unwrap().is_some();
+        if !ended {
+            host.kill().unwrap();
+            host.wait().unwrap();
+        }
+        assert!(ended, "the console closes");
+        assert!(folder.join("ran.txt").exists() && !folder.join("typed.txt").exists());
     }
 
     #[test]

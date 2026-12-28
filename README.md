@@ -256,7 +256,8 @@ These tools are at the end of **Settings**. They ask for administrator rights.
 - **Clear DNS cache** forgets the website addresses Windows remembered, for when a site won't load or opens
   the wrong page. It is harmless: the next visit to a site looks its address up again.
 - **Check system files** runs System File Checker (`sfc /scannow`). **Repair Windows** first repairs
-  Windows' own copy of its files with DISM, then checks the system files.
+  Windows' own copy of its files with DISM, then checks the system files. Both run in a window that closes with
+  any key once they are done.
 - **Reset a USB drive** erases a USB stick or memory card and sets it up as one empty drive, for when it
   shows the wrong size, won't format or still holds an old Windows installer. Since erasing can't be undone,
   only USB drives and memory cards are offered, you see what is on the drive first, and you type `ERASE` to
