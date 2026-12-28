@@ -195,7 +195,17 @@ impl App {
         }
 
         ui.add_space(18.0);
-        let mut open = None;
+        if let Some(target) = settings_buttons(ui) {
+            self.actions.push(Action::OpenUrl(target.to_owned()));
+        }
+    }
+}
+
+/// The buttons below the list, for changing something about a device. Returns what a clicked one opens.
+fn settings_buttons(ui: &mut Ui) -> Option<&'static str> {
+    let mut open = None;
+    // With ids of their own, so that the keyboard stays on a button when the list above changes.
+    ui.scope_builder(UiBuilder::new().scope_id(Id::unique("device-settings")), |ui| {
         ui.horizontal(|ui| {
             let windows_10 = system::is_windows_10();
             let page = if windows_10 { "Bluetooth & other devices" } else { "Bluetooth & devices" };
@@ -209,10 +219,8 @@ impl App {
                 open = Some("devmgmt.msc");
             }
         });
-        if let Some(target) = open {
-            self.actions.push(Action::OpenUrl(target.to_owned()));
-        }
-    }
+    });
+    open
 }
 
 /// The id of the button that copies the device in this row, out of `devices` of one kind. It goes by the device, not by
@@ -283,5 +291,33 @@ mod tests {
         let ids = |devices: &[&Device]| -> Vec<Id> { (0..devices.len()).map(|row| copy_id(devices, row)).collect() };
         assert_eq!(ids(&before), ids(&after)[1..]);
         assert_ne!(copy_id(&before, 1), copy_id(&before, 2));
+    }
+
+    #[test]
+    fn the_buttons_below_the_list_keep_the_keyboard_when_it_changes() {
+        let ctx = egui::Context::default();
+        ui::install(&ctx);
+        // One frame with so many devices, and what the buttons open.
+        let frame = |devices: usize, key: Option<egui::Key>| {
+            let modifiers = egui::Modifiers::NONE;
+            let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            let input = egui::RawInput { events: key.map(press).into_iter().collect(), ..Default::default() };
+            let mut open = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                for _ in 0..devices {
+                    ui.label("A device");
+                }
+                open = settings_buttons(ui);
+            });
+            output.textures_delta.clear();
+            open
+        };
+        for _ in 0..2 {
+            assert_eq!(frame(1, Some(egui::Key::Tab)), None);
+        }
+        for devices in [1, 2, 0] {
+            assert_eq!(frame(devices, None), None);
+            assert_eq!(frame(devices, Some(egui::Key::Enter)), Some("devmgmt.msc"), "{devices}");
+        }
     }
 }
