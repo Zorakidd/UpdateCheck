@@ -244,8 +244,19 @@ fn save(state: &State, path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::Settings;
     use crate::state::tests::temp_dir;
-    use crate::state::{Settings, local_now};
+    use chrono::{TimeZone, Utc};
+
+    /// A time in September 2026. The 14th is a Monday, on which a new week begins at 10:00 by default.
+    fn at(day: u32, hour: u32) -> Now {
+        Utc.with_ymd_and_hms(2026, 9, day, hour, 0, 0).unwrap().fixed_offset()
+    }
+
+    /// A Wednesday, with the week well under way.
+    fn midweek() -> Now {
+        at(16, 12)
+    }
 
     #[derive(Default)]
     struct Fake {
@@ -314,7 +325,7 @@ mod tests {
         let dir = temp_dir("first");
         let path = dir.join("data").join("state.json");
         let mut host = Fake::default();
-        let start = prepare(&mut host, &path, &local_now(), false, true).unwrap();
+        let start = prepare(&mut host, &path, &midweek(), false, true).unwrap();
         assert!(host.registered.is_empty());
         // The window asks; started by hand, not as a reminder.
         assert_eq!(opened(&start), Some(false));
@@ -327,7 +338,7 @@ mod tests {
         let path = dir.join("state.json");
         saved(&path, Some(false));
         let mut host = Fake::default();
-        prepare(&mut host, &path, &local_now(), false, true).unwrap();
+        prepare(&mut host, &path, &midweek(), false, true).unwrap();
         assert_eq!(host.registered, [false]);
     }
 
@@ -336,7 +347,7 @@ mod tests {
         let dir = temp_dir("policy");
         let path = dir.join("state.json");
         let mut host = Fake { policy_forbids_updates: true, ..Fake::default() };
-        prepare(&mut host, &path, &local_now(), false, true).unwrap();
+        prepare(&mut host, &path, &midweek(), false, true).unwrap();
         assert_eq!(host.asked, 0);
     }
 
@@ -345,9 +356,9 @@ mod tests {
         let dir = temp_dir("update");
         let path = dir.join("state.json");
         let mut host = Fake { update: Some(Outcome::Installed), ..Fake::default() };
-        assert!(matches!(prepare(&mut host, &path, &local_now(), true, true).unwrap(), Start::Restart));
+        assert!(matches!(prepare(&mut host, &path, &midweek(), true, true).unwrap(), Start::Restart));
         let mut host = Fake { update: Some(Outcome::Failed), ..Fake::default() };
-        let start = prepare(&mut host, &path, &local_now(), true, true).unwrap();
+        let start = prepare(&mut host, &path, &midweek(), true, true).unwrap();
         assert_eq!(opened(&start), Some(true));
         assert!(!updates(&start), "it was just tried");
     }
@@ -357,10 +368,10 @@ mod tests {
         let dir = temp_dir("by-hand");
         let path = dir.join("state.json");
         let mut host = Fake { update: Some(Outcome::Installed), ..Fake::default() };
-        let start = prepare(&mut host, &path, &local_now(), false, true).unwrap();
+        let start = prepare(&mut host, &path, &midweek(), false, true).unwrap();
         assert_eq!((opened(&start), updates(&start), host.asked, host.updated), (Some(false), true, 1, 0));
         // Asked not long ago.
-        assert!(!updates(&prepare(&mut Fake::default(), &path, &local_now(), false, true).unwrap()));
+        assert!(!updates(&prepare(&mut Fake::default(), &path, &midweek(), false, true).unwrap()));
     }
 
     #[test]
@@ -369,11 +380,11 @@ mod tests {
         let path = dir.join("state.json");
         saved(&path, Some(false));
         let mut host = Fake::default();
-        assert!(matches!(prepare(&mut host, &path, &local_now(), true, true).unwrap(), Start::Done));
+        assert!(matches!(prepare(&mut host, &path, &midweek(), true, true).unwrap(), Start::Done));
         assert_eq!(host.registered, [false]);
         assert!(state::load(&path).unwrap().last_reminded.is_none());
         // Nor does it bring an open window to the front.
-        prepare(&mut host, &path, &local_now(), true, false).unwrap();
+        prepare(&mut host, &path, &midweek(), true, false).unwrap();
         assert_eq!(host.focused, 0);
     }
 
@@ -395,10 +406,10 @@ mod tests {
         let dir = temp_dir("busy-update");
         let path = dir.join("state.json");
         let mut host = Fake { busy: true, update: Some(Outcome::Installed), ..Fake::default() };
-        assert!(matches!(prepare(&mut host, &path, &local_now(), true, true).unwrap(), Start::Done));
+        assert!(matches!(prepare(&mut host, &path, &midweek(), true, true).unwrap(), Start::Done));
         assert_eq!(host.asked, 0);
         // Started by hand, it updates all the same.
-        assert!(updates(&prepare(&mut host, &path, &local_now(), false, true).unwrap()));
+        assert!(updates(&prepare(&mut host, &path, &midweek(), false, true).unwrap()));
         assert_eq!(host.asked, 1);
     }
 
@@ -408,12 +419,24 @@ mod tests {
         let path = dir.join("state.json");
         saved(&path, Some(true));
         let mut host = Fake { busy: true, ..Fake::default() };
-        assert!(matches!(prepare(&mut host, &path, &local_now(), true, true).unwrap(), Start::Done));
+        assert!(matches!(prepare(&mut host, &path, &midweek(), true, true).unwrap(), Start::Done));
         // Still due, so the next check reminds, and the one after that doesn't again that day.
         let mut host = Fake::default();
-        assert_eq!(opened(&prepare(&mut host, &path, &local_now(), true, true).unwrap()), Some(true));
+        assert_eq!(opened(&prepare(&mut host, &path, &midweek(), true, true).unwrap()), Some(true));
         assert!(state::load(&path).unwrap().last_reminded.is_some());
-        assert!(matches!(prepare(&mut host, &path, &local_now(), true, true).unwrap(), Start::Done));
+        assert!(matches!(prepare(&mut host, &path, &midweek(), true, true).unwrap(), Start::Done));
+    }
+
+    #[test]
+    fn a_background_check_before_the_new_week_leaves_the_reminder_to_it() {
+        let dir = temp_dir("new-week");
+        let path = dir.join("state.json");
+        saved(&path, Some(true));
+        let mut host = Fake::default();
+        assert!(matches!(prepare(&mut host, &path, &at(14, 8), true, true).unwrap(), Start::Done));
+        prepare(&mut host, &path, &at(14, 8), true, false).unwrap();
+        assert_eq!(host.focused, 0);
+        assert_eq!(opened(&prepare(&mut host, &path, &at(14, 10), true, true).unwrap()), Some(true));
     }
 
     #[test]
@@ -422,9 +445,9 @@ mod tests {
         let path = dir.join("state.json");
         saved(&path, Some(true));
         let mut host = Fake { no_window: true, ..Fake::default() };
-        assert!(matches!(prepare(&mut host, &path, &local_now(), false, false).unwrap(), Start::NoWindow));
+        assert!(matches!(prepare(&mut host, &path, &midweek(), false, false).unwrap(), Start::NoWindow));
         // Nobody waits for a background check.
-        assert!(matches!(prepare(&mut host, &path, &local_now(), true, false).unwrap(), Start::Done));
+        assert!(matches!(prepare(&mut host, &path, &midweek(), true, false).unwrap(), Start::Done));
     }
 
     #[test]
@@ -433,15 +456,15 @@ mod tests {
         let path = dir.join("state.json");
         saved(&path, Some(true));
         let mut host = Fake::default();
-        assert!(matches!(prepare(&mut host, &path, &local_now(), false, false).unwrap(), Start::Done));
+        assert!(matches!(prepare(&mut host, &path, &midweek(), false, false).unwrap(), Start::Done));
         assert_eq!(host.focused, 1);
         // A background check with a reminder due shows the open window too, and one without leaves it alone.
-        prepare(&mut host, &path, &local_now(), true, false).unwrap();
+        prepare(&mut host, &path, &midweek(), true, false).unwrap();
         assert_eq!(host.focused, 2);
         let mut state = state::load(&path).unwrap();
-        state.last_reminded = Some(local_now().date_naive());
+        state.last_reminded = Some(midweek().date_naive());
         state::save(&state, &path).unwrap();
-        prepare(&mut host, &path, &local_now(), true, false).unwrap();
+        prepare(&mut host, &path, &midweek(), true, false).unwrap();
         assert_eq!(host.focused, 2);
         // The second copy changes nothing, nor does it register anything.
         assert!(host.registered.is_empty());

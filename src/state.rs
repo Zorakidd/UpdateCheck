@@ -213,11 +213,16 @@ impl State {
 
     /// The day the current week began: the latest reminder day whose reminder hour has passed.
     pub fn current_cycle_start(&self, now: &Now) -> NaiveDate {
-        let mut back = (now.weekday().num_days_from_monday() + 7 - self.settings.weekday % 7) % 7;
-        if back == 0 && now.hour() < self.settings.hour {
-            back = 7;
-        }
+        let back = match (now.weekday().num_days_from_monday() + 7 - self.settings.weekday % 7) % 7 {
+            0 if self.begins_later_today(now) => 7,
+            back => back,
+        };
         now.date_naive() - Duration::days(i64::from(back))
+    }
+
+    /// Whether today is the reminder day and its hour is still to come.
+    fn begins_later_today(&self, now: &Now) -> bool {
+        now.weekday().num_days_from_monday() == self.settings.weekday % 7 && now.hour() < self.settings.hour
     }
 
     /// The day the next week begins, at the reminder hour.
@@ -333,9 +338,13 @@ impl State {
         count
     }
 
-    /// Whether to open the window for this week's checklist: at most once a day, until it is finished.
+    /// Whether to open the window for this week's checklist: at most once a day, until it is finished. On the day a
+    /// new week begins, that reminder is kept for the new checklist. What is ticked before would be gone with the old.
     pub fn should_remind(&self, now: &Now) -> bool {
-        !self.steps.is_empty() && !self.is_complete() && self.last_reminded != Some(now.date_naive())
+        !self.steps.is_empty()
+            && !self.is_complete()
+            && !self.begins_later_today(now)
+            && self.last_reminded != Some(now.date_naive())
     }
 
     /// Give the checklist the default steps added since it was saved, each once, next to the default steps
@@ -747,6 +756,19 @@ pub mod tests {
         state.set_done("a", true, &now);
         state.set_done("b", true, &now);
         assert!(!state.should_remind(&at(16, 10, 0)));
+    }
+
+    #[test]
+    fn on_the_reminder_day_the_reminder_waits_for_the_new_week() {
+        let mut state = make_state(0, 10);
+        state.roll_over(&at(8, 11, 0));
+        assert!(state.should_remind(&at(13, 23, 0)));
+        assert!(!state.should_remind(&at(14, 0, 0)));
+        assert!(!state.should_remind(&at(14, 9, 59)));
+        assert!(state.roll_over(&at(14, 10, 0)));
+        assert!(state.should_remind(&at(14, 10, 0)));
+        // A week that begins at midnight leaves nothing to wait for.
+        assert!(make_state(0, 0).should_remind(&at(14, 0, 0)));
     }
 
     #[test]
