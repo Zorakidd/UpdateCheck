@@ -1775,7 +1775,8 @@ impl App {
         for action in std::mem::take(&mut self.actions) {
             self.apply(action);
         }
-        self.typing = ctx.egui_wants_keyboard_input();
+        // Not `egui_wants_keyboard_input`, which any control with the keyboard answers with yes.
+        self.typing = ctx.text_edit_focused();
         self.popup_open = ctx.any_popup_open();
         self.schedule_repaint(&ctx);
     }
