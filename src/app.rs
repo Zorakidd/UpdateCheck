@@ -155,13 +155,18 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool, update: bool) ->
             system::APP_NAME,
             options,
             Box::new(move |creation| {
-                // Moved in pixels while it is still hidden. The options above would count in points of whichever
-                // screen Windows creates the window on.
-                if let (Some(place), Some(window)) = (place, creation.winit_window())
+                // Moved in pixels while it is still hidden. The options above count in points of whichever screen
+                // Windows creates the window on, and take the middle of the whole screen, partly behind the taskbar.
+                if position.is_none()
+                    && let Some(window) = creation.winit_window()
                     && let Ok(mut corner) = window.outer_position()
                 {
-                    (corner.x, corner.y) = (place.x, place.y);
-                    window.set_outer_position(corner);
+                    let size = window.outer_size().cast::<i32>();
+                    let middle = || system::middle_of_the_screen(size.width, size.height);
+                    if let Some(to) = place.map(|place| (place.x, place.y)).or_else(middle) {
+                        (corner.x, corner.y) = to;
+                        window.set_outer_position(corner);
+                    }
                 }
                 if let Some(gpu) = &creation.wgpu_render_state {
                     gpu.device.set_device_lost_callback(|reason, message| {

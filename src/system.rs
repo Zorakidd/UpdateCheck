@@ -1461,23 +1461,47 @@ pub fn on_a_screen(left: i32, top: i32, right: i32, bottom: i32) -> bool {
     !unsafe { MonitorFromRect(&area, MONITOR_DEFAULTTONULL) }.is_null()
 }
 
-/// The window's height in points: as designed, or less on a small screen.
-pub fn window_height(designed: f32) -> f32 {
+/// The main screen without the taskbar, in pixels.
+fn work_area() -> Option<RECT> {
     let mut area = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     // SAFETY: SPI_GETWORKAREA writes one RECT, and the pointer is to a local one.
     let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0) };
+    (ok != 0 && area.right > area.left && area.bottom > area.top).then_some(area)
+}
+
+/// The window's height in points: as designed, or less on a small screen.
+pub fn window_height(designed: f32) -> f32 {
+    let Some(area) = work_area() else { return designed };
     // SAFETY: The call only returns a value.
     let dpi = unsafe { GetDpiForSystem() }.max(96) as f32;
-    if ok == 0 || area.bottom <= area.top {
-        return designed;
-    }
     let available = (area.bottom - area.top) as f32 / (dpi / 96.0) - 40.0;
     designed.min(available.max(400.0))
+}
+
+/// Where a window of this size, in pixels, is in the middle of the main screen and clear of the taskbar.
+pub fn middle_of_the_screen(width: i32, height: i32) -> Option<(i32, i32)> {
+    work_area().map(|area| middle_of(&area, width, height))
+}
+
+/// The top left corner of a window in the middle of the area. One that is too big sticks out at the right and
+/// the bottom, so that its title bar can be reached.
+fn middle_of(area: &RECT, width: i32, height: i32) -> (i32, i32) {
+    let middle = |from: i32, to: i32, size: i32| from + ((to - from - size) / 2).max(0);
+    (middle(area.left, area.right, width), middle(area.top, area.bottom, height))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_window_is_in_the_middle_clear_of_the_taskbar() {
+        let area = |left, top, right, bottom| RECT { left, top, right, bottom };
+        assert_eq!(middle_of(&area(0, 0, 1024, 728), 576, 696), (224, 16));
+        assert_eq!(middle_of(&area(-1870, 40, 0, 1080), 576, 696), (-1223, 212));
+        // One that is too big keeps its title bar in reach.
+        assert_eq!(middle_of(&area(0, 40, 800, 600), 900, 700), (0, 40));
+    }
 
     /// What was seen of a program that runs in an open console for about 2 seconds and ends with `code`: whether it
     /// ran and whether it failed. With `hosted` the console is started through the host of its window.
