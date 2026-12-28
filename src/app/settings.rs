@@ -1,6 +1,8 @@
 //! Settings: when the reminder comes, how the window looks, the checklist's steps, the app's own updates and
 //! the tools for when Windows misbehaves.
 
+use std::time::{Duration, Instant};
+
 use eframe::egui;
 use egui::{ComboBox, Id, Key, Rect, RichText, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
@@ -19,8 +21,9 @@ pub(super) struct SettingsPage {
     update: Option<Task<updater::Outcome>>,
     /// What the last look for an update found, and whether it installed one.
     update_text: Option<(String, bool)>,
-    /// A new week began in the open window, and a newer version hasn't been looked for since.
-    pub(super) update_wanted: bool,
+    /// From when on to look for a newer version without being asked: a new week began in the open window, or the last
+    /// look got nowhere.
+    pub(super) update_wanted: Option<Instant>,
     files: Option<Task<Result<bool, String>>>,
     files_text: Option<String>,
     repair: Option<Task<Result<bool, String>>>,
@@ -39,7 +42,7 @@ impl SettingsPage {
             focus_title: false,
             update: None,
             update_text: None,
-            update_wanted: false,
+            update_wanted: None,
             files: None,
             files_text: None,
             repair: None,
@@ -79,13 +82,22 @@ fn started_text(result: Option<Result<bool, String>>) -> Result<String, String> 
     }
 }
 
-/// Whether to look for a newer version now that one is `wanted` since the new week began. During a full-screen game
-/// nothing is downloaded, and it stays wanted until that is over. `due` is asked last, as it notes the try.
-fn looks_now(wanted: &mut bool, possible: bool, busy: impl FnOnce() -> bool, due: impl FnOnce() -> bool) -> bool {
-    if *wanted && possible && busy() {
+/// How long after a look that got nowhere the next one comes. The first minute after standby often has no network yet.
+const LOOK_AGAIN: Duration = Duration::from_secs(60 * 60);
+
+/// Whether to look for a newer version now, if one is `wanted` and its time has come. During a full-screen game nothing
+/// is downloaded, and it stays wanted until that is over. `due` is asked last, as it notes the try.
+fn looks_now(
+    wanted: &mut Option<Instant>,
+    possible: bool,
+    busy: impl FnOnce() -> bool,
+    due: impl FnOnce() -> bool,
+) -> bool {
+    if wanted.is_none_or(|from| Instant::now() < from) || (possible && busy()) {
         return false;
     }
-    std::mem::take(wanted) && possible && due()
+    *wanted = None;
+    possible && due()
 }
 
 impl App {
@@ -119,6 +131,7 @@ impl App {
                     false,
                 ),
                 Some(updater::Outcome::Failed) | None => {
+                    self.settings.update_wanted = Some(Instant::now() + LOOK_AGAIN);
                     ("Couldn't look for updates. The log has the details.".to_owned(), false)
                 }
             });
@@ -570,7 +583,8 @@ mod tests {
             ((true, false, true, true), (false, false, false)),
             ((false, true, false, true), (false, false, false)),
         ] {
-            let (mut wanted, possible, busy, due) = case;
+            let (wanted, possible, busy, due) = case;
+            let mut wanted = wanted.then(Instant::now);
             let mut asked = false;
             let looks = looks_now(
                 &mut wanted,
@@ -581,14 +595,18 @@ mod tests {
                     due
                 },
             );
-            assert_eq!((looks, wanted, asked), expected, "{case:?}");
+            assert_eq!((looks, wanted.is_some(), asked), expected, "{case:?}");
         }
+        let later = Some(Instant::now() + LOOK_AGAIN);
+        let mut wanted = later;
+        assert!(!looks_now(&mut wanted, true, || false, || panic!("it isn't time yet")));
+        assert_eq!(wanted, later);
     }
 
     #[test]
     fn a_game_puts_the_look_off_without_noting_a_try() {
         let dir = temp_dir("update-in-a-game");
-        let mut wanted = true;
+        let mut wanted = Some(Instant::now());
         let due = || updater::due(&dir, &state::local_now());
         assert!(!looks_now(&mut wanted, true, || true, due));
         assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0);
