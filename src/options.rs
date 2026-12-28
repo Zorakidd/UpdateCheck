@@ -39,7 +39,7 @@ struct Switch {
     happens: &'static str,
     gain: &'static str,
     cost: &'static str,
-    /// Where Windows' own Settings has it.
+    /// Where Settings has it on Windows 11.
     place: &'static str,
     values: &'static [Value],
     /// What a policy sets to keep it off or on, whatever the values above say. Only ever read.
@@ -225,6 +225,17 @@ impl Switch {
         }
     }
 
+    /// Where to find it in Windows. Settings calls the group Privacy on Windows 10, and has no search highlights there.
+    fn found_at(&self, windows_10: bool) -> String {
+        if !windows_10 {
+            format!("In Settings it is under {}.", self.place)
+        } else if self.id == "highlights" {
+            "Right-click the taskbar to find it under Search.".to_owned()
+        } else {
+            format!("In Settings it is under {}.", self.place.replace("Privacy & security", "Privacy"))
+        }
+    }
+
     fn sets(&self, on: bool) -> Vec<Set> {
         let set = |value: &Value| Set {
             key: value.key.to_owned(),
@@ -286,7 +297,7 @@ fn turn(journal: &Journal, items: &[Item], on: bool) -> Result<String, String> {
         return Err(format!("Windows didn't let Update Check turn {word} {}.", apps::and_list(&failed)));
     }
     Ok(match done.as_slice() {
-        [one] => format!("Turned {word}: {}. In Settings it is under {}.", one.name, one.place),
+        [one] => format!("Turned {word}: {}. {}", one.name, one.found_at(system::is_windows_10())),
         all => format!("Turned {word} {} things. Undo is under Settings > Changes.", all.len()),
     })
 }
@@ -336,6 +347,22 @@ mod tests {
         let ids = |windows_10| offered(windows_10).map(|switch| switch.id).collect::<Vec<_>>();
         assert_eq!(ids(true), ["typing", "launches", "feedback", "highlights", "speech"]);
         assert_eq!(ids(false), ["typing", "launches", "feedback", "highlights", "web-results", "speech"]);
+    }
+
+    #[test]
+    fn where_a_switch_is_goes_by_the_windows() {
+        let found_at = |windows_10| offered(windows_10).map(|switch| switch.found_at(windows_10)).collect::<Vec<_>>();
+        assert_eq!(
+            found_at(true),
+            [
+                "In Settings it is under Privacy > Inking & typing personalization.",
+                "In Settings it is under Privacy > General.",
+                "In Settings it is under Privacy > Diagnostics & feedback.",
+                "Right-click the taskbar to find it under Search.",
+                "In Settings it is under Privacy > Speech.",
+            ]
+        );
+        assert!(found_at(false).iter().all(|text| text.starts_with("In Settings it is under Privacy & security > ")));
     }
 
     #[test]
