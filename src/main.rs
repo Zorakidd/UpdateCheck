@@ -45,6 +45,7 @@ mod sticky_keys;
 mod store;
 mod support;
 mod system;
+mod system_fonts;
 mod temp_files;
 mod tidy;
 mod tweaks;

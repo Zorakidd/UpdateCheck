@@ -143,8 +143,8 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool, update: bool) ->
         viewport,
         centered: position.is_none() && place.is_none(),
         wgpu_options,
-        // Segoe UI and egui's own fonts cover the window's text; looking through every installed font for
-        // more would only slow the start.
+        // Segoe UI and egui's own fonts cover the window's text, and `system_fonts` has a font for each script they
+        // lack. Looking through every installed font for more would only slow the start.
         system_font_fallback: false,
         ..Default::default()
     };

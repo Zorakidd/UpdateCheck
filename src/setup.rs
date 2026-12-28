@@ -918,7 +918,7 @@ pub fn look() -> Found {
 }
 
 /// The language Windows is shown in for the user, such as de-DE.
-fn ui_language() -> String {
+pub fn ui_language() -> String {
     use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
     let mut count = 0u32;
     let mut length = 0u32;

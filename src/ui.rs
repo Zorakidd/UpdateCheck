@@ -12,7 +12,7 @@ use egui::{
     WidgetInfo, pos2, vec2,
 };
 
-use crate::system;
+use crate::{system, system_fonts};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
@@ -136,6 +136,7 @@ fn fonts() -> FontDefinitions {
 /// Fonts and both themes' styles. The window then follows whichever theme is chosen.
 pub fn install(ctx: &Context) {
     ctx.set_fonts(fonts());
+    ctx.set_font_providers(system_fonts::providers());
     ctx.style_mut_of(Theme::Light, |style| apply(style, &LIGHT, false));
     ctx.style_mut_of(Theme::Dark, |style| apply(style, &DARK, true));
 }
