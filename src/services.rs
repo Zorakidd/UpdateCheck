@@ -424,7 +424,7 @@ pub enum State {
 /// desktop, as a laptop needs it on the way. Windows 11 has Internet Explorer's file too, but only to open Edge.
 pub fn scan() -> Vec<(Part, State)> {
     let desktop = on_desktop();
-    let windows_10 = system::windows_build().is_some_and(|build| build < system::WINDOWS_11);
+    let windows_10 = system::is_windows_10();
     let offered = |part: &Part| match part.spec().only {
         Only::Any => true,
         Only::Desktop => desktop,

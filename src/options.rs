@@ -254,7 +254,13 @@ fn has_web_policy(edition: &str) -> bool {
 }
 
 pub fn items() -> Vec<Item> {
-    SWITCHES.iter().map(Switch::item).collect()
+    offered(system::is_windows_10()).map(Switch::item).collect()
+}
+
+/// The switches this Windows goes by. Windows 10 has none for web results: since version 2004 its search asks Bing
+/// whatever the values say, and only a policy stops it.
+fn offered(windows_10: bool) -> impl Iterator<Item = &'static Switch> {
+    SWITCHES.iter().filter(move |switch| !windows_10 || switch.id != "web-results")
 }
 
 /// Turns the switches on or off. Returns what to say about it.
@@ -323,6 +329,13 @@ mod tests {
             assert!(!web.on(|_, value| set(value)), "{} alone", off.value);
             assert!(!web.on(|_, value| set(value).filter(|&now| now == 0)), "{} without the others", off.value);
         }
+    }
+
+    #[test]
+    fn web_results_are_only_offered_where_windows_goes_by_the_switch() {
+        let ids = |windows_10| offered(windows_10).map(|switch| switch.id).collect::<Vec<_>>();
+        assert_eq!(ids(true), ["typing", "launches", "feedback", "highlights", "speech"]);
+        assert_eq!(ids(false), ["typing", "launches", "feedback", "highlights", "web-results", "speech"]);
     }
 
     #[test]

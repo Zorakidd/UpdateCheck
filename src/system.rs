@@ -204,6 +204,11 @@ pub fn windows_build() -> Option<u32> {
         .ok()
 }
 
+/// Whether this is Windows 10, which has some things in other places than Windows 11, or not at all.
+pub fn is_windows_10() -> bool {
+    windows_build().is_some_and(|build| build < WINDOWS_11)
+}
+
 /// Whether this is a Windows for servers, which ships with other values than the one for PCs.
 pub fn is_server() -> bool {
     let here = || reg_string(Hive::LocalMachine, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "InstallationType");
