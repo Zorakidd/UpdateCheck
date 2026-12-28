@@ -11,7 +11,7 @@ use eframe::egui;
 use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
 use super::checklist::Tone;
-use super::{Action, App, Page, Tab, Task, finished};
+use super::{Action, App, Page, Registry, Tab, Task, finished};
 use crate::apps::{self, Scan};
 use crate::tidy::Area;
 use crate::ui::{self, Look};
@@ -152,6 +152,8 @@ impl App {
             });
             self.apps.selected.clear();
             self.apps.removal_names.clear();
+            // Windows may wait for a restart now.
+            self.registry = Registry::read();
             self.start_scan();
         }
         if let Some(result) = finished(&mut self.apps.turning_on) {

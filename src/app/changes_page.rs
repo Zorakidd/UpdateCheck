@@ -4,7 +4,7 @@
 use eframe::egui;
 use egui::{Id, Margin, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 
-use super::{Action, App, Page, Task, finished};
+use super::{Action, App, Page, Registry, Task, finished};
 use crate::changes::{self, Change, Step, Undo};
 use crate::tidy::Area;
 use crate::ui::{self, Look};
@@ -83,6 +83,8 @@ impl App {
             // A listing under way may have looked before the change was undone.
             self.changes.loading = None;
             self.load_changes();
+            // It may have turned on a part of Windows, or off a service that Windows Update needs.
+            self.registry = Registry::read();
             self.setup_changed();
             // The checklist counts the firewall rules, and the Apps tab the other two.
             self.look_again([Area::Firewall, Area::Privacy, Area::Tweaks]);

@@ -117,12 +117,12 @@ fn steps_to_tick(state: &State, status: impl Fn(&str) -> Status) -> Vec<&'static
         .collect()
 }
 
-/// Whether the step asks for a restart. Windows Update's says so even if its search failed: a restart that is due can be
-/// told without it, and may be what gets Windows Update going again.
+/// Whether the step asks for a restart. Windows Update's says so even if its search found nothing or failed: the restart
+/// may be for a part of Windows that was removed or turned on, or be what gets Windows Update going again.
 fn asks_for_restart(id: &str, status: Status, restart: bool) -> bool {
     match status {
         Status::RestartPending => true,
-        Status::CheckFailed => restart && id == state::WINDOWS_UPDATE_STEP,
+        Status::NothingPending | Status::CheckFailed => restart && id == state::WINDOWS_UPDATE_STEP,
         _ => false,
     }
 }
@@ -212,7 +212,10 @@ impl App {
             },
             state::DEFENDER_STEP => self.virus_protection().0,
             state::WINDOWS_UPDATE_STEP if self.updates_off(id) => Status::Pending(1),
-            _ => self.pending.status(id),
+            _ => match self.pending.status(id) {
+                status if asks_for_restart(id, status, self.registry.restart) => Status::RestartPending,
+                status => status,
+            },
         }
     }
 
@@ -427,10 +430,10 @@ impl App {
                     let new = at_tick.map_or(0, |known| self.pending.new_since(id, known));
                     parts.push((pending::describe(id, count, new), Tone::ToDo));
                 }
-                Status::NothingPending => parts.push(("nothing waiting".to_owned(), Tone::Good)),
                 status if asks_for_restart(id, status, self.registry.restart) => {
-                    parts.push(("restart to finish an update or a removal".to_owned(), Tone::ToDo));
+                    parts.push(("restart to finish changes to Windows".to_owned(), Tone::ToDo));
                 }
+                Status::NothingPending => parts.push(("nothing waiting".to_owned(), Tone::Good)),
                 // Nothing to say that would help; the step is there to be looked into by hand anyway.
                 Status::RestartPending | Status::CheckFailed => {}
             }
@@ -707,18 +710,21 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_is_asked_for_even_if_the_search_failed() {
+    fn a_restart_is_asked_for_even_if_the_search_found_nothing() {
         use Status::{CheckFailed, Checking, NothingPending, Pending, RestartPending};
         for (id, status, restart, expected) in [
             (state::WINDOWS_UPDATE_STEP, CheckFailed, true, true),
             (state::WINDOWS_UPDATE_STEP, CheckFailed, false, false),
+            // Such as after a part of Windows was removed or turned on.
+            (state::WINDOWS_UPDATE_STEP, NothingPending, true, true),
+            (state::WINDOWS_UPDATE_STEP, NothingPending, false, false),
             // The same search is the drivers' too, but the restart needn't be for them.
             (state::DRIVERS_STEP, CheckFailed, true, false),
+            (state::DRIVERS_STEP, NothingPending, true, false),
             (state::WINGET_STEP, CheckFailed, true, false),
             (state::WINDOWS_UPDATE_STEP, RestartPending, true, true),
             // What the search found says more, and until it is through the step says that it is checking.
             (state::WINDOWS_UPDATE_STEP, Pending(2), true, false),
-            (state::WINDOWS_UPDATE_STEP, NothingPending, true, false),
             (state::WINDOWS_UPDATE_STEP, Checking, true, false),
         ] {
             assert_eq!(asks_for_restart(id, status, restart), expected, "{id} {status:?} {restart}");

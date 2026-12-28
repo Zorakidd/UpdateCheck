@@ -22,7 +22,7 @@ const LABEL_WIDTH: f32 = 104.0;
 #[derive(Default)]
 pub(super) struct InfoPage {
     sections: Vec<Section>,
-    /// Whether Windows waits for a restart to finish an update or a removal.
+    /// Whether Windows waits for a restart to finish changes.
     restart: bool,
     loading: Option<Task<Vec<Section>>>,
     read_at: Option<Instant>,

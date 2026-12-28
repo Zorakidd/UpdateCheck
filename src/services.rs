@@ -1116,7 +1116,7 @@ mod tests {
             (-2146498548, "Windows couldn't remove it. (error 0x800F080C)"),
             (
                 -2146498554,
-                "Windows is waiting for a restart to finish an update or a removal. Restart the PC, then try again.",
+                "Windows is waiting for a restart to finish an earlier change. Restart the PC, then try again.",
             ),
             (
                 -2146498529,

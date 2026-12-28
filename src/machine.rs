@@ -26,8 +26,7 @@ pub const RESTART_PENDING: u32 = 0x800F_0806;
 pub fn dism_advice(code: u32) -> Option<String> {
     match code {
         RESTART_PENDING => {
-            let text =
-                "Windows is waiting for a restart to finish an update or a removal. Restart the PC, then try again.";
+            let text = "Windows is waiting for a restart to finish an earlier change. Restart the PC, then try again.";
             Some(text.to_owned())
         }
         // Windows' own copy of its files is damaged, or a file is missing there.

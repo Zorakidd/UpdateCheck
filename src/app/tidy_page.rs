@@ -174,8 +174,11 @@ impl App {
             if matches!(area, Area::Space | Area::Windows) {
                 self.storage = system::system_drive_space();
             }
-            if area == Area::Updates {
+            if matches!(area, Area::Updates | Area::Windows) {
+                // Windows may wait for a restart now.
                 self.registry = Registry::read();
+            }
+            if area == Area::Updates {
                 self.recheck_step(pending::WINDOWS_UPDATE);
             }
             // A look under way may have been before the change.
