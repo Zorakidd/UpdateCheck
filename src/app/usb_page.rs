@@ -291,8 +291,11 @@ impl App {
         self.usb_result(ui);
         self.drive_list(ui);
         let Some(disk) = self.usb.picked.clone() else { return };
-        self.drive_setup(ui, &disk);
-        self.confirm_reset(ui, &disk);
+        // With ids of its own, so that typing a name goes on when another drive comes or goes in the list above.
+        ui.scope_builder(egui::UiBuilder::new().scope_id(Id::unique("usb-set-up")), |ui| {
+            self.drive_setup(ui, &disk);
+            self.confirm_reset(ui, &disk);
+        });
     }
 
     fn usb_result(&mut self, ui: &mut Ui) {
