@@ -2138,7 +2138,9 @@ fn show_dialog(ctx: &egui::Context, id: Id, text: &DialogText, focus: bool, delt
                 ui.add_space((width - taken).max(0.0));
                 for index in line {
                     let (label, look) = &text.buttons[index];
-                    let response = ui::button(ui, label, *look);
+                    // With an id of its own, or it would lose the keyboard when it moves to another line.
+                    let (_, place) = ui.allocate_space(vec2(widths[index], ui::BUTTON_HEIGHT));
+                    let response = ui::button_at(ui, place, id.with(("button", index)), label, *look, true);
                     if focus && index == text.focus {
                         response.request_focus();
                     }
