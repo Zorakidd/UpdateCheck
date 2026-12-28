@@ -1,7 +1,7 @@
 //! What the app can tidy up on the PC, by area: things to turn off, remove or clean up, each with what happens, what
 //! it brings, what it costs and the way back, so the window can say all of it before anything is done.
 
-use crate::{cleanup, firewall, old_updates, options, tweaks};
+use crate::{cleanup, firewall, old_updates, options, tweaks, update_services};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Area {
@@ -16,16 +16,19 @@ pub enum Area {
     Firewall,
     /// What old tuning guides changed for the whole PC, for the Apps tab.
     Tweaks,
+    /// Services Windows Update needs that were turned off, for the checklist's Windows Update.
+    Updates,
 }
 
 impl Area {
-    pub const ALL: [Area; 6] = [Area::Space, Area::Windows, Area::Folders, Area::Privacy, Area::Firewall, Area::Tweaks];
+    pub const ALL: [Area; 7] =
+        [Area::Space, Area::Windows, Area::Folders, Area::Privacy, Area::Firewall, Area::Tweaks, Area::Updates];
 
     pub fn title(self) -> &'static str {
         match self {
             Area::Folders => "Big folders",
             Area::Privacy => "Privacy",
-            Area::Space | Area::Windows | Area::Firewall | Area::Tweaks => "",
+            Area::Space | Area::Windows | Area::Firewall | Area::Tweaks | Area::Updates => "",
         }
     }
 
@@ -40,7 +43,7 @@ impl Area {
                 "What Windows notes down about you or shows you unasked. These are the same switches as in Windows' \
                  Settings, for your account only."
             }
-            Area::Space | Area::Windows | Area::Firewall | Area::Tweaks => "",
+            Area::Space | Area::Windows | Area::Firewall | Area::Tweaks | Area::Updates => "",
         }
     }
 }
@@ -142,6 +145,7 @@ pub fn look(area: Area) -> Result<Vec<Item>, String> {
         Area::Privacy => Ok(options::items()),
         Area::Firewall => Ok(firewall::items()),
         Area::Tweaks => Ok(tweaks::items()),
+        Area::Updates => Ok(update_services::items()),
     }
 }
 
@@ -163,6 +167,7 @@ pub fn run(area: Area, items: &[Item], on: bool) -> Result<String, String> {
         Area::Privacy => options::run(items, on),
         Area::Firewall => firewall::run(items),
         Area::Tweaks => tweaks::run(items),
+        Area::Updates => update_services::run(),
     }
 }
 
@@ -181,7 +186,14 @@ pub fn points(items: &[Item], on: bool) -> Vec<Point> {
     if on {
         points.push(point("What happens", joined(items, |item| &item.preview.on)));
         points.push(point("What it is", joined(items, |item| &item.about)));
-        points.push(point("Way back", "Turn it off here again at any time.".to_owned()));
+        let (lasting, others): (Vec<Item>, Vec<Item>) = items.iter().cloned().partition(|item| item.preview.lasting);
+        if !lasting.is_empty() {
+            let text = joined(&lasting, |item| &item.preview.back);
+            points.push(Point { label: "Can't be undone".to_owned(), text, warn: true });
+        }
+        if !others.is_empty() {
+            points.push(point("Way back", "Turn it off here again at any time.".to_owned()));
+        }
     } else {
         match items {
             [Item { preview, .. }, others @ ..] if others.iter().all(|item| item.preview == *preview) => {

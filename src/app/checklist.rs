@@ -14,10 +14,12 @@ use egui::{
 use super::{Action, App, Page, tidy_page};
 use crate::graphics::{Card, DriverStatus, Vendor};
 use crate::pending::{self, Status};
+use crate::protection::Health;
+use crate::services::Start;
 use crate::state::{self, State, Step};
 use crate::tidy::{Area, Control, Item};
 use crate::ui::{self, Look, Palette};
-use crate::{cleanup, system};
+use crate::{cleanup, system, update_services};
 
 /// Where a card's text begins, right of its check box.
 const LEFT: f32 = 46.0;
@@ -33,8 +35,9 @@ const ITEMS_SHOWN: usize = 5;
 const BESIDE_BUTTONS: f32 = 200.0;
 /// The steps that tick themselves off once their lookup finds nothing waiting. For Windows Update that includes
 /// no restart still to make, for graphics every card's driver known to be up to date, for Microsoft Defender
-/// protection updated within a day, and for Free up space at least `LOW_SPACE` free and nothing left to clean
-/// up. The Microsoft Store and backups have nothing the app can look up.
+/// protection updated within a day or another virus scanner in its place, and for Free up space at least
+/// `LOW_SPACE` free and nothing left to clean up. Defender and Firewall also wait for Windows to find nothing wrong
+/// with them. The Microsoft Store and backups have nothing the app can look up.
 const TICKED_WHEN_NOTHING_WAITS: &[&str] = &[
     state::WINDOWS_UPDATE_STEP,
     state::DRIVERS_STEP,
@@ -47,12 +50,18 @@ const TICKED_WHEN_NOTHING_WAITS: &[&str] = &[
 ];
 /// Protection updates this old or newer leave nothing for the Defender step to do.
 const DEFENDER_FRESH: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+/// The page about the firewall in Windows Security.
+const FIREWALL_PAGE: &str = "windowsdefender://network";
 
 /// What a button on a step's card does.
 enum Press {
     Open,
     CleanUp(Area, Vec<Item>),
     Folders,
+    /// Turns on what Windows Update needs.
+    TurnOn,
+    /// Opens Windows' page about the firewall.
+    Firewall,
 }
 
 /// How a part of a card's line under its title reads: as a plain fact, as something to do, or as good news.
@@ -105,6 +114,36 @@ fn steps_to_tick(state: &State, status: impl Fn(&str) -> Status) -> Vec<&'static
         .collect()
 }
 
+/// Whether virus protection has something to do, and what its card says about it. `defender` is how Defender's service
+/// starts, and `updated` when its protection last was. It steps back by itself for another scanner, and gets no
+/// updates then.
+fn virus_protection(
+    health: Option<Health>,
+    defender: Option<Start>,
+    updated: Option<std::time::SystemTime>,
+) -> (Status, Option<(&'static str, Tone)>) {
+    let runs = matches!(defender, Some(Start::Auto | Start::DelayedAuto));
+    match health {
+        None => (Status::Checking, None),
+        Some(Health::Attention) => {
+            (Status::Pending(1), Some(("Windows says virus protection needs attention", Tone::ToDo)))
+        }
+        Some(Health::Good) if !runs => {
+            (Status::NothingPending, Some(("another virus scanner protects this PC", Tone::Plain)))
+        }
+        Some(Health::Unknown) if defender == Some(Start::Disabled) => {
+            (Status::Pending(1), Some(("Microsoft Defender is turned off on this PC", Tone::ToDo)))
+        }
+        Some(Health::Unknown) if !runs => (Status::CheckFailed, None),
+        _ => match updated {
+            // A time still to come counts as just now.
+            Some(updated) if updated.elapsed().unwrap_or_default() <= DEFENDER_FRESH => (Status::NothingPending, None),
+            Some(_) => (Status::Pending(1), None),
+            None => (Status::CheckFailed, None),
+        },
+    }
+}
+
 impl App {
     /// Ticks off a step whose lookup found nothing waiting, such as Desktop apps when winget has no upgrades.
     pub(super) fn tick_steps_with_nothing_waiting(&mut self) {
@@ -152,18 +191,30 @@ impl App {
                 Some((_, tone)) => found(tone == Tone::Good),
                 None => Status::Checking,
             },
-            state::FIREWALL_STEP => match self.found_in(Area::Firewall) {
-                Some(Ok(items)) => found(items.is_empty()),
-                Some(Err(_)) => Status::CheckFailed,
-                None => Status::Checking,
+            state::FIREWALL_STEP => match (self.protection.map(|now| now.firewall), self.found_in(Area::Firewall)) {
+                (Some(Health::Attention), _) => Status::Pending(1),
+                (None, _) | (_, None) => Status::Checking,
+                (_, Some(Ok(items))) => found(items.is_empty()),
+                (_, Some(Err(_))) => Status::CheckFailed,
             },
-            // A time still to come counts as just now.
-            state::DEFENDER_STEP => match self.registry.defender_updated {
-                Some(updated) => found(updated.elapsed().unwrap_or_default() <= DEFENDER_FRESH),
-                None => Status::CheckFailed,
-            },
+            state::DEFENDER_STEP => self.virus_protection().0,
+            state::WINDOWS_UPDATE_STEP if self.updates_off(id) => Status::Pending(1),
             _ => self.pending.status(id),
         }
+    }
+
+    fn virus_protection(&self) -> (Status, Option<(&'static str, Tone)>) {
+        let health = self.protection.map(|now| now.antivirus);
+        virus_protection(health, self.registry.defender_starts, self.registry.defender_updated)
+    }
+
+    fn firewall_needs_attention(&self) -> bool {
+        self.protection.is_some_and(|now| now.firewall == Health::Attention)
+    }
+
+    /// Whether the step is Windows Update's and services it needs are turned off.
+    fn updates_off(&self, id: &str) -> bool {
+        id == state::WINDOWS_UPDATE_STEP && !self.registry.updates_off.is_empty()
     }
 
     pub(super) fn checklist(&mut self, ui: &mut Ui) {
@@ -197,12 +248,15 @@ impl App {
         let areas: &[Area] = match step.id.as_str() {
             state::STORAGE_STEP => &[Area::Space, Area::Windows],
             state::FIREWALL_STEP => &[Area::Firewall],
+            state::WINDOWS_UPDATE_STEP if !self.updates_off(&step.id) => &[Area::Updates],
             _ => &[],
         };
         // From right to left.
         let mut presses = Vec::new();
         if !step.action.trim().is_empty() || step.id == state::APPS_STEP {
             presses.push(("Open", Press::Open));
+        } else if step.id == state::FIREWALL_STEP && self.firewall_needs_attention() {
+            presses.push(("Open", Press::Firewall));
         }
         if cleanup::DEVELOPER && step.id == state::STORAGE_STEP {
             presses.push(("Big folders", Press::Folders));
@@ -213,10 +267,14 @@ impl App {
                 presses.push((label, Press::CleanUp(*area, items)));
             }
         }
-        // The button that deals with what waits stands out: Clean up, or else Open.
+        if self.updates_off(&step.id) && !self.tidy_waits(Area::Updates) {
+            presses.push(("Turn on", Press::TurnOn));
+        }
+        // The button that deals with what waits stands out: Clean up or Turn on, or else Open.
         let meta = self.meta(step, today);
         let waits = meta.iter().any(|(_, tone)| *tone == Tone::ToDo);
-        let first = presses.iter().position(|(_, press)| matches!(press, Press::CleanUp(..))).unwrap_or(0);
+        let deals = |press: &Press| matches!(press, Press::CleanUp(..) | Press::TurnOn);
+        let first = presses.iter().position(|(_, press)| deals(press)).unwrap_or(0);
         let looks: Vec<Look> = (0..presses.len()).map(|index| look(waits && index == first)).collect();
         let sizes: Vec<Vec2> =
             presses.iter().zip(&looks).map(|((text, _), look)| ui::button_size(ui, text, *look)).collect();
@@ -305,6 +363,10 @@ impl App {
                     Press::Open => Action::OpenStep(step.id.clone()),
                     Press::CleanUp(area, items) => Action::AskTidy(area, items, false),
                     Press::Folders => Action::Page(Page::Tidy(Area::Folders)),
+                    Press::TurnOn => Action::AskTidy(Area::Updates, update_services::items(), true),
+                    Press::Firewall => {
+                        Action::OpenForStep { target: FIREWALL_PAGE.to_owned(), step: state::FIREWALL_STEP }
+                    }
                 });
             }
         }
@@ -326,6 +388,12 @@ impl App {
             });
         } else if self.pending.handles(id) {
             match self.pending.status(id) {
+                _ if id == state::WINDOWS_UPDATE_STEP && self.tidying_in(Area::Updates) => {
+                    parts.push(("turning it on\u{2026}".to_owned(), Tone::Plain));
+                }
+                _ if self.updates_off(id) => {
+                    parts.push((update_services::said(&self.registry.updates_off).to_owned(), Tone::ToDo));
+                }
                 Status::Checking => parts.push(("checking\u{2026}".to_owned(), Tone::Plain)),
                 Status::Pending(count) => {
                     let at_tick = self.state.waiting_at_tick.get(id).filter(|_| self.state.done.contains(id));
@@ -358,10 +426,19 @@ impl App {
             && let Some(part) = self.apps_meta()
         {
             parts.push(part);
+        } else if id == state::DEFENDER_STEP
+            && let (_, Some((text, tone))) = self.virus_protection()
+        {
+            parts.push((text.to_owned(), tone));
         }
         if id == state::FIREWALL_STEP {
+            let attention = self.firewall_needs_attention();
+            if attention {
+                parts.push(("Windows says the firewall needs attention".to_owned(), Tone::ToDo));
+            }
             match self.found_in(Area::Firewall).map(|found| found.as_ref().map(Vec::len)) {
                 _ if self.tidying_in(Area::Firewall) => parts.push(("cleaning up\u{2026}".to_owned(), Tone::Plain)),
+                Some(Ok(0)) if attention => {}
                 Some(Ok(0)) => parts.push(("nothing left behind".to_owned(), Tone::Good)),
                 Some(Ok(1)) => parts.push(("1 removed program is still allowed".to_owned(), Tone::ToDo)),
                 Some(Ok(count)) => parts.push((format!("{count} removed programs are still allowed"), Tone::ToDo)),
@@ -563,6 +640,41 @@ mod tests {
         assert_eq!(capitalized("checking\u{2026}"), "Checking\u{2026}");
         assert_eq!(capitalized("3 updates waiting"), "3 updates waiting");
         assert_eq!(capitalized(""), "");
+    }
+
+    #[test]
+    fn virus_protection_needs_both_windows_and_fresh_updates() {
+        use Health::{Attention, Good, Unknown};
+        let now = std::time::SystemTime::now();
+        let old = now - 3 * DEFENDER_FRESH;
+        let ahead = now + DEFENDER_FRESH;
+        let said = |health, defender, updated| {
+            let (status, text) = virus_protection(health, defender, updated);
+            (status, text.map_or("", |(text, _)| text))
+        };
+        let off = "Microsoft Defender is turned off on this PC";
+        let other = "another virus scanner protects this PC";
+        let attention = "Windows says virus protection needs attention";
+        for (health, defender, updated, expected) in [
+            (None, Some(Start::Auto), Some(now), (Status::Checking, "")),
+            (Some(Good), Some(Start::Auto), Some(now), (Status::NothingPending, "")),
+            (Some(Good), Some(Start::Auto), Some(ahead), (Status::NothingPending, "")),
+            (Some(Good), Some(Start::Auto), Some(old), (Status::Pending(1), "")),
+            (Some(Good), Some(Start::Auto), None, (Status::CheckFailed, "")),
+            // Another scanner is in charge, so Defender's old updates don't matter.
+            (Some(Good), Some(Start::Manual), Some(old), (Status::NothingPending, other)),
+            (Some(Good), Some(Start::Disabled), Some(old), (Status::NothingPending, other)),
+            (Some(Attention), Some(Start::Auto), Some(now), (Status::Pending(1), attention)),
+            (Some(Attention), Some(Start::Disabled), None, (Status::Pending(1), attention)),
+            // Windows doesn't say, as where its Security Center is turned off.
+            (Some(Unknown), Some(Start::Auto), Some(now), (Status::NothingPending, "")),
+            (Some(Unknown), Some(Start::Auto), Some(old), (Status::Pending(1), "")),
+            (Some(Unknown), Some(Start::Manual), Some(now), (Status::CheckFailed, "")),
+            (Some(Unknown), Some(Start::Disabled), Some(now), (Status::Pending(1), off)),
+            (Some(Unknown), None, None, (Status::CheckFailed, "")),
+        ] {
+            assert_eq!(said(health, defender, updated), expected, "{health:?} {defender:?}");
+        }
     }
 
     #[test]

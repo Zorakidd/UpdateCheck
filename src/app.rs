@@ -34,11 +34,12 @@ use egui::{
 use crate::display::Display;
 use crate::graphics::{DriverChecks, Vendor, VendorApp};
 use crate::pending::{self, PendingChecks, SharedSearch, Status};
-use crate::services::Kind;
+use crate::protection::Protection;
+use crate::services::{self, Kind, Start};
 use crate::state::{self, Now, State, Step};
 use crate::tidy::{self, Area};
 use crate::ui::{self, Look};
-use crate::{applog, apps, autostart, changes, folders, sound, support, system, winget};
+use crate::{applog, apps, autostart, changes, folders, sound, support, system, update_services, winget};
 
 use apps_tab::AppsPage;
 use changes_page::ChangesPage;
@@ -548,6 +549,10 @@ struct Stale {
 /// the focus back, not with every frame.
 struct Registry {
     defender_updated: Option<std::time::SystemTime>,
+    /// How Defender's service starts.
+    defender_starts: Option<Start>,
+    /// The services Windows Update needs that are turned off.
+    updates_off: Vec<&'static str>,
     self_update_allowed: bool,
     winget_missing: bool,
 }
@@ -556,6 +561,8 @@ impl Registry {
     fn read() -> Registry {
         Registry {
             defender_updated: system::defender_updated(),
+            defender_starts: services::start_of("WinDefend"),
+            updates_off: update_services::off(),
             self_update_allowed: system::self_update_allowed(),
             winget_missing: winget::missing(),
         }
@@ -597,6 +604,9 @@ pub struct App {
     checked_at: Option<Instant>,
     storage: Option<(String, u64, u64)>,
     registry: Registry,
+    /// What Windows' Security Center said, once it was asked.
+    protection: Option<Protection>,
+    protection_look: Option<Task<Protection>>,
     /// Whether the app starts with Windows, or is about to while a change is made.
     autostart: bool,
     /// Whether Task Manager keeps it from that, looked up when the settings open.
@@ -683,6 +693,8 @@ impl App {
             checked_at: None,
             storage: system::system_drive_space(),
             registry: Registry::read(),
+            protection: None,
+            protection_look: None,
             autostart: autostart::enabled(),
             autostart_held_back: false,
             autostart_change: None,
@@ -756,7 +768,16 @@ impl App {
         if ids.iter().any(|id| id == state::FIREWALL_STEP) && (recheck || !self.looked_at(Area::Firewall)) {
             self.look_at(Area::Firewall);
         }
+        self.look_at_protection();
         self.pending.refresh(ids.iter().map(String::as_str), recheck);
+    }
+
+    /// Asks Windows' Security Center about virus protection and the firewall, if the checklist has a step for them.
+    fn look_at_protection(&mut self) {
+        let asks = |step: &Step| matches!(step.id.as_str(), state::DEFENDER_STEP | state::FIREWALL_STEP);
+        if self.protection_look.is_none() && self.state.steps.iter().any(asks) {
+            self.protection_look = Some(Task::spawn(&self.ctx, "protection", Protection::read));
+        }
     }
 
     /// Look into a step again, as after the user may have installed what it had waiting.
@@ -872,6 +893,11 @@ impl App {
         // updates its protection by itself.
         self.storage = system::system_drive_space();
         self.registry = Registry::read();
+        // The Security Center only starts a while after signing in. A server has none, and some guides turn it off.
+        let may_start = || services::start_of("wscsvc").is_some_and(|start| start != Start::Disabled);
+        if self.protection == Some(Protection::UNKNOWN) && may_start() {
+            self.look_at_protection();
+        }
         if self.new_week_if_due() {
             self.save();
         }
@@ -889,6 +915,7 @@ impl App {
         if self.checked_at.is_some() {
             // A week on, there may be new drivers, packages and Windows updates, apps to remove, and things to
             // clean up. What was found last week ticks nothing off anymore.
+            self.protection = None;
             self.forget_what_the_steps_found();
             self.forget_the_apps_found();
             self.refresh_checks(true);
@@ -1510,6 +1537,9 @@ impl App {
             if self.state.remember_waiting(|id| self.pending.found(id)) {
                 self.save();
             }
+        }
+        if let Some(found) = finished(&mut self.protection_look) {
+            self.protection = Some(found.unwrap_or(Protection::UNKNOWN));
         }
         self.tick_steps_with_nothing_waiting();
         self.collect_winget();

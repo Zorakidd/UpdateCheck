@@ -30,8 +30,9 @@ so you see at a glance which steps matter this week.
   updates are queued, for example "2 upgrades waiting", and each step ticks itself off when there are none.
   A tick stays for the week, and what comes in after it shows as "1 new upgrade since".
   So do Graphics drivers when NVIDIA's driver is up to date, Microsoft Defender when its protection updated
-  within a day, Free up space with 20 GB or more free and nothing left to clean up, Preinstalled apps once none
-  are left, and Firewall once no removed program is still allowed through.
+  within a day or another virus scanner takes its place, Free up space with 20 GB or more free and nothing left
+  to clean up, Preinstalled apps once none are left, and Firewall once no removed program is still allowed
+  through. Defender and Firewall stay open while Windows itself says that they need attention.
 - **Graphics drivers.** Lists your NVIDIA, AMD or Intel graphics with the installed driver, tells you when
   NVIDIA has a newer one, and opens NVIDIA App, AMD Software or Intel Graphics Software for you.
 - **Removes apps you never use.** Preinstalled apps such as Solitaire, the MSN apps or Clipchamp, removed
@@ -78,6 +79,8 @@ so you see at a glance which steps matter this week.
 - The Windows Update step also says when Windows last installed updates, and stays open while Windows waits
   for a restart to finish installing them. Driver updates include firmware, which on many brand PCs means
   the BIOS. If Windows gives no clear answer, a step says nothing rather than guess.
+- If a tuning guide or a program that blocks updates has turned Windows Update off, its step says so and turns
+  it on again.
 - **Free up space** says how much room is left on the drive Windows is on, and stands out below 20 GB, about
   what Windows needs to install a new version of itself. **Clean up** deletes the temporary files that haven't changed
   for a day, crash reports and VS Code's extension downloads older than a week, and what Spotify kept from playing.

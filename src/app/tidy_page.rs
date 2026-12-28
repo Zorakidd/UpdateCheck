@@ -7,10 +7,10 @@ use std::collections::HashMap;
 use eframe::egui;
 use egui::{Color32, CornerRadius, Id, Rect, Role, Sense, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 
-use super::{Action, App, Dialog, Page, Task, finished};
+use super::{Action, App, Dialog, Page, Registry, Task, finished};
 use crate::tidy::{self, Area, Control, Group, Item};
 use crate::ui::{self, Look};
-use crate::{applog, cleanup, system, tweaks};
+use crate::{applog, cleanup, pending, system, tweaks};
 
 /// Less than this isn't worth cleaning up from the checklist.
 const WORTH_CLEANING: u64 = 100 << 20;
@@ -69,8 +69,9 @@ impl App {
 
     /// What was found for the checklist's own steps is out of date, and what programs had open may be free by now.
     pub(super) fn forget_what_the_steps_found(&mut self) {
-        for area in [Area::Space, Area::Windows, Area::Firewall] {
+        for area in [Area::Space, Area::Windows, Area::Firewall, Area::Updates] {
             self.tidy.found.remove(&area);
+            self.tidy.results.remove(&area);
         }
         self.tidy.left = 0;
     }
@@ -172,6 +173,10 @@ impl App {
             }
             if matches!(area, Area::Space | Area::Windows) {
                 self.storage = system::system_drive_space();
+            }
+            if area == Area::Updates {
+                self.registry = Registry::read();
+                self.recheck_step(pending::WINDOWS_UPDATE);
             }
             // A look under way may have been before the change.
             self.tidy.looking.remove(&area);
