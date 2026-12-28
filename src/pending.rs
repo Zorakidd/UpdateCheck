@@ -42,7 +42,7 @@ pub enum Status {
     Checking,
     NothingPending,
     Pending(usize),
-    /// Nothing waiting to be installed, but Windows waits for a restart to finish installing updates.
+    /// Nothing waiting to be installed, but Windows waits for a restart to finish an update or a removal.
     RestartPending,
     CheckFailed,
 }
@@ -55,7 +55,7 @@ pub struct Found {
     pub last_installed: Option<NaiveDate>,
     /// What is waiting, such as "Mozilla Firefox 145.0.1 → 146.0", if the lookup can name it.
     pub items: Vec<String>,
-    /// Whether Windows waits for a restart to finish installing updates, which only Windows Update tells.
+    /// Whether Windows waits for a restart to finish an update or a removal, which only Windows Update tells.
     pub restart: bool,
 }
 

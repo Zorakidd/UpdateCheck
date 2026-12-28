@@ -585,7 +585,7 @@ struct Registry {
     defender_starts: Option<Start>,
     /// The services Windows Update needs that are turned off.
     updates_off: Vec<&'static str>,
-    /// Whether Windows waits for a restart to finish installing updates.
+    /// Whether Windows waits for a restart to finish an update or a removal.
     restart: bool,
     self_update_allowed: bool,
     winget_missing: bool,
@@ -1969,7 +1969,7 @@ pub fn windows_update_text(status: Status, restart: bool) -> String {
         Status::CheckFailed => "Couldn't ask Windows Update".to_owned(),
     };
     if restart {
-        text.push_str("\nRestart to finish installing updates");
+        text.push_str("\nRestart to finish an update or a removal");
     }
     text
 }
@@ -2779,12 +2779,12 @@ mod tests {
         assert_eq!(windows_update_text(Status::NothingPending, false), "Up to date");
         assert_eq!(
             windows_update_text(Status::RestartPending, true),
-            "Up to date\nRestart to finish installing updates"
+            "Up to date\nRestart to finish an update or a removal"
         );
         assert_eq!(windows_update_text(Status::Pending(1), false), "1 update waiting");
         assert_eq!(
             windows_update_text(Status::Pending(3), true),
-            "3 updates waiting\nRestart to finish installing updates"
+            "3 updates waiting\nRestart to finish an update or a removal"
         );
         assert_eq!(windows_update_text(Status::CheckFailed, false), "Couldn't ask Windows Update");
     }

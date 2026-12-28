@@ -426,7 +426,7 @@ impl App {
                 }
                 Status::NothingPending => parts.push(("nothing waiting".to_owned(), Tone::Good)),
                 status if asks_for_restart(id, status, self.registry.restart) => {
-                    parts.push(("restart to finish installing".to_owned(), Tone::ToDo));
+                    parts.push(("restart to finish an update or a removal".to_owned(), Tone::ToDo));
                 }
                 // Nothing to say that would help; the step is there to be looked into by hand anyway.
                 Status::RestartPending | Status::CheckFailed => {}

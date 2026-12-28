@@ -78,7 +78,7 @@ so you see at a glance which steps matter this week.
   colors instead of light or dark mode.
 - The Windows Update and driver steps name what is waiting, and mark what Windows only offers as optional.
 - The Windows Update step also says when Windows last installed updates, and stays open while Windows waits
-  for a restart to finish installing them. Driver updates include firmware, which on many brand PCs means
+  for a restart to finish an update or a removal. Driver updates include firmware, which on many brand PCs means
   the BIOS. If Windows gives no clear answer, a step says nothing rather than guess, but Windows Update's still names a
   restart that is due.
 - If a tuning guide or a program that blocks updates has turned Windows Update off, its step says so and turns

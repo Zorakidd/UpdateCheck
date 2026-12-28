@@ -108,7 +108,7 @@ const WINDOWS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 const SECURE_BOOT: &str = r"SYSTEM\CurrentControlSet\Control\SecureBoot\State";
 /// Where Windows keeps, for each version it was upgraded from, a key named "Source OS (Updated on ...)".
 const SETUP: &str = r"SYSTEM\Setup";
-/// Either one is there while Windows waits for a restart to finish installing updates.
+/// Either one is there while Windows waits for a restart to finish an update or a removal.
 const RESTART_KEYS: [&str; 2] = [
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired",
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
@@ -286,7 +286,7 @@ pub fn as_text(sections: &[Section], details: bool) -> String {
         .join("\n\n")
 }
 
-/// Whether Windows waits for a restart to finish installing updates.
+/// Whether Windows waits for a restart to finish an update or a removal.
 pub fn restart_pending() -> bool {
     RESTART_KEYS.iter().any(|key| system::reg_key_exists(Hive::LocalMachine, key))
 }
