@@ -1,12 +1,14 @@
 //! Switches of Windows' own Settings the Privacy page offers. Each writes the values Settings writes itself, never
-//! a policy, which would lock the switch there.
+//! a policy, which would lock the switch there. Where a policy is set already, it goes before those values, so there is
+//! no switch here either.
 
 use crate::changes::{self, Journal, Set};
 use crate::system::{self, Hive, RegData};
 use crate::tidy::{Control, Group, Item, Preview};
 use crate::{applog, apps};
 
-/// A value under HKEY_CURRENT_USER: what it is when the switch is off, and when it is on. `None` is no value.
+/// A value under HKEY_CURRENT_USER, or wherever `policy_value` looks for a policy: what it is when the switch is off,
+/// and when it is on. `None` is no value.
 struct Value {
     key: &'static str,
     value: &'static str,
@@ -40,6 +42,8 @@ struct Switch {
     /// Where Windows' own Settings has it.
     place: &'static str,
     values: &'static [Value],
+    /// What a policy sets to keep it off or on, whatever the values above say. Only ever read.
+    policy: &'static [Value],
     decides: Decides,
     /// Whether Windows has it on where none of the values is there.
     on_by_default: bool,
@@ -49,6 +53,16 @@ const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Adva
 const TYPING: &str = r"Software\Microsoft\InputPersonalization";
 const FEEDBACK: &str = r"Software\Microsoft\Siuf\Rules";
 const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\SearchSettings";
+const TYPING_POLICY: &str = r"SOFTWARE\Policies\Microsoft\InputPersonalization";
+const SEARCH_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\Windows Search";
+const WEB_POLICY: &str = "ConnectedSearchUseWeb";
+/// The policies an organization can set for a user as well as for the PC.
+const USER_POLICIES: [&str; 2] = ["RestrictImplicitTextCollection", "RestrictImplicitInkCollection"];
+const FEEDBACK_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\DataCollection";
+
+/// What is said beside a switch a policy sets. The PC needn't be an organization's: some guides set policies too.
+const KEPT_OFF: &str = "A policy on this PC keeps this off.";
+pub const KEPT_ON: &str = "A policy on this PC keeps this on.";
 
 const SWITCHES: [Switch; 6] = [
     // Microsoft names these values in "Manage connections from Windows operating system components".
@@ -66,6 +80,10 @@ const SWITCHES: [Switch; 6] = [
             value(r"Software\Microsoft\InputPersonalization\TrainedDataStore", "HarvestContacts", 0, Some(1)),
             value(r"Software\Microsoft\Personalization\Settings", "AcceptedPrivacyPolicy", 0, Some(1)),
         ],
+        policy: &[
+            value(TYPING_POLICY, "RestrictImplicitTextCollection", 1, Some(0)),
+            value(TYPING_POLICY, "RestrictImplicitInkCollection", 1, Some(0)),
+        ],
         decides: Decides::All,
         on_by_default: false,
     },
@@ -79,6 +97,7 @@ const SWITCHES: [Switch; 6] = [
         cost: "Start no longer shows your most used apps, and the Run box (Windows key + R) forgets past entries.",
         place: "Privacy & security > General",
         values: &[value(EXPLORER, "Start_TrackProgs", 0, Some(1))],
+        policy: &[],
         decides: Decides::All,
         on_by_default: true,
     },
@@ -91,6 +110,7 @@ const SWITCHES: [Switch; 6] = [
         cost: "Nothing. You can still send feedback in the Feedback Hub.",
         place: "Privacy & security > Diagnostics & feedback",
         values: &[value(FEEDBACK, "NumberOfSIUFInPeriod", 0, None), value(FEEDBACK, "PeriodInNanoSeconds", 0, None)],
+        policy: &[value(FEEDBACK_POLICY, "DoNotShowFeedbackNotifications", 1, None)],
         decides: Decides::First,
         on_by_default: true,
     },
@@ -103,6 +123,7 @@ const SWITCHES: [Switch; 6] = [
         cost: "Only the pictures and news.",
         place: "Privacy & security > Search permissions",
         values: &[value(SEARCH, "IsDynamicSearchBoxEnabled", 0, Some(1))],
+        policy: &[value(SEARCH_POLICY, "EnableDynamicContentInWSB", 0, None)],
         decides: Decides::All,
         on_by_default: true,
     },
@@ -123,6 +144,7 @@ const SWITCHES: [Switch; 6] = [
             // What search goes by where Settings has neither.
             value(r"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", 0, Some(1)),
         ],
+        policy: &[value(SEARCH_POLICY, WEB_POLICY, 0, Some(1))],
         decides: Decides::Any,
         on_by_default: true,
     },
@@ -135,6 +157,7 @@ const SWITCHES: [Switch; 6] = [
         cost: "Dictation with Windows key + H and apps that rely on the online service stop understanding you.",
         place: "Privacy & security > Speech",
         values: &[value(r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", 0, Some(1))],
+        policy: &[value(TYPING_POLICY, "AllowInputPersonalization", 0, None)],
         decides: Decides::All,
         on_by_default: false,
     },
@@ -154,13 +177,36 @@ impl Switch {
         }
     }
 
+    /// Whether a policy keeps it off or on. None where the user decides.
+    fn kept(&self, read: impl Fn(&str, &str) -> Option<u32>) -> Option<bool> {
+        let all = |to: fn(&Value) -> Option<u32>| {
+            let set = |value: &Value| to(value).is_some_and(|to| read(value.key, value.value) == Some(to));
+            !self.policy.is_empty() && self.policy.iter().all(set)
+        };
+        if all(|value| Some(value.off)) {
+            Some(false)
+        } else if all(|value| value.on) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
     fn item(&self) -> Item {
+        self.shown(self.kept(read_policy), |key, value| system::reg_dword(Hive::CurrentUser, key, value))
+    }
+
+    fn shown(&self, kept: Option<bool>, read: impl Fn(&str, &str) -> Option<u32>) -> Item {
+        let (control, fact) = match kept {
+            Some(on) => (Control::Fixed, if on { KEPT_ON } else { KEPT_OFF }),
+            None => (Control::Switch(self.on(read)), ""),
+        };
         Item {
             id: self.id.to_owned(),
             name: self.name.to_owned(),
             about: self.about.to_owned(),
-            control: Control::Switch(self.on(|key, value| system::reg_dword(Hive::CurrentUser, key, value))),
-            fact: String::new(),
+            control,
+            fact: fact.to_owned(),
             group: match self.id {
                 "speech" => Group::Choice,
                 "launches" => Group::Keep,
@@ -187,6 +233,24 @@ impl Switch {
         };
         self.values.iter().map(set).collect()
     }
+}
+
+/// A value of a policy: the PC's, or else the user's where there is one.
+fn policy_value(value: &str, read: impl Fn(Hive) -> Option<u32>) -> Option<u32> {
+    read(Hive::LocalMachine).or_else(|| if USER_POLICIES.contains(&value) { read(Hive::CurrentUser) } else { None })
+}
+
+/// A value of a policy, if this edition of Windows goes by it.
+fn read_policy(key: &str, value: &str) -> Option<u32> {
+    let now = policy_value(value, |hive| system::reg_dword(hive, key, value))?;
+    let edition =
+        || system::reg_string(Hive::LocalMachine, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "EditionID");
+    (value != WEB_POLICY || edition().is_some_and(|edition| has_web_policy(&edition))).then_some(now)
+}
+
+/// Whether the edition goes by the policy for web results. Microsoft names Enterprise and Education, and not Pro.
+fn has_web_policy(edition: &str) -> bool {
+    ["Enterprise", "Education", "IoTEnterprise"].iter().any(|name| edition.starts_with(name))
 }
 
 pub fn items() -> Vec<Item> {
@@ -259,6 +323,85 @@ mod tests {
             assert!(!web.on(|_, value| set(value)), "{} alone", off.value);
             assert!(!web.on(|_, value| set(value).filter(|&now| now == 0)), "{} without the others", off.value);
         }
+    }
+
+    #[test]
+    fn a_policy_goes_before_the_switch() {
+        let kept = |id: &str, set: &[(&str, u32)]| {
+            let switch = SWITCHES.iter().find(|switch| switch.id == id).unwrap();
+            switch.kept(|key, value| {
+                assert!(key.starts_with(r"SOFTWARE\Policies\"), "{key}");
+                set.iter().find(|(name, _)| *name == value).map(|(_, now)| *now)
+            })
+        };
+        for switch in &SWITCHES {
+            assert_eq!(kept(switch.id, &[]), None, "{} without a policy", switch.id);
+        }
+        for (id, set, expected) in [
+            ("speech", &[("AllowInputPersonalization", 0)][..], Some(false)),
+            // Allowed, so the user decides.
+            ("speech", &[("AllowInputPersonalization", 1)], None),
+            ("highlights", &[("EnableDynamicContentInWSB", 0)], Some(false)),
+            ("highlights", &[("EnableDynamicContentInWSB", 1)], None),
+            ("web-results", &[("ConnectedSearchUseWeb", 0)], Some(false)),
+            ("web-results", &[("ConnectedSearchUseWeb", 1)], Some(true)),
+            // Another switch's.
+            ("web-results", &[("EnableDynamicContentInWSB", 0)], None),
+            ("feedback", &[("DoNotShowFeedbackNotifications", 1)], Some(false)),
+            ("feedback", &[("DoNotShowFeedbackNotifications", 0)], None),
+            ("typing", &[("RestrictImplicitTextCollection", 1), ("RestrictImplicitInkCollection", 1)], Some(false)),
+            ("typing", &[("RestrictImplicitTextCollection", 0), ("RestrictImplicitInkCollection", 0)], Some(true)),
+            // The other half is still up to the user.
+            ("typing", &[("RestrictImplicitTextCollection", 1)], None),
+        ] {
+            assert_eq!(kept(id, set), expected, "{id} with {set:?}");
+        }
+    }
+
+    #[test]
+    fn the_policy_for_typing_may_be_the_users() {
+        for (id, pc, user, expected) in [
+            ("typing", None, Some(1), Some(false)),
+            ("typing", None, Some(0), Some(true)),
+            ("typing", Some(1), Some(0), Some(false)),
+            ("typing", Some(1), None, Some(false)),
+            // Windows has these for the whole PC only.
+            ("speech", None, Some(0), None),
+            ("highlights", None, Some(0), None),
+            ("web-results", None, Some(0), None),
+            ("feedback", None, Some(1), None),
+        ] {
+            let switch = SWITCHES.iter().find(|switch| switch.id == id).unwrap();
+            let read = |hive| if matches!(hive, Hive::CurrentUser) { user } else { pc };
+            let kept = switch.kept(|_, value| policy_value(value, read));
+            assert_eq!(kept, expected, "{id} with {pc:?} for the PC and {user:?} for the user");
+        }
+    }
+
+    #[test]
+    fn only_some_editions_go_by_the_policy_for_web_results() {
+        for (edition, goes) in [
+            ("Enterprise", true),
+            ("EnterpriseS", true),
+            ("Education", true),
+            ("IoTEnterprise", true),
+            ("Core", false),
+            ("Professional", false),
+            ("ProfessionalEducation", false),
+        ] {
+            assert_eq!(has_web_policy(edition), goes, "{edition}");
+        }
+    }
+
+    #[test]
+    fn what_a_policy_keeps_has_no_switch() {
+        let shown = |kept| SWITCHES[3].shown(kept, |_, _| Some(1));
+        let item = shown(Some(false));
+        assert!(item.control == Control::Fixed && !item.on() && !item.recommended());
+        assert_eq!(item.fact, KEPT_OFF);
+        assert_eq!(shown(Some(true)).fact, KEPT_ON);
+        let own = shown(None);
+        assert!(own.control == Control::Switch(true) && own.recommended() && own.fact.is_empty());
     }
 
     #[test]

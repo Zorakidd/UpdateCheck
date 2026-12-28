@@ -10,7 +10,7 @@ use egui::{Color32, CornerRadius, Id, Rect, Role, Sense, StrokeKind, Ui, UiBuild
 use super::{Action, App, Dialog, Page, Registry, Task, finished};
 use crate::tidy::{self, Area, Control, Group, Item};
 use crate::ui::{self, Look};
-use crate::{applog, cleanup, pending, system, tweaks};
+use crate::{applog, cleanup, options, pending, system, tweaks};
 
 /// Less than this isn't worth cleaning up from the checklist.
 const WORTH_CLEANING: u64 = 100 << 20;
@@ -257,8 +257,10 @@ impl App {
         let p = ui::palette(ui.ctx());
         ui::text(ui, area.intro(), ui::regular(13.0), p.muted);
         ui.add_space(14.0);
-        let nothing_left =
-            area == Area::Privacy && matches!(self.found_in(area), Some(Ok(_))) && self.recommended_in(area).is_empty();
+        // What a policy keeps on isn't turned off, though there is no switch for it.
+        let nothing_left = area == Area::Privacy
+            && self.recommended_in(area).is_empty()
+            && matches!(self.found_in(area), Some(Ok(items)) if items.iter().all(|item| item.fact != options::KEPT_ON));
         let done = self.tidied(area).or(nothing_left.then_some("Everything recommended is turned off."));
         if let Some(text) = done {
             ui::text(ui, text, ui::bold(13.0), p.success_text);

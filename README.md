@@ -414,7 +414,12 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `...\CurrentVersion\SearchSettings` (search highlights), `IsWebSuggestionsEnabled` and
   `IsGlobalWebSearchProviderToggleEnabled` in the same key with `BingSearchEnabled` in `...\CurrentVersion\Search` (web
   results in search) and `HasAccepted` in `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy` (online
-  speech recognition).
+  speech recognition). Where a policy below `HKLM\SOFTWARE\Policies\Microsoft` keeps one of them off or on, whatever
+  the user chooses, the page says so instead of showing a switch. The app only reads those: `AllowInputPersonalization`,
+  `RestrictImplicitTextCollection` and `RestrictImplicitInkCollection` in `InputPersonalization`,
+  `EnableDynamicContentInWSB` and, on Enterprise and Education, `ConnectedSearchUseWeb` in `Windows\Windows Search`, and
+  `DoNotShowFeedbackNotifications` in `Windows\DataCollection`. The two for typing and inking can also be set for the
+  user, below `HKCU\SOFTWARE\Policies\Microsoft`.
 - **Firewall.** Reads the rules in
   `HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules` and lists those
   that let a program through whose file is gone. It leaves out what is on a drive that isn't there or isn't a
