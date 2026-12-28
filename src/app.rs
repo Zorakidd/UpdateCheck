@@ -46,7 +46,7 @@ use apps_tab::AppsPage;
 use changes_page::ChangesPage;
 use devices_page::DevicesPage;
 use info_tab::InfoPage;
-use place::Place;
+use place::{Opening, Place};
 use settings::SettingsPage;
 use setup_tab::SetupPage;
 use tidy_page::TidyPage;
@@ -99,13 +99,16 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool, update: bool) ->
     let position = test.as_deref().and_then(test_position);
     // Where a test puts the window is neither where it was last nor to be remembered.
     let place_file = position.is_none().then(|| path.with_file_name("window.json"));
-    let place = place_file.as_deref().and_then(Place::load).filter(Place::within_reach);
-    let (first, smallest) = place::first_and_smallest(system::work_size());
+    let last = place_file.as_deref().and_then(Place::load);
+    let place = last.filter(Place::within_reach);
+    let opening = Opening::of(system::text_scale(), system::work_size());
+    let size = place.map_or(opening.first, |place| opening.size(place));
+    let zoom = opening.zoom_with(last.map_or(1.0, Place::enlarged), size);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(system::TITLE)
         .with_app_id(system::APP_NAME)
-        .with_inner_size(place.map_or(first, Place::size))
-        .with_min_inner_size(smallest);
+        .with_inner_size(size)
+        .with_min_inner_size(opening.smallest);
     match eframe::icon_data::from_png_bytes(ICON) {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(error) => applog::warning("window", format!("Couldn't read the window's icon: {error}")),
@@ -164,9 +167,16 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool, update: bool) ->
                     && let Some(window) = creation.winit_window()
                     && let Ok(mut corner) = window.outer_position()
                 {
-                    let size = window.outer_size().cast::<i32>();
-                    let middle = || system::middle_of_the_screen(size.width, size.height);
+                    let outer = window.outer_size().cast::<i32>();
+                    let middle = || system::middle_of_the_screen(outer.width, outer.height);
                     if let Some(to) = place.map(|place| (place.x, place.y)).or_else(middle) {
+                        (corner.x, corner.y) = to;
+                        window.set_outer_position(corner);
+                    }
+                    // Asked for its size again, as that follows the scaling of the screen it is on now.
+                    let outer = window.outer_size().cast::<i32>();
+                    let larger = place.filter(|place| place.outgrown_by(size));
+                    if let Some(to) = larger.and_then(|place| place.corner_for(outer.width, outer.height)) {
                         (corner.x, corner.y) = to;
                         window.set_outer_position(corner);
                     }
@@ -184,11 +194,15 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool, update: bool) ->
                     });
                 }
                 ui::install(&creation.egui_ctx);
+                // Not with `set_zoom_factor`, which is for a window already drawn once: it would lay the first picture
+                // out for the size of the one before.
+                creation.egui_ctx.options_mut(|options| options.zoom_factor = zoom);
                 let mut app = App::new(creation.egui_ctx.clone(), state, path, reminder);
                 if update {
                     app.look_for_update();
                 }
                 app.place_file = place_file;
+                app.opened_zoom = opening.zoom;
                 *shown.0.borrow_mut() = Some(app);
                 Ok(Box::new(shown))
             }),
@@ -605,6 +619,8 @@ pub struct App {
     /// Where the window was when the last frame was drawn, and the file to keep that in, but for a test.
     place: Option<Place>,
     place_file: Option<PathBuf>,
+    /// How much Windows' text size enlarges the window, without what Ctrl and Plus add.
+    opened_zoom: f32,
     /// Keeps Windows from restarting in the middle of a move of the user's files.
     hold_up: Option<folders::HoldUp>,
     page: Page,
@@ -700,6 +716,7 @@ impl App {
             path,
             place: None,
             place_file: None,
+            opened_zoom: 1.0,
             hold_up: None,
             page: Page::Main,
             tab: Tab::Checklist,
@@ -1685,7 +1702,8 @@ impl App {
 
         // Read first: egui's own lock is held while it hands out the input.
         let (pixels_per_point, zoom) = (ctx.pixels_per_point(), ctx.zoom_factor());
-        let place = ctx.input(|input| Place::of(input.viewport(), pixels_per_point, zoom));
+        let opened = self.opened_zoom;
+        let place = ctx.input(|input| Place::of(input.viewport(), pixels_per_point, zoom, opened));
         self.place = place.or(self.place);
 
         let focused = ctx.input(|input| input.focused);
@@ -1859,7 +1877,8 @@ fn show_dialog(ctx: &egui::Context, id: Id, text: &DialogText, focus: bool, delt
     let height = ctx.content_rect().height();
     let area = egui::Modal::default_area(id).accessible_name(&text.title).default_height(height);
     let modal = egui::Modal::new(id).area(area).frame(frame).show(ctx, |ui| {
-        ui.set_width(380.0);
+        // The window is narrower than the dialog when it was enlarged with Ctrl and Plus.
+        ui.set_width((ctx.content_rect().width() - 2.0 * (24.0 + 8.0)).clamp(100.0, 380.0));
         ui::text(ui, &text.title, ui::bold(16.0), p.text);
         ui.add_space(8.0);
         let output = ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| {
@@ -2329,6 +2348,25 @@ mod tests {
     fn message(title: &str, lines: usize) -> DialogText {
         let body = vec!["One line."; lines].join("\n");
         dialog_text(&Dialog::Message { title: title.to_owned(), body }, &checklist().settings)
+    }
+
+    #[test]
+    fn a_dialog_is_no_wider_than_the_window() {
+        let text = dialog_text(&Dialog::AskReminder, &checklist().settings);
+        for (window, dialog) in [(760.0, 430.0), (460.0, 430.0), (400.0, 386.0), (320.0, 306.0)] {
+            let ctx = dialog_context();
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(window, 700.0));
+            let mut width = 0.0;
+            for at in [0.0, 0.1] {
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(at), ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let shown = show_dialog(ui.ctx(), Id::unique("narrow"), &text, false, None);
+                    width = shown.modal.response.rect.width();
+                });
+                output.textures_delta.clear();
+            }
+            assert_eq!(width, dialog, "in a window of {window}");
+        }
     }
 
     #[test]

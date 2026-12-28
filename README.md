@@ -280,7 +280,9 @@ away.
 ### Keyboard
 
 Tab moves between controls, Space or Enter presses one, Page Up, Page Down, Home and End scroll, Escape goes
-back, and Ctrl+Z undoes removing a step.
+back, and Ctrl+Z undoes removing a step. Ctrl+Plus and Ctrl+Minus make everything larger or smaller, also the next
+time you open the window, as far as its size has room for the text. It opens larger by itself if you chose a larger
+**Text size** in Windows' Settings, under Accessibility.
 
 ## Privacy
 
@@ -393,7 +395,8 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   that is already in the account's own folder stays in use; if its drive can't be reached, the app says so and
   doesn't open) holds
   `state.json` (the checklist), `changes.json` (what the app changed, with the exact values from before, for
-  the Changes page), `window.json` (where the window was last), `update-check.log` (warnings and errors),
+  the Changes page), `window.json` (where the window was last, how big and how much enlarged),
+  `update-check.log` (warnings and errors),
   `removed-apps.log` (what the Apps tab removed), `startup-apps.txt` (the startup apps it turned off),
   `last-checked.txt` (when the app last asked GitHub for a new version) and `last-update.txt` (the version installed
   last, so that none is installed twice). The logs are kept to about 1 MB and 256 KB, with the previous log beside each

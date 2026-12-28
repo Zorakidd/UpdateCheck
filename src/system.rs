@@ -10,7 +10,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, GetLastError, HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0};
-use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Diagnostics::Debug::{
     FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS, FormatMessageW,
@@ -1488,11 +1490,31 @@ pub fn message_box(text: &str, flags: u32) -> i32 {
     unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(TITLE).as_ptr(), flags) }
 }
 
-/// Whether any part of the area, in pixels of the desktop, is on a screen.
-pub fn on_a_screen(left: i32, top: i32, right: i32, bottom: i32) -> bool {
+/// Whether any part of the area, its left, top, right and bottom in pixels of the desktop, is on a screen.
+pub fn on_a_screen(area: [i32; 4]) -> bool {
+    !screen_of(area).is_null()
+}
+
+/// The screen with the largest part of the area, or null.
+fn screen_of([left, top, right, bottom]: [i32; 4]) -> HMONITOR {
     let area = RECT { left, top, right, bottom };
     // SAFETY: The call only reads the local area it is given.
-    !unsafe { MonitorFromRect(&area, MONITOR_DEFAULTTONULL) }.is_null()
+    unsafe { MonitorFromRect(&area, MONITOR_DEFAULTTONULL) }
+}
+
+/// The corner nearest to this one that keeps a window of this size, in pixels, clear of the edges and the taskbar of
+/// the screen its title bar is on.
+pub fn nearest_corner(title_bar: [i32; 4], corner: (i32, i32), width: i32, height: i32) -> Option<(i32, i32)> {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: `info` is a local out-parameter that says its size, and the call fails without a screen.
+    let ok = unsafe { GetMonitorInfoW(screen_of(title_bar), &mut info) };
+    (ok != 0).then(|| nearest_in(&info.rcWork, corner, width, height))
+}
+
+/// One that is too big sticks out at the right and the bottom, so that its title bar can be reached.
+fn nearest_in(area: &RECT, (x, y): (i32, i32), width: i32, height: i32) -> (i32, i32) {
+    let nearest = |at: i32, from: i32, to: i32, size: i32| at.min(to - size).max(from);
+    (nearest(x, area.left, area.right, width), nearest(y, area.top, area.bottom, height))
 }
 
 /// The main screen without the taskbar, in pixels.
@@ -1501,6 +1523,17 @@ fn work_area() -> Option<RECT> {
     // SAFETY: SPI_GETWORKAREA writes one RECT, and the pointer is to a local one.
     let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0) };
     (ok != 0 && area.right > area.left && area.bottom > area.top).then_some(area)
+}
+
+/// How much larger than usual text should be, from 1 to 2.25: Text size in Settings, under Accessibility.
+pub fn text_scale() -> f32 {
+    // Asking takes some milliseconds, and this is only there once the size was changed.
+    let key = r"Software\Microsoft\Accessibility";
+    if reg_dword(Hive::CurrentUser, key, "TextScaleFactor").is_none_or(|percent| percent == 100) {
+        return 1.0;
+    }
+    let scale = windows::UI::ViewManagement::UISettings::new().and_then(|settings| settings.TextScaleFactor());
+    scale.map_or(1.0, |scale| scale as f32)
 }
 
 /// The width and height of the main screen without the taskbar, in points.
@@ -1534,6 +1567,20 @@ mod tests {
         assert_eq!(middle_of(&area(-1870, 40, 0, 1080), 576, 696), (-1223, 212));
         // One that is too big keeps its title bar in reach.
         assert_eq!(middle_of(&area(0, 40, 800, 600), 900, 700), (0, 40));
+    }
+
+    #[test]
+    fn a_window_that_grew_is_moved_no_further_than_it_has_to_be() {
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        assert_eq!(nearest_in(&screen, (200, 150), 856, 800), (200, 150));
+        assert_eq!(nearest_in(&screen, (200, 150), 1051, 1039), (200, 1));
+        assert_eq!(nearest_in(&screen, (1500, 150), 856, 800), (1064, 150));
+        assert_eq!(nearest_in(&screen, (-8, -4), 856, 800), (0, 0));
+        // One that is too big keeps its title bar in reach.
+        assert_eq!(nearest_in(&screen, (200, 150), 2000, 1100), (0, 0));
+        let left = RECT { left: -1870, top: 40, right: 0, bottom: 1080 };
+        assert_eq!(nearest_in(&left, (-300, 900), 856, 800), (-856, 280));
+        assert_eq!(nearest_corner([-30_000, 0, -29_000, 20], (-30_000, 0), 856, 800), None);
     }
 
     /// What was seen of a program that runs in an open console for about 2 seconds and ends with `code`: whether it
