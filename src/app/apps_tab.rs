@@ -508,7 +508,7 @@ impl App {
             ("Nothing selected".to_owned(), "Tick what you don't use.")
         } else {
             let title = if count == 1 { "1 app selected".to_owned() } else { format!("{count} apps selected") };
-            (title, what_it_takes(&chosen))
+            (title, what_it_takes(&chosen, self.no_store == Some(true)))
         };
         let label = if count == 0 { "Remove selected".to_owned() } else { format!("Remove selected ({count})") };
         let row = super::button_row(
@@ -526,8 +526,8 @@ impl App {
     }
 }
 
-/// What removing these apps, at least one, asks of the user.
-fn what_it_takes(chosen: &[apps::App]) -> &'static str {
+/// What removing these apps, at least one, asks of the user. A PC without a Microsoft Store may have no way back.
+fn what_it_takes(chosen: &[apps::App], no_store: bool) -> &'static str {
     let pc = chosen.iter().filter(|app| app.is_for_whole_pc()).count();
     let for_new = chosen.iter().any(|app| !app.for_new().is_empty());
     match chosen.len() {
@@ -539,6 +539,7 @@ fn what_it_takes(chosen: &[apps::App]) -> &'static str {
         _ if pc > 0 => "Some are for the whole PC, so Windows asks once for administrator rights.",
         1 if for_new => "Windows asks once for administrator rights, to keep it out of new accounts too.",
         _ if for_new => "Windows asks once for administrator rights, to keep them out of new accounts too.",
+        _ if no_store => "Only your account is affected. You are asked first.",
         _ => "Only your account is affected. You are asked first, and told how to get it back.",
     }
 }
@@ -588,8 +589,11 @@ mod tests {
             (vec![spare(), Offer::onedrive()], "OneDrive's own uninstaller asks once more."),
             (vec![part(), Offer::onedrive()], "OneDrive's own uninstaller asks once more."),
         ] {
-            let shown = what_it_takes(&chosen);
-            assert!(shown.contains(text), "{shown}");
+            for no_store in [false, true] {
+                let shown = what_it_takes(&chosen, no_store);
+                assert!(shown.contains(text), "{shown}");
+                assert!(!no_store || !shown.contains("get it back"), "{shown}");
+            }
         }
     }
 }
