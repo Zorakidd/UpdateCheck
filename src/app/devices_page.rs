@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui::{Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use egui::{Id, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 
 use super::{Action, App, Page, Task, Watch, finished};
 use crate::applog;
@@ -25,8 +25,8 @@ const COPIED_FOR: Duration = Duration::from_millis(1500);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Copied {
     All,
-    /// The device at this place in the list.
-    Device(usize),
+    /// The device whose button has this id.
+    Device(Id),
 }
 
 pub(super) struct DevicesPage {
@@ -174,13 +174,14 @@ impl App {
                         ui,
                         |ui| {
                             ui.set_width(ui.available_width());
-                            let devices = list.iter().enumerate().filter(|(_, device)| device.kind == *kind);
-                            for (row, (place, device)) in devices.enumerate() {
+                            let devices: Vec<&Device> = list.iter().filter(|device| device.kind == *kind).collect();
+                            for (row, device) in devices.iter().enumerate() {
                                 if row > 0 {
                                     ui.add_space(8.0);
                                 }
-                                if device_row(ui, device, place, self.devices.copied(Copied::Device(place))) {
-                                    copy = Some((Copied::Device(place), devices::line(device)));
+                                let id = copy_id(&devices, row);
+                                if device_row(ui, device, id, self.devices.copied(Copied::Device(id))) {
+                                    copy = Some((Copied::Device(id), devices::line(device)));
                                 }
                             }
                         },
@@ -214,9 +215,17 @@ impl App {
     }
 }
 
+/// The id of the button that copies the device in this row, out of `devices` of one kind. It goes by the device, not by
+/// its place, which changes as others are plugged in and out: the keyboard and "Copied" would then be on another one.
+fn copy_id(devices: &[&Device], row: usize) -> Id {
+    let device = devices[row];
+    let alike = devices[..row].iter().filter(|other| other.name == device.name).count();
+    Id::unique(("copy-device", device.kind, &device.name, alike))
+}
+
 /// A device's name on the left with what is wrong with it below, if anything, how it is connected to the right of
-/// it, and a button that copies it at the end. Returns whether the button was clicked.
-fn device_row(ui: &mut Ui, device: &Device, place: usize, copied: bool) -> bool {
+/// it, and a button that copies it at the end, with this id. Returns whether the button was clicked.
+fn device_row(ui: &mut Ui, device: &Device, id: Id, copied: bool) -> bool {
     let p = ui::palette(ui.ctx());
     let width = ui.available_width();
     let painter = ui.painter().clone();
@@ -254,8 +263,24 @@ fn device_row(ui: &mut Ui, device: &Device, place: usize, copied: bool) -> bool 
         let y = text_top + (name_height - connection.size().y) / 2.0 + 1.0;
         painter.galley(pos2(button_rect.left() - 16.0 - connection.size().x, y), connection, p.muted);
     }
-    let id = ui.scope_id().with(("copy-device", place));
     let label = if copied { "Copied" } else { "Copy" };
     let copy = ui::named_button(ui, button_rect, id, label, || ui::spoken(label, &device.name), Look::Quiet, true);
     copy.on_hover_text(format!("Copies \u{201c}{}\u{201d}", devices::line(device))).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_button_stays_with_its_device() {
+        let device =
+            |name: &str| Device { name: name.to_owned(), kind: Kind::Display, connection: None, problem: None };
+        let (mouse, screen, other) = (device("B"), device("C"), device("A"));
+        let before = [&mouse, &screen, &screen];
+        let after = [&other, &mouse, &screen, &screen];
+        let ids = |devices: &[&Device]| -> Vec<Id> { (0..devices.len()).map(|row| copy_id(devices, row)).collect() };
+        assert_eq!(ids(&before), ids(&after)[1..]);
+        assert_ne!(copy_id(&before, 1), copy_id(&before, 2));
+    }
 }
