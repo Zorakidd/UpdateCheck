@@ -144,8 +144,8 @@ const SWITCHES: [Switch; 6] = [
         name: "Web results in search",
         about: "What you type in Start or the search box is sent to Bing, and websites show up among your own apps and \
                 files.",
-        happens: "Search in Start finds only what is on this PC and no longer asks Bing.",
-        gain: "Your apps and files come up without websites in between, and what you type stays on this PC.",
+        happens: "Search in Start finds only what is on this PC, without results from Bing.",
+        gain: "Your apps and files come up without websites in between.",
         cost: "Start no longer finds websites or answers questions; use your browser for that. It can take until you \
                sign in again.",
         place: "Privacy & security > Search",
@@ -153,7 +153,7 @@ const SWITCHES: [Switch; 6] = [
             // The switch Settings has since build 26300.8697, and the one it has in the European Economic Area.
             value(SEARCH, "IsWebSuggestionsEnabled", 0, Some(1)),
             value(SEARCH, "IsGlobalWebSearchProviderToggleEnabled", 0, Some(1)),
-            // What search goes by where Settings has neither.
+            // What search goes by where Settings has neither, as on Windows 10.
             value(r"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", 0, Some(1)),
         ],
         policy: &[value(SEARCH_POLICY, WEB_POLICY, 0, Some(1))],
@@ -244,14 +244,15 @@ impl Switch {
         }
     }
 
-    /// Where to find it in Windows. Settings calls the group Privacy on Windows 10, and has no search highlights there.
+    /// Where to find it in Windows. Settings calls the group Privacy on Windows 10, and has none of the two for search.
     fn found_at(&self, windows_10: bool) -> String {
-        if !windows_10 {
-            format!("In Settings it is under {}.", self.place)
-        } else if self.id == "highlights" {
-            "Right-click the taskbar to find it under Search.".to_owned()
-        } else {
-            format!("In Settings it is under {}.", self.place.replace("Privacy & security", "Privacy"))
+        match self.id {
+            "highlights" if windows_10 => "Right-click the taskbar to find it under Search.".to_owned(),
+            "web-results" if windows_10 => "Windows 10 has no switch of its own for it.".to_owned(),
+            _ if windows_10 => {
+                format!("In Settings it is under {}.", self.place.replace("Privacy & security", "Privacy"))
+            }
+            _ => format!("In Settings it is under {}.", self.place),
         }
     }
 
@@ -291,13 +292,7 @@ fn has_web_policy(edition: &str) -> bool {
 
 pub fn items() -> Vec<Item> {
     let windows_10 = system::is_windows_10();
-    offered(windows_10).map(|switch| switch.item(windows_10)).collect()
-}
-
-/// The switches this Windows goes by. Windows 10 has none for web results: since version 2004 its search asks Bing
-/// whatever the values say, and only a policy stops it.
-fn offered(windows_10: bool) -> impl Iterator<Item = &'static Switch> {
-    SWITCHES.iter().filter(move |switch| !windows_10 || switch.id != "web-results")
+    SWITCHES.iter().map(|switch| switch.item(windows_10)).collect()
 }
 
 /// Turns the switches on or off. Returns what to say about it.
@@ -394,15 +389,8 @@ mod tests {
     }
 
     #[test]
-    fn web_results_are_only_offered_where_windows_goes_by_the_switch() {
-        let ids = |windows_10| offered(windows_10).map(|switch| switch.id).collect::<Vec<_>>();
-        assert_eq!(ids(true), ["typing", "launches", "feedback", "highlights", "speech"]);
-        assert_eq!(ids(false), ["typing", "launches", "feedback", "highlights", "web-results", "speech"]);
-    }
-
-    #[test]
     fn where_a_switch_is_goes_by_the_windows() {
-        let found_at = |windows_10| offered(windows_10).map(|switch| switch.found_at(windows_10)).collect::<Vec<_>>();
+        let found_at = |windows_10| SWITCHES.iter().map(|switch| switch.found_at(windows_10)).collect::<Vec<_>>();
         assert_eq!(
             found_at(true),
             [
@@ -410,6 +398,7 @@ mod tests {
                 "In Settings it is under Privacy > General.",
                 "In Settings it is under Privacy > Diagnostics & feedback.",
                 "Right-click the taskbar to find it under Search.",
+                "Windows 10 has no switch of its own for it.",
                 "In Settings it is under Privacy > Speech.",
             ]
         );

@@ -441,14 +441,13 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `...\Explorer\Advanced` (app launches), `NumberOfSIUFInPeriod` and `PeriodInNanoSeconds` in
   `HKCU\Software\Microsoft\Siuf\Rules` (feedback requests), `IsDynamicSearchBoxEnabled` in
   `...\CurrentVersion\SearchSettings` and, on Windows 10, `ShowDynamicContent` in `...\CurrentVersion\Feeds\DSB`
-  (search highlights), `IsWebSuggestionsEnabled` and
-  `IsGlobalWebSearchProviderToggleEnabled` in the same key with `BingSearchEnabled` in `...\CurrentVersion\Search` (web
-  results in search, only offered on Windows 11, as Windows 10 doesn't go by these) and `HasAccepted` in
+  (search highlights), `IsWebSuggestionsEnabled` and `IsGlobalWebSearchProviderToggleEnabled` in `SearchSettings` with
+  `BingSearchEnabled` in `...\CurrentVersion\Search` (web results in search) and `HasAccepted` in
   `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy` (online speech recognition; without one there,
-  Windows goes by the same value under `HKLM`, which the app only reads). Where a policy
-  below `HKLM\SOFTWARE\Policies\Microsoft` keeps one of them off or on, whatever the user chooses, the page says so
-  instead of showing a switch. The app only reads those: `AllowInputPersonalization`, `RestrictImplicitTextCollection`
-  and `RestrictImplicitInkCollection` in `InputPersonalization`, `EnableDynamicContentInWSB` and, on Enterprise and
+  Windows goes by the same value under `HKLM`, which the app only reads). Where a policy below
+  `HKLM\SOFTWARE\Policies\Microsoft` keeps one of them off or on, whatever the user chooses, the page says so instead of
+  showing a switch. The app only reads those: `AllowInputPersonalization`, `RestrictImplicitTextCollection` and
+  `RestrictImplicitInkCollection` in `InputPersonalization`, `EnableDynamicContentInWSB` and, on Enterprise and
   Education, `ConnectedSearchUseWeb` in `Windows\Windows Search`, and `DoNotShowFeedbackNotifications` in
   `Windows\DataCollection`. The two for typing and inking can also be set for the user, below
   `HKCU\SOFTWARE\Policies\Microsoft`.
