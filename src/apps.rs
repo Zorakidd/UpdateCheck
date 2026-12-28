@@ -865,7 +865,8 @@ const EXPLORER_ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Expl
 const SEARCH_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\SearchSettings";
 const PRIVACY: &str = r"Software\Microsoft\Windows\CurrentVersion\Privacy";
 /// Where Windows 10 and the first versions of Windows 11 keep the switch for offers and tips, there named Tailored
-/// experiences: 1 is on. Later ones keep a 2 there and go by `PersonalizedOffersEnabled`.
+/// experiences: 1 is on, and on Windows 10 a 2 is too. Later ones keep a 2 there and go by
+/// `PersonalizedOffersEnabled`.
 const TAILORED: (&str, &str) = (PRIVACY, "TailoredExperiencesWithDiagnosticDataEnabled");
 /// What Windows reads the other way round: 1 is off.
 const OPT_OUT: u32 = 1;
@@ -924,11 +925,20 @@ fn ads_on() -> Option<bool> {
         return None;
     }
     let on = |(key, value, off): &(&str, &str, u32)| system::reg_dword(Hive::CurrentUser, key, value) != Some(*off);
-    Some(tailored() == Some(1) || ADS.iter().any(on))
+    Some(tailored() || ADS.iter().any(on))
 }
 
-fn tailored() -> Option<u32> {
-    system::reg_dword(Hive::CurrentUser, TAILORED.0, TAILORED.1)
+/// Whether the older switch for offers is on.
+fn tailored() -> bool {
+    is_tailored(system::reg_dword(Hive::CurrentUser, TAILORED.0, TAILORED.1), system::is_windows_10())
+}
+
+fn is_tailored(value: Option<u32>, windows_10: bool) -> bool {
+    match value {
+        None | Some(0) => false,
+        Some(1) => true,
+        Some(_) => windows_10,
+    }
 }
 
 /// Turns all of the switches off, and goes on past one that fails. The error is the first one.
@@ -938,8 +948,8 @@ fn turn_off_ads() -> io::Result<()> {
 }
 
 /// The values that turn them off, with the older switch only where it is on.
-fn ads_off(tailored: Option<u32>) -> Vec<Set> {
-    let older = (tailored == Some(1)).then(|| Set::dword(TAILORED.0, TAILORED.1, 0));
+fn ads_off(tailored: bool) -> Vec<Set> {
+    let older = tailored.then(|| Set::dword(TAILORED.0, TAILORED.1, 0));
     ADS.map(|(key, value, off)| Set::dword(key, value, off)).into_iter().chain(older).collect()
 }
 
@@ -2182,10 +2192,13 @@ mod tests {
 
     #[test]
     fn the_older_switch_for_offers_is_only_written_where_it_is_on() {
-        for tailored in [None, Some(0), Some(2)] {
-            assert_eq!(ads_off(tailored).len(), ADS.len(), "{tailored:?}");
+        for windows_10 in [true, false] {
+            assert!(!is_tailored(None, windows_10) && !is_tailored(Some(0), windows_10));
+            assert!(is_tailored(Some(1), windows_10));
         }
-        let sets = ads_off(Some(1));
+        assert!(is_tailored(Some(2), true) && !is_tailored(Some(2), false));
+        assert_eq!(ads_off(false).len(), ADS.len());
+        let sets = ads_off(true);
         assert_eq!(sets.len(), ADS.len() + 1);
         assert_eq!(sets.last(), Some(&Set::dword(TAILORED.0, TAILORED.1, 0)));
     }

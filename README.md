@@ -331,7 +331,7 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `SilentInstalledAppsEnabled`, `OemPreInstalledAppsEnabled` and `PreInstalledAppsEnabled` in
   `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager` to `0`, and most of the values Win11Debloat's
   `Disable_Windows_Suggestions.reg` and `Disable_Lockscreen_Tips.reg` set under `HKCU` (listed in `src/apps.rs`) as
-  well, plus `PersonalizedOffersEnabled` and, if it is `1`, `TailoredExperiencesWithDiagnosticDataEnabled` in
+  well, plus `PersonalizedOffersEnabled` and, where that switch is on, `TailoredExperiencesWithDiagnosticDataEnabled` in
   `HKCU\...\CurrentVersion\Privacy`, `Enabled` in `HKCU\...\CurrentVersion\AdvertisingInfo`, `IsMSACloudSearchEnabled`
   and `IsAADCloudSearchEnabled` in `HKCU\...\CurrentVersion\SearchSettings` to `0` and `HttpAcceptLanguageOptOut` in
   `HKCU\Control Panel\International\User Profile` to `1`, the values Settings writes. Setting them to `1` and deleting
