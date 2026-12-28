@@ -345,14 +345,15 @@ impl Switch {
             value: value.to_owned(),
             to: to.map(RegData::dword),
         };
-        // In Europe the switch Settings has is enough, and with a 0 here it could no longer bring web results back.
+        // In Europe the switch Settings has is enough, whatever the other two say. With a 0 here and no consent to
+        // Cortana, it could no longer bring web results back.
         let needless = |value: &Value| !on && windows.in_europe() && value.value == WEB_SEARCH_ON;
         let mut sets: Vec<Set> = self
             .values(windows)
             .filter(|value| !needless(value))
             .map(|value| set(value.key, value.value, if on { value.on } else { Some(value.off) }))
             .collect();
-        if self.id == "web-results" && !on && read(WEB_SEARCH, CORTANA) == Some(1) {
+        if self.id == "web-results" && !on && !windows.in_europe() && read(WEB_SEARCH, CORTANA) == Some(1) {
             sets.push(set(WEB_SEARCH, CORTANA, Some(0)));
         }
         sets
@@ -661,7 +662,9 @@ mod tests {
             if !windows.in_europe() {
                 assert_eq!(shown("highlights", Some(1)).control, Control::Switch(true), "{windows:?}");
             }
-            assert_eq!(written(false, Some(1)), Some(Some(RegData::dword(0))));
+            // In Europe the switch of Settings goes before it.
+            let taken_back = (!windows.in_europe()).then_some(Some(RegData::dword(0)));
+            assert_eq!(written(false, Some(1)), taken_back, "{windows:?}");
             assert_eq!(written(true, Some(1)), None);
             for consent in [None, Some(0)] {
                 assert!(!shown("web-results", consent).on(), "{windows:?}");
