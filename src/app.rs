@@ -1143,14 +1143,13 @@ impl App {
             Action::Back => self.go_back(),
             Action::SetAutostart(enabled) => self.set_autostart(enabled),
             Action::Schedule { weekday, hour } => {
-                let settings = &mut self.state.settings;
+                let settings = &self.state.settings;
                 if (settings.weekday, settings.hour) == (weekday, hour) {
                     return;
                 }
-                settings.weekday = weekday;
-                settings.hour = hour;
-                // An earlier day or hour can mean a new week has already begun.
+                // A week that is due by the day and hour until now still begins.
                 self.new_week_if_due();
+                self.state.reschedule(weekday, hour, &state::local_now());
                 self.save();
                 if system::is_release() && self.autostart {
                     // The daily check moves to the new hour.

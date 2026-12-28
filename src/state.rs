@@ -225,9 +225,33 @@ impl State {
         now.weekday().num_days_from_monday() == self.settings.weekday % 7 && now.hour() < self.settings.hour
     }
 
+    /// The day the week of this checklist began. That is later than by the schedule once the reminder moved to
+    /// today at an hour still to come after the checklist already counted for today.
+    fn this_week(&self, now: &Now) -> NaiveDate {
+        let start = self.current_cycle_start(now);
+        self.cycle_start.filter(|begun| *begun <= now.date_naive()).map_or(start, |begun| begun.max(start))
+    }
+
     /// The day the next week begins, at the reminder hour.
     pub fn next_reminder(&self, now: &Now) -> NaiveDate {
-        self.current_cycle_start(now) + Duration::days(7)
+        let next = self.current_cycle_start(now) + Duration::days(7);
+        if self.this_week(now) < next { next } else { next + Duration::days(7) }
+    }
+
+    /// Moves the reminder. This week's ticks stay until the new day and hour come around next, so choosing the
+    /// day first and then the hour doesn't start the checklist over in between.
+    pub fn reschedule(&mut self, weekday: u32, hour: u32, now: &Now) {
+        self.settings.weekday = weekday;
+        self.settings.hour = hour;
+        let start = self.current_cycle_start(now);
+        let Some(week) = self.cycle_start.filter(|week| *week < start) else { return };
+        self.cycle_start = Some(start);
+        // The finished weeks move along, so that none seems to be missing in between.
+        let moved = start - week;
+        self.completed_weeks.iter_mut().for_each(|week| *week += moved);
+        if let Some(credit) = &mut self.credit {
+            credit.week += moved;
+        }
     }
 
     /// Start a new week if one has begun. Returns whether it did.
@@ -326,7 +350,7 @@ impl State {
         let finished = |start: NaiveDate| {
             self.completed_weeks.iter().any(|week| start <= *week && *week < start + Duration::days(7))
         };
-        let mut start = self.current_cycle_start(now);
+        let mut start = self.this_week(now);
         if !finished(start) {
             start -= Duration::days(7);
         }
@@ -737,6 +761,52 @@ pub mod tests {
         state.settings.weekday = 6;
         assert!(!state.roll_over(&at(15, 9, 0)));
         assert_eq!(state.done, BTreeSet::from(["a".to_owned()]));
+    }
+
+    #[test]
+    fn moving_the_reminder_keeps_this_weeks_ticks() {
+        let mut finished = make_state(0, 10);
+        finished.completed_weeks = vec![date(2026, 8, 31), date(2026, 9, 7)];
+        finished.roll_over(&at(14, 10, 0));
+        finished.set_done("a", true, &at(14, 11, 0));
+        finished.set_done("b", true, &at(14, 11, 0));
+
+        // To Wednesday at 18:00, the day first. By the hour from before, a week would have begun that morning.
+        let now = at(16, 14, 0);
+        let mut state = finished.clone();
+        for hour in [10, 18] {
+            state.reschedule(2, hour, &now);
+            assert!(!state.roll_over(&at(16, 14, 1)));
+            assert_eq!((state.is_complete(), state.streak(&now)), (true, 3), "{hour}");
+            assert_eq!(state.next_reminder(&now), date(2026, 9, 23), "{hour}");
+        }
+        assert_eq!(state.last_completed, Some(at(14, 11, 0)));
+        // Nor does it begin that evening.
+        assert!(!state.roll_over(&at(16, 18, 0)));
+        // And back again.
+        let mut back = state.clone();
+        back.reschedule(0, 10, &now);
+        assert!(!back.roll_over(&at(20, 14, 0)) && back.is_complete());
+        assert_eq!((back.next_reminder(&now), back.streak(&now)), (date(2026, 9, 21), 3));
+        assert!(back.roll_over(&at(21, 10, 0)));
+
+        // Taking a tick back and setting it again counts the week once.
+        state.set_done("b", false, &now);
+        assert_eq!(state.streak(&now), 2);
+        state.set_done("b", true, &now);
+        assert_eq!(state.streak(&now), 3);
+        assert!(state.roll_over(&at(23, 18, 0)));
+        assert_eq!((state.done.len(), state.streak(&at(23, 18, 0))), (0, 3));
+
+        // An open list goes on too, and finishing it after the move still counts for this week.
+        let mut open = make_state(0, 10);
+        open.completed_weeks = vec![date(2026, 9, 7)];
+        open.roll_over(&at(14, 10, 0));
+        open.set_done("a", true, &at(14, 11, 0));
+        open.reschedule(2, 10, &now);
+        assert!(!open.roll_over(&now) && open.done_count() == 1);
+        open.set_done("b", true, &now);
+        assert_eq!(open.streak(&now), 2);
     }
 
     #[test]
