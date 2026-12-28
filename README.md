@@ -442,10 +442,10 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `...\Explorer\Advanced` (app launches), `NumberOfSIUFInPeriod` and `PeriodInNanoSeconds` in
   `HKCU\Software\Microsoft\Siuf\Rules` (feedback requests), `IsDynamicSearchBoxEnabled` in
   `...\CurrentVersion\SearchSettings` and, on Windows 10, `ShowDynamicContent` in `...\CurrentVersion\Feeds\DSB`
-  (search highlights), `BingSearchEnabled` in `...\CurrentVersion\Search` and, in `SearchSettings`,
-  `IsGlobalWebSearchProviderToggleEnabled` where Windows 11 has a switch of its own for it (the European Economic
-  Area, Switzerland and France's overseas regions), `IsWebSuggestionsEnabled` elsewhere and both on Windows 10 (web
-  results in search; see below) and `HasAccepted` in
+  (search highlights, which Windows 11 doesn't have in Europe), `BingSearchEnabled` in `...\CurrentVersion\Search`
+  and, in `SearchSettings`, `IsGlobalWebSearchProviderToggleEnabled` where Windows 11 has a switch of its own for it
+  (the European Economic Area, Switzerland and France's overseas regions), `IsWebSuggestionsEnabled` elsewhere and
+  both on Windows 10 (web results in search; see below) and `HasAccepted` in
   `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy` (online speech recognition; without one there,
   Windows goes by the same value under `HKLM`, which the app only reads). Where a policy below
   `HKLM\SOFTWARE\Policies\Microsoft` keeps one of them off or on, whatever the user chooses, the page says so instead of

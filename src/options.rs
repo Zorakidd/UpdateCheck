@@ -12,7 +12,8 @@ use crate::{applog, apps};
 enum Windows {
     Ten,
     Eleven,
-    /// Set up in a country where Settings has a switch for web results, and search goes by it.
+    /// Set up in a country where Settings has a switch for web results, and search goes by it. It has no highlights
+    /// there.
     ElevenInEurope,
 }
 
@@ -171,7 +172,11 @@ const SWITCHES: [Switch; 6] = [
         cost: "Only the pictures and news.",
         place: "Privacy & security > Search",
         values: &[
-            value(SEARCH, "IsDynamicSearchBoxEnabled", 0, Some(1)),
+            // In Europe search on Windows 11 shows none, whatever this says, and Settings has no switch for them.
+            Value {
+                windows: &[Windows::Ten, Windows::Eleven],
+                ..value(SEARCH, "IsDynamicSearchBoxEnabled", 0, Some(1))
+            },
             // The picture in the search box of the taskbar. The taskbar's menu writes both.
             Value {
                 windows: &[Windows::Ten],
@@ -228,6 +233,11 @@ impl Switch {
     /// The values this Windows goes by.
     fn values(&self, windows: Windows) -> impl Iterator<Item = &'static Value> {
         self.values.iter().filter(move |value| value.windows.contains(&windows))
+    }
+
+    /// Whether this Windows has it at all.
+    fn is_in(&self, windows: Windows) -> bool {
+        self.values(windows).next().is_some()
     }
 
     /// Whether it is on. A value that isn't there is what Windows takes it for.
@@ -379,7 +389,7 @@ fn items_by(
     // Search then ignores the 0 here, whatever else is off. Only in Europe the switch of Settings is enough by itself.
     let asks_anyway = consent && windows != Windows::ElevenInEurope && value(WEB_SEARCH, WEB_SEARCH_ON) == Some(0);
     let value = |key: &str, name: &str| if consent && name == WEB_SEARCH_ON { None } else { value(key, name) };
-    let without_web = windows != Windows::Ten && without_web(value, &policy);
+    let without_web = windows == Windows::Eleven && without_web(value, &policy);
     let item = |switch: &Switch| {
         let kept = match switch.kept(&policy) {
             Some(on) => Some(if on { KEPT_ON } else { KEPT_OFF }),
@@ -389,7 +399,7 @@ fn items_by(
         let on = switch.id == "web-results" && asks_anyway || switch.on(windows, value);
         switch.item(kept, on, windows)
     };
-    SWITCHES.iter().map(item).collect()
+    SWITCHES.iter().filter(|switch| switch.is_in(windows)).map(item).collect()
 }
 
 /// Whether search stays off the web altogether. Windows 11 then shows no highlights either and locks their switch.
@@ -432,7 +442,8 @@ mod tests {
 
     #[test]
     fn a_switch_is_on_as_windows_takes_its_values() {
-        for (switch, windows) in SWITCHES.iter().flat_map(|switch| Windows::ALL.map(|windows| (switch, windows))) {
+        let all = SWITCHES.iter().flat_map(|switch| Windows::ALL.map(|windows| (switch, windows)));
+        for (switch, windows) in all.filter(|(switch, windows)| switch.is_in(*windows)) {
             let name = switch.id;
             assert_eq!(switch.on(windows, |_, _| None), switch.on_by_default, "{name} without values");
             let set = |key: &str, value: &str| {
@@ -532,11 +543,9 @@ mod tests {
         for now in [None, Some(0), Some(1)] {
             let own = Control::Switch(now != Some(0));
             for (off, policy) in [(WEB_SEARCH_ON, ""), ("", WEB_POLICY), ("", SUGGESTIONS_POLICY)] {
-                for windows in [Windows::Eleven, Windows::ElevenInEurope] {
-                    let item = highlights(windows, now, off, policy);
-                    assert!(item.control == Control::Fixed && item.fact == NO_WEB, "{now:?} {off}{policy}");
-                    assert!(!item.recommended(), "{now:?} {off}{policy}");
-                }
+                let item = highlights(Windows::Eleven, now, off, policy);
+                assert!(item.control == Control::Fixed && item.fact == NO_WEB, "{now:?} {off}{policy}");
+                assert!(!item.recommended(), "{now:?} {off}{policy}");
                 // Windows 10 has its own two values for them.
                 assert_eq!(highlights(Windows::Ten, Some(1), off, policy).control, Control::Switch(true));
             }
@@ -544,6 +553,18 @@ mod tests {
             assert!(item.control == own && item.fact.is_empty() && item.recommended() == (now != Some(0)), "{now:?}");
             // Their own policy says more.
             assert_eq!(highlights(Windows::Eleven, now, WEB_SEARCH_ON, "EnableDynamicContentInWSB").fact, KEPT_OFF);
+        }
+    }
+
+    #[test]
+    fn windows_11_has_no_highlights_in_europe() {
+        for now in [None, Some(0), Some(1)] {
+            let value = |_: &str, value: &str| now.filter(|_| value == "IsDynamicSearchBoxEnabled");
+            let listed = |windows| items_by(windows, value, |_, _| None).into_iter().map(|item| item.id);
+            let all: Vec<String> = listed(Windows::Eleven).collect();
+            assert!(listed(Windows::Ten).eq(all.iter().cloned()) && all.len() == SWITCHES.len(), "{now:?}");
+            let others = all.into_iter().filter(|id| id != "highlights");
+            assert!(listed(Windows::ElevenInEurope).eq(others), "{now:?}");
         }
     }
 
@@ -614,9 +635,11 @@ mod tests {
                 let sets = web.sets(on, windows, left(consent));
                 sets.into_iter().find(|set| set.value == CORTANA).map(|set| set.to)
             };
-            // Search is still on the web, and so are its highlights.
+            // Search is still on the web, and so are its highlights, where there are any.
             assert!(shown("web-results", Some(1)).on(), "{windows:?}");
-            assert_eq!(shown("highlights", Some(1)).control, Control::Switch(true), "{windows:?}");
+            if windows != Windows::ElevenInEurope {
+                assert_eq!(shown("highlights", Some(1)).control, Control::Switch(true), "{windows:?}");
+            }
             assert_eq!(written(false, Some(1)), Some(Some(RegData::dword(0))));
             assert_eq!(written(true, Some(1)), None);
             for consent in [None, Some(0)] {
