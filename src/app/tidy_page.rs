@@ -370,7 +370,9 @@ fn item_row(ui: &mut Ui, item: &Item, enabled: bool) -> bool {
             ui::named_button(ui, place, id, OPEN, || ui::spoken(OPEN, &item.name), Look::Quiet, enabled).clicked()
         }
         Control::Switch(on) => {
-            let mut child = ui.new_child(UiBuilder::new().max_rect(place).id_salt(("tidy-switch", &item.id)));
+            // Its id doesn't depend on what is above it, so the keyboard stays on it when a message comes or goes there.
+            let id = Id::unique(("tidy-switch", &item.id));
+            let mut child = ui.new_child(UiBuilder::new().max_rect(place).scope_id(id));
             ui::switch_with(&mut child, on, &item.name, enabled).clicked()
         }
         Control::Fixed | Control::Clean(_) | Control::Remove => false,
@@ -413,17 +415,48 @@ mod tests {
     use super::*;
     use crate::tidy::Preview;
 
-    #[test]
-    fn what_became_free_to_go_meanwhile_is_not_left_over() {
-        let item = |id: &str, size: u64| Item {
+    fn item(id: &str, control: Control) -> Item {
+        Item {
             id: id.to_owned(),
             name: id.to_owned(),
             about: String::new(),
             fact: String::new(),
-            control: Control::Clean(size),
+            control,
             group: Group::Off,
             preview: Preview::default(),
+        }
+    }
+
+    #[test]
+    fn a_switch_keeps_the_keyboard_when_a_message_comes_above_it() {
+        let ctx = egui::Context::default();
+        ui::install(&ctx);
+        let item = item("search-highlights", Control::Switch(true));
+        // One frame with the switch, below a message or not. Returns whether the key pressed it.
+        let frame = |message: bool, key: egui::Key| {
+            let modifiers = egui::Modifiers::NONE;
+            let press = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            let input = egui::RawInput { events: vec![press], ..Default::default() };
+            let mut pressed = false;
+            let mut output = ctx.run_ui(input, |ui| {
+                if message {
+                    ui.label("Turned off: Search highlights.");
+                }
+                pressed = item_row(ui, &item, true);
+            });
+            output.textures_delta.clear();
+            pressed
         };
+        frame(false, egui::Key::Tab);
+        frame(false, egui::Key::Tab);
+        assert!(frame(false, egui::Key::Space));
+        assert!(frame(true, egui::Key::Space));
+        assert!(frame(false, egui::Key::Space));
+    }
+
+    #[test]
+    fn what_became_free_to_go_meanwhile_is_not_left_over() {
+        let item = |id: &str, size: u64| item(id, Control::Clean(size));
         // Spotify was open when the rest was cleaned up, and closed before the next look.
         let found = [item("temp", 40 << 20), item("spotify", 2 << 30), item("crash-reports", 0)];
         let cleaned = ["temp".to_owned(), "crash-reports".to_owned()];
