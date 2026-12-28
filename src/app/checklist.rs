@@ -383,7 +383,9 @@ impl App {
             // "Cancel" takes the place of "Open", and the keyboard stays on it.
             let name = if matches!(press, Press::CancelWinget) { "Open" } else { text };
             let id = ui.scope_id().with((name, &step.id));
-            if ui::named_button(ui, place, id, text, || ui::spoken(text, &step.title), look, enabled).clicked() {
+            let button = ui::named_button(ui, place, id, text, || ui::spoken(text, &step.title), look, enabled);
+            ui::keep_row_in_view(ui, rect, &button);
+            if button.clicked() {
                 self.actions.push(match press {
                     Press::Open => Action::OpenStep(step.id.clone()),
                     Press::CancelWinget => Action::CancelWinget,
@@ -576,7 +578,9 @@ impl App {
                 Rect::from_min_size(pos2(rect.right() - 16.0 - size.x, y + (lines.height - size.y) / 2.0), size);
             let id = ui.scope_id().with(("driver", index));
             let name = || ui::spoken(&row.button, &row.name);
-            if ui::named_button(ui, place, id, &row.button, name, look(row.urgent), true).clicked() {
+            let button = ui::named_button(ui, place, id, &row.button, name, look(row.urgent), true);
+            ui::keep_row_in_view(ui, rect, &button);
+            if button.clicked() {
                 self.actions.push(Action::OpenDriver { vendor: row.vendor, url: row.url.clone() });
             }
             y += lines.height;

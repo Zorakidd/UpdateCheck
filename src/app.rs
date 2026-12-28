@@ -2626,7 +2626,9 @@ fn buttons_row(
         let button_id = if index == 0 { id } else { id.with(index) };
         // Several buttons, as for a list, say themselves what they do.
         let name = || if buttons.len() == 1 { ui::spoken(label, title) } else { label.to_owned() };
-        responses.push(ui::named_button(ui, place, button_id, label, name, look, enabled));
+        let response = ui::named_button(ui, place, button_id, label, name, look, enabled);
+        ui::keep_row_in_view(ui, rect, &response);
+        responses.push(response);
     }
     responses
 }

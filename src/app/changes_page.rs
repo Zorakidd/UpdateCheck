@@ -203,7 +203,9 @@ fn change_row(ui: &mut Ui, change: &Change, state: Undo, undoing: bool, enabled:
         let label = if undoing { "Undoing\u{2026}" } else { "Undo" };
         let id = Id::unique(("undo-change", change.id));
         let name = || ui::spoken(label, &change.title);
-        return ui::named_button(ui, right, id, label, name, Look::Secondary, enabled).clicked();
+        let button = ui::named_button(ui, right, id, label, name, Look::Secondary, enabled);
+        ui::keep_row_in_view(ui, Rect::from_min_size(top, vec2(width, height)), &button);
+        return button.clicked();
     }
     let color = if state == Undo::Never { p.danger_text } else { p.muted };
     let galley = ui.painter().layout_no_wrap(side.to_owned(), ui::regular(12.0), color);

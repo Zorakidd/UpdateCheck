@@ -367,19 +367,21 @@ fn item_row(ui: &mut Ui, item: &Item, enabled: bool) -> bool {
         .response
         .rect;
     let place = Rect::from_min_size(pos2(top.x + width - size.x, used.center().y - size.y / 2.0), size);
-    match item.control {
+    let control = match item.control {
         Control::Open(_) => {
             let id = Id::unique(("tidy-open", &item.id));
-            ui::named_button(ui, place, id, OPEN, || ui::spoken(OPEN, &item.name), Look::Quiet, enabled).clicked()
+            ui::named_button(ui, place, id, OPEN, || ui::spoken(OPEN, &item.name), Look::Quiet, enabled)
         }
         Control::Switch(on) => {
             // Its id doesn't depend on what is above it, so the keyboard stays on it when a message comes or goes there.
             let id = Id::unique(("tidy-switch", &item.id));
             let mut child = ui.new_child(UiBuilder::new().max_rect(place).scope_id(id));
-            ui::switch_with(&mut child, on, &item.name, enabled).clicked()
+            ui::switch_with(&mut child, on, &item.name, enabled)
         }
-        Control::Fixed | Control::Clean(_) | Control::Remove => false,
-    }
+        Control::Fixed | Control::Clean(_) | Control::Remove => return false,
+    };
+    ui::keep_row_in_view(ui, used.union(place), &control);
+    control.clicked()
 }
 
 /// A few words in a frame, beside a name.

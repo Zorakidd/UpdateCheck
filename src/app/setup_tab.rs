@@ -558,7 +558,9 @@ fn status_row(
     }
     let (Some((label, look)), Some(size)) = (button, size) else { return false };
     let place = Rect::from_min_size(pos2(rect.right() - size.x, rect.center().y - size.y / 2.0), size);
-    ui::named_button(ui, place, id, label, || ui::spoken(label, title), look, enabled).clicked()
+    let button = ui::named_button(ui, place, id, label, || ui::spoken(label, title), look, enabled);
+    ui::keep_row_in_view(ui, rect, &button);
+    button.clicked()
 }
 
 /// The names and winget packages of the apps in `selected` that aren't installed.

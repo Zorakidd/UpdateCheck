@@ -471,9 +471,29 @@ pub fn focus_ring(ui: &Ui, rect: Rect, response: &Response, radius: u8) {
 /// Scrolls to a control the keyboard has just moved to, as egui itself doesn't. A control under the pointer stays where
 /// it is.
 pub fn keep_in_view(response: &Response) {
-    if response.gained_focus() && !response.clicked() && !response.is_pointer_button_down_on() {
-        response.scroll_to_me(None);
+    follow(response, response.rect);
+}
+
+/// The same for a control at the end of `row`, and for all of the row as long as it fits on the page: it says what the
+/// control does.
+pub fn keep_row_in_view(ui: &Ui, row: Rect, control: &Response) {
+    if row.height() + 2.0 * shade(&control.ctx) < ui.clip_rect().height() {
+        follow(control, row);
     }
+}
+
+/// Scrolls to `rect` if the keyboard has just moved to `control`, and not by a click on it.
+fn follow(control: &Response, rect: Rect) {
+    if control.gained_focus() && !control.clicked() && !control.is_pointer_button_down_on() {
+        let mut place = control.clone();
+        place.rect = rect.expand2(vec2(0.0, shade(&control.ctx)));
+        place.scroll_to_me(None);
+    }
+}
+
+/// How far the shade over what goes on beyond the page's edge reaches.
+fn shade(ctx: &Context) -> f32 {
+    ctx.global_style().spacing.scroll.fade.size
 }
 
 // --- Check boxes, switches and choices ----------------------------------------------------------------------
@@ -528,7 +548,9 @@ pub fn check_row_with_button(
     let top = rect.center().y - texts_height / 2.0;
     let response = paint_check_row(ui, row, top, response, checked, text, title, note);
     let place = Rect::from_min_size(pos2(rect.right() - size.x, rect.center().y - size.y / 2.0), size);
-    (response, named_button(ui, place, id, button, || spoken(button, text), Look::Quiet, true))
+    let button = named_button(ui, place, id, button, || spoken(button, text), Look::Quiet, true);
+    keep_row_in_view(ui, rect, &button);
+    (response, button)
 }
 
 /// A check row's text and note, laid out beside the box in a row `width` wide.
@@ -842,6 +864,35 @@ mod tests {
             let focused = focused.expect("something has the focus");
             assert!(page.contains_rect(focused), "{focused:?} in {page:?}");
         }
+    }
+
+    #[test]
+    fn a_row_comes_into_view_with_its_button() {
+        let ctx = Context::default();
+        install(&ctx);
+        let (mut checked, note) = (false, "What it does. ".repeat(25));
+        let row = std::cell::Cell::new(Rect::NOTHING);
+        let mut draw = |ui: &mut Ui| {
+            ui.add_space(300.0);
+            let (text, button) = check_row_with_button(ui, &mut checked, "App", &note, Id::unique("app"), "Skip");
+            row.set(text.rect);
+            ui.add_space(300.0);
+            vec![text, button]
+        };
+        // Backwards from nothing to the last control, which is the button.
+        let (key, modifiers) = (egui::Key::Tab, egui::Modifiers::SHIFT);
+        let tab = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        page_frame(&ctx, 0.0, Vec::new(), &mut draw);
+        page_frame(&ctx, 0.1, vec![tab], &mut draw);
+        let mut shown = (Rect::NOTHING, None);
+        for frame in 2..15 {
+            shown = page_frame(&ctx, f64::from(frame) * 0.1, Vec::new(), &mut draw);
+        }
+        let (page, focused) = shown;
+        let focused = focused.expect("the button has the focus");
+        assert!(focused.left() > row.get().right(), "{focused:?} beside {:?}", row.get());
+        assert!(row.get().height() > 2.0 * focused.height(), "{:?}", row.get());
+        assert!(page.shrink2(vec2(0.0, shade(&ctx))).contains_rect(row.get()), "{:?} in {page:?}", row.get());
     }
 
     #[test]
