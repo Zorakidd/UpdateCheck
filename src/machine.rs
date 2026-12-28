@@ -27,6 +27,11 @@ pub fn dism_advice(code: u32) -> Option<String> {
         RESTART_PENDING => {
             Some("Windows is waiting for a restart to finish an update. Restart the PC, then try again.".to_owned())
         }
+        // Windows' own copy of its files is damaged, or a file is missing there.
+        0x8007_3712 | 0x800F_081F => Some(format!(
+            "Some of Windows' own files are damaged. Use Repair Windows in Settings, then try again. \
+             (error 0x{code:08X})"
+        )),
         _ => None,
     }
 }

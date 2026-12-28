@@ -145,7 +145,14 @@ mod tests {
             assert!(said(RESTART_REQUIRED, freed).unwrap().ends_with("when the PC restarts."));
         }
         assert!(said(machine::RESTART_PENDING, 0).unwrap_err().contains("Restart the PC"));
-        assert!(said(1726, 0).unwrap_err().ends_with("(error 0x000006BE)"));
+        for code in [0x8007_3712, 0x800F_081F] {
+            let told = said(code, 0).unwrap_err();
+            assert!(told.contains("Use Repair Windows") && told.ends_with(&format!("(error 0x{code:08X})")), "{told}");
+        }
+        for (code, end) in [(1726, "(error 0x000006BE)"), (0x8007_0070, "(error 0x80070070)")] {
+            let told = said(code, 0).unwrap_err();
+            assert!(told.starts_with("Windows couldn't clean up") && told.ends_with(end), "{told}");
+        }
     }
 
     #[test]
