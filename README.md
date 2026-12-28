@@ -19,7 +19,7 @@ so you see at a glance which steps matter this week.
 </p>
 
 <p align="center">
-  <img src="docs/checklist.png" width="460" alt="The weekly checklist: Windows Update with one update waiting, optional driver updates with nothing waiting, and the graphics driver up to date">
+  <img src="docs/checklist.png" width="460" alt="The weekly checklist: Windows Update, optional driver updates and the graphics driver are ticked off, Store apps and desktop apps are still to do">
 </p>
 
 ## What it does
