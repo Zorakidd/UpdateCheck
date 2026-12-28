@@ -353,7 +353,8 @@ impl App {
         }
         let middle = if below { rect.bottom() - PAD - tallest / 2.0 } else { rect.center().y };
         let mut right = rect.right() - 16.0;
-        let enabled = self.winget_setup.is_none() || !self.needs_winget(step);
+        // The app goes on by itself once winget is ready, so winget isn't to be started twice.
+        let enabled = self.winget_for(step) != Winget::SettingUp;
         for (((text, press), size), look) in presses.into_iter().zip(sizes).zip(looks) {
             let place = Rect::from_min_size(pos2(right - size.x, middle - size.y / 2.0), size);
             right = place.left() - 8.0;
@@ -372,20 +373,19 @@ impl App {
         }
     }
 
-    /// Whether the step runs winget, which isn't set up on this PC yet.
-    fn needs_winget(&self, step: &Step) -> bool {
-        self.registry.winget_missing && system::runs_winget(&step.action)
+    fn winget_for(&self, step: &Step) -> Winget {
+        winget_for(&step.action, self.registry.winget_missing, self.winget_setup.is_some())
     }
 
     /// The parts of the line under a step's title: what it has waiting, and when it was last done.
     fn meta(&self, step: &Step, today: NaiveDate) -> Vec<(String, Tone)> {
         let mut parts = Vec::new();
         let id = step.id.as_str();
-        if self.needs_winget(step) {
-            parts.push(match self.winget_setup {
-                Some(_) => ("getting winget ready\u{2026}".to_owned(), Tone::Plain),
-                None => ("winget isn't set up yet; Open does that first".to_owned(), Tone::ToDo),
-            });
+        let winget = self.winget_for(step);
+        if winget == Winget::SettingUp {
+            parts.push(("getting winget ready\u{2026}".to_owned(), Tone::Plain));
+        } else if winget == Winget::Missing {
+            parts.push(("winget isn't set up yet; Open does that first".to_owned(), Tone::ToDo));
         } else if self.pending.handles(id) {
             match self.pending.status(id) {
                 _ if id == state::WINDOWS_UPDATE_STEP && self.tidying_in(Area::Updates) => {
@@ -631,9 +631,43 @@ pub(super) fn capitalized(text: &str) -> String {
     }
 }
 
+/// How far winget is for a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Winget {
+    /// It is there, or the step doesn't run it.
+    Ready,
+    Missing,
+    /// The app is having Windows set it up. Windows may have done so by itself meanwhile, but the app isn't through.
+    SettingUp,
+}
+
+fn winget_for(action: &str, missing: bool, setting_up: bool) -> Winget {
+    match (missing, setting_up) {
+        (false, false) => Winget::Ready,
+        _ if !system::runs_winget(action) => Winget::Ready,
+        (_, true) => Winget::SettingUp,
+        (true, false) => Winget::Missing,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_waits_for_winget_until_the_app_is_through_setting_it_up() {
+        let (upgrade, settings) = ("winget upgrade --all", "ms-settings:windowsupdate");
+        for (missing, setting_up, expected) in [
+            (false, false, Winget::Ready),
+            (true, false, Winget::Missing),
+            (true, true, Winget::SettingUp),
+            // Set up by Windows itself meanwhile. The app still goes on once it is through.
+            (false, true, Winget::SettingUp),
+        ] {
+            assert_eq!(winget_for(upgrade, missing, setting_up), expected, "{missing} {setting_up}");
+            assert_eq!(winget_for(settings, missing, setting_up), Winget::Ready, "{missing} {setting_up}");
+        }
+    }
 
     #[test]
     fn the_first_part_starts_with_a_capital() {
