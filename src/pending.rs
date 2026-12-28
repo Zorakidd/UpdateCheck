@@ -599,10 +599,11 @@ pub struct PendingChecks {
     /// What a step's Open button left waiting, such as the packages `winget upgrade --all` skips: still named
     /// under the step, but no longer counted. A newer version makes a package a different entry, which counts.
     skipped: HashMap<String, BTreeSet<String>>,
-    /// What a step had waiting before its Open button's command ran, for the next lookup to start to compare with.
-    compare: HashMap<String, Vec<String>>,
+    /// What a step had waiting before its Open button's command ran, for the next lookup to start to compare with, or
+    /// None where that wasn't known.
+    compare: HashMap<String, Option<BTreeSet<String>>>,
     /// The same, for the lookups that have started since.
-    before: HashMap<String, Vec<String>>,
+    before: HashMap<String, Option<BTreeSet<String>>>,
     sender: Sender<(String, Lookup)>,
     receiver: Receiver<(String, Lookup)>,
     notify: Arc<dyn Fn() + Send + Sync>,
@@ -700,7 +701,11 @@ impl PendingChecks {
                         // Kept until a lookup can tell, not only until one fails.
                         let before = self.before.remove(&step_id);
                         let skipped = self.skipped.entry(step_id.clone()).or_default();
-                        skipped.extend(before.into_iter().flatten().filter(|item| found.items.contains(item)));
+                        match before {
+                            Some(Some(before)) => skipped.extend(before),
+                            Some(None) => skipped.extend(found.items.iter().cloned()),
+                            None => {}
+                        }
                         // Whatever is no longer waiting, or now waits with a newer version, needn't be remembered.
                         skipped.retain(|item| found.items.contains(item));
                     }
@@ -797,8 +802,9 @@ impl PendingChecks {
     }
 
     /// Once the step's next lookup is in, what it still finds of `items`, what the step had waiting before its
-    /// Open button's command ran, is taken as what the command can't do anything about.
-    pub fn compare_next_lookup(&mut self, step_id: &str, items: Vec<String>) {
+    /// Open button's command ran, is taken as what the command can't do anything about. Where that wasn't known, as
+    /// when the command had to set winget up first, that is all it still finds.
+    pub fn compare_next_lookup(&mut self, step_id: &str, items: Option<BTreeSet<String>>) {
         self.compare.insert(step_id.to_owned(), items);
     }
 }
@@ -1198,7 +1204,7 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         wait_for(&mut checks);
         assert_eq!(checks.status(WINGET), Status::Pending(3));
 
-        checks.compare_next_lookup(WINGET, checks.items(WINGET).into_iter().map(str::to_owned).collect());
+        checks.compare_next_lookup(WINGET, checks.found(WINGET));
         *answer.lock().unwrap() = upgrades(&[EPIC, TEAMSPEAK]);
         checks.refresh([WINGET], true);
         wait_for(&mut checks);
@@ -1228,13 +1234,37 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
             checks.refresh([WINGET], true);
             wait_for(&mut checks);
             if checks.status(WINGET) == Status::Pending(2) {
-                checks.compare_next_lookup(WINGET, vec![EPIC.to_owned(), FIREFOX.to_owned()]);
+                checks.compare_next_lookup(WINGET, checks.found(WINGET));
             }
             (checks.status(WINGET), checks.skipped(WINGET).into_iter().map(str::to_owned).collect::<Vec<_>>())
         };
         assert_eq!(answers(Some(upgrades(&[EPIC, FIREFOX]))), (Status::Pending(2), vec![]));
         assert_eq!(answers(None), (Status::CheckFailed, vec![]));
         assert_eq!(answers(Some(upgrades(&[EPIC]))), (Status::NothingPending, vec![EPIC.to_owned()]));
+    }
+
+    #[test]
+    fn what_a_command_leaves_is_taken_as_skipped_even_if_nothing_was_known_before_it() {
+        // There was no winget to ask until the Open button had Windows set it up.
+        let answer = Arc::new(Mutex::new(None));
+        let given = answer.clone();
+        let mut checks = checks(WINGET, move || Ok(given.lock().unwrap().clone()));
+        checks.refresh([WINGET], false);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::CheckFailed);
+
+        checks.compare_next_lookup(WINGET, checks.found(WINGET));
+        *answer.lock().unwrap() = Some(upgrades(&[EPIC, TEAMSPEAK]));
+        checks.refresh([WINGET], true);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::NothingPending);
+        assert_eq!(checks.skipped(WINGET), [EPIC, TEAMSPEAK]);
+
+        // Only the first lookup after the command does that.
+        *answer.lock().unwrap() = Some(upgrades(&[EPIC, FIREFOX]));
+        checks.refresh([WINGET], true);
+        wait_for(&mut checks);
+        assert_eq!(checks.items(WINGET), [FIREFOX]);
     }
 
     #[test]
@@ -1276,7 +1306,7 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         let mut checks = changing(&answer);
         // This one may have started while winget was still upgrading.
         checks.refresh([WINGET], false);
-        checks.compare_next_lookup(WINGET, vec![EPIC.to_owned()]);
+        checks.compare_next_lookup(WINGET, Some(BTreeSet::from([EPIC.to_owned()])));
         wait_for(&mut checks);
         assert_eq!(checks.status(WINGET), Status::Pending(1));
 
@@ -1381,7 +1411,7 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         });
         checks.refresh([WINGET], false);
         // `winget upgrade --all` ends before the lookup that started with the window is done.
-        checks.compare_next_lookup(WINGET, vec![EPIC.to_owned(), FIREFOX.to_owned()]);
+        checks.compare_next_lookup(WINGET, Some(BTreeSet::from([EPIC.to_owned(), FIREFOX.to_owned()])));
         assert!(!checks.refresh([WINGET], true));
         release.send(()).unwrap();
         release.send(()).unwrap();

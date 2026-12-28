@@ -94,8 +94,8 @@ so you see at a glance which steps matter this week.
   apps counts again as soon as winget is through, even while its window stays open.
 - After an account's first sign-in it can take Windows some minutes to set winget up. Until then Desktop apps says so,
   and **Open** has Windows do it first, which takes a second or two and no administrator rights. **Install selected**
-  on the Set up tab does the same. If Windows can't, the app offers App Installer in Microsoft Store, which winget
-  comes with.
+  on the Set up tab does the same. The app counts the upgrades as soon as winget is there. If Windows can't set it
+  up, the app offers App Installer in Microsoft Store, which winget comes with.
 - winget lists some upgrades that `winget upgrade --all` then skips, such as one whose new version comes
   with another kind of installer. Whatever is still there once winget is through without an error stays named
   under Desktop apps but no longer counts, so the step can be ticked off. A newer version counts again. After an

@@ -387,7 +387,7 @@ impl App {
         applog::info("setup", format!("Installing {}.", packages.join(", ")));
         match system::open_action(&command) {
             Ok(Some(process)) => {
-                self.consoles.push(Console::start(&self.ctx, SETUP, process, None));
+                self.consoles.push(Console::start(&self.ctx, SETUP, process));
                 self.setup.selected.clear();
             }
             Ok(None) => {}

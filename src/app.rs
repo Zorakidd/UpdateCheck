@@ -14,7 +14,7 @@ mod tidy_page;
 mod usb_page;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::process::Child;
@@ -518,12 +518,14 @@ struct Console {
     /// Whether the console has run a program, such as winget, since the step was last looked up again.
     busy: bool,
     rechecked: bool,
-    /// What the step had waiting when its command started, if the command upgrades all of it.
-    before: Option<Vec<String>>,
+    /// Whether its command upgrades all the step had waiting, until that has been compared with what is left.
+    compare: bool,
+    /// What the step had waiting when its command started, if that was known.
+    before: Option<BTreeSet<String>>,
 }
 
 impl Console {
-    fn start(ctx: &egui::Context, step: &str, mut process: Child, before: Option<Vec<String>>) -> Console {
+    fn start(ctx: &egui::Context, step: &str, mut process: Child) -> Console {
         let mut programs = system::Programs::of(process.id());
         let mut looked = false;
         let watch = Watch::start(ctx, "console", CONSOLE_POLL, move || {
@@ -535,7 +537,7 @@ impl Console {
             let (running, failed) = programs.look();
             Some(Seen { open, running: open && running, failed })
         });
-        Console { step: step.to_owned(), watch, busy: false, rechecked: false, before }
+        Console { step: step.to_owned(), watch, busy: false, rechecked: false, compare: false, before: None }
     }
 }
 
@@ -568,6 +570,10 @@ impl Registry {
             self_update_allowed: system::self_update_allowed(),
             winget_missing: winget::missing(),
         }
+    }
+
+    fn winget_came_since(&self, before: &Registry) -> bool {
+        before.winget_missing && !self.winget_missing
     }
 }
 
@@ -827,10 +833,13 @@ impl App {
         // Coming back after freeing up space, installing a graphics app or updating Defender's protection: each
         // takes microseconds to see.
         self.storage = system::system_drive_space();
-        self.registry = Registry::read();
+        let winget_came = self.read_registry();
         self.vendor_apps.clear();
         if self.checked_at.is_none_or(|at| at.elapsed() > FOCUS_RECHECK) {
             self.refresh_checks(false);
+        }
+        if winget_came {
+            self.look_for_upgrades();
         }
         let now = Instant::now();
         self.stale.retain(|stale| now.duration_since(stale.opened) < STALE_FOR);
@@ -873,15 +882,30 @@ impl App {
                 console.rechecked = true;
                 // Only a command that ran to its end without an error shows what it leaves alone. What failed, was
                 // cancelled or had its window closed on it is still to be done.
-                done.push((console.step.clone(), console.before.take().filter(|_| open && !failed)));
+                let compare = std::mem::take(&mut console.compare) && open && !failed;
+                done.push((console.step.clone(), compare, console.before.take()));
             }
             open
         });
-        for (id, before) in done {
-            if let Some(before) = before {
+        for (id, compare, before) in done {
+            if compare {
                 self.pending.compare_next_lookup(&id, before);
             }
             self.recheck_step(&id);
+        }
+    }
+
+    /// Reads what the window shows from the registry again. Returns whether winget has come since the last time.
+    fn read_registry(&mut self) -> bool {
+        let before = std::mem::replace(&mut self.registry, Registry::read());
+        self.registry.winget_came_since(&before)
+    }
+
+    /// Looks up what winget can upgrade, without waiting until the lookups that failed while there was no winget are
+    /// due again.
+    fn look_for_upgrades(&mut self) {
+        if self.wanted().iter().any(|id| id == pending::WINGET) {
+            self.recheck_step(pending::WINGET);
         }
     }
 
@@ -903,7 +927,9 @@ impl App {
         // Space fills up while the window waits in the background, as when a game downloads, and Defender
         // updates its protection by itself.
         self.storage = system::system_drive_space();
-        self.registry = Registry::read();
+        if self.read_registry() {
+            self.look_for_upgrades();
+        }
         // The Security Center only starts a while after signing in. A server has none, and some guides turn it off.
         let may_start = || services::start_of("wscsvc").is_some_and(|start| start != Start::Disabled);
         if self.protection == Some(Protection::UNKNOWN) && may_start() {
@@ -1076,9 +1102,10 @@ impl App {
         }
         match system::open_action(&action) {
             Ok(Some(console)) => {
-                let before = (id == pending::WINGET && upgrades_everything(&action))
-                    .then(|| self.pending.items(id).into_iter().map(str::to_owned).collect());
-                self.consoles.push(Console::start(&self.ctx, id, console, before));
+                let mut console = Console::start(&self.ctx, id, console);
+                console.compare = id == pending::WINGET && upgrades_everything(&action);
+                console.before = self.pending.found(id);
+                self.consoles.push(console);
             }
             Ok(None) => self.mark_stale(id),
             Err(error) => {
@@ -1098,7 +1125,12 @@ impl App {
 
     fn collect_winget(&mut self) {
         let Some(outcome) = finished(&mut self.winget_setup) else { return };
-        self.registry = Registry::read();
+        let came = self.read_registry();
+        // Opening the step for upgrades looks them up once winget is through with them.
+        let upgrades = matches!(&outcome, Some((AfterWinget::Step(id), Ok(()))) if id == pending::WINGET);
+        if came && !upgrades {
+            self.look_for_upgrades();
+        }
         match outcome {
             Some((then, Ok(()))) => {
                 applog::info("winget", "winget is set up.");
@@ -2301,7 +2333,7 @@ mod tests {
             .creation_flags(system::CREATE_NO_WINDOW)
             .spawn()
             .unwrap();
-        let console = Console::start(&egui::Context::default(), "step", process, None);
+        let console = Console::start(&egui::Context::default(), "step", process);
         let mut seen = Vec::new();
         let started = Instant::now();
         let closed = Seen { open: false, running: false, failed: false };
@@ -2316,6 +2348,23 @@ mod tests {
         // has started ping.exe, so ping.exe runs for about 5 seconds and is seen at a later look.
         assert!(seen.contains(&Seen { open: true, running: true, failed: false }), "{seen:?}");
         assert_eq!(seen.last(), Some(&closed), "{seen:?}");
+    }
+
+    #[test]
+    fn winget_has_come_only_when_it_was_missing_before() {
+        let read = |winget_missing| Registry {
+            defender_updated: None,
+            defender_starts: None,
+            updates_off: Vec::new(),
+            self_update_allowed: true,
+            winget_missing,
+        };
+        // Whether winget was missing, whether it is now, and whether that makes a new look worth it.
+        for (before, now, came) in
+            [(true, false, true), (true, true, false), (false, false, false), (false, true, false)]
+        {
+            assert_eq!(read(now).winget_came_since(&read(before)), came, "{before} {now}");
+        }
     }
 
     #[test]
