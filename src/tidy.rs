@@ -40,8 +40,8 @@ impl Area {
                  can go."
             }
             Area::Privacy => {
-                "What Windows notes down about you or shows you unasked. These are the same switches as in Windows' \
-                 Settings, for your account only."
+                "What Windows notes down about you or shows you unasked. Most of these switches are in Windows' \
+                 Settings too. They count for your account only."
             }
             Area::Space | Area::Windows | Area::Firewall | Area::Tweaks | Area::Updates => "",
         }

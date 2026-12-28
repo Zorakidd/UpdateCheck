@@ -434,8 +434,8 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   /StartComponentCleanup` as administrator, without `/ResetBase`, and then deletes the files right in `C:\Windows\Temp`
   and `C:\Windows\SystemTemp` that were made and last changed more than a week ago. It leaves the folders in there
   alone, as any account may put a link there.
-- **Privacy page.** For the signed-in user, with the values Windows' Settings writes, never a policy, and
-  only after a preview of what happens, what it brings and what is lost: `RestrictImplicitTextCollection`,
+- **Privacy page.** For the signed-in user, with the values Windows' Settings writes and search goes by, never a
+  policy, and only after a preview of what happens, what it brings and what is lost: `RestrictImplicitTextCollection`,
   `RestrictImplicitInkCollection` and `TrainedDataStore\HarvestContacts` in
   `HKCU\Software\Microsoft\InputPersonalization` with `AcceptedPrivacyPolicy` in
   `HKCU\Software\Microsoft\Personalization\Settings` (typing and inking), `Start_TrackProgs` in
