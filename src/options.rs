@@ -168,7 +168,7 @@ const SWITCHES: [Switch; 6] = [
         about: "Now and then Windows asks how you like it.",
         happens: "Windows never asks for feedback.",
         gain: "Fewer notifications that interrupt you.",
-        cost: "Nothing. You can still send feedback in the Feedback Hub.",
+        cost: "Nothing.",
         place: "Privacy & security > Diagnostics & feedback",
         values: &[value(FEEDBACK, "NumberOfSIUFInPeriod", 0, None), value(FEEDBACK, "PeriodInNanoSeconds", 0, None)],
         policy: &[value(FEEDBACK_POLICY, "DoNotShowFeedbackNotifications", 1, None)],
