@@ -500,9 +500,17 @@ fn follow(control: &Response, rect: Rect) {
     if !ctx.memory(|memory| memory.has_focus(id)) {
         return;
     }
-    // The arrow keys move it between two frames, which egui doesn't report as gaining the focus.
-    let before = ctx.data_mut(|data| data.get_temp_mut_or_default::<Option<Id>>(Id::unique("followed")).replace(id));
-    let arrived = control.gained_focus() || before != Some(id);
+    // The arrow keys move it between two frames, which egui doesn't report as gaining the focus. A control and its row
+    // both ask, one after the other.
+    let now = ctx.cumulative_pass_nr();
+    let since = ctx.data_mut(|data| {
+        let followed = data.get_temp_mut_or_insert_with(Id::unique("followed"), || (id, now));
+        if followed.0 != id {
+            *followed = (id, now);
+        }
+        followed.1
+    });
+    let arrived = control.gained_focus() || since == now;
     if arrived && !control.clicked() && !control.is_pointer_button_down_on() {
         let mut place = control.clone();
         place.rect = rect.expand2(vec2(0.0, shade(&control.ctx)));
@@ -914,6 +922,44 @@ mod tests {
         assert!(focused.left() > row.get().right(), "{focused:?} beside {:?}", row.get());
         assert!(row.get().height() > 2.0 * focused.height(), "{:?}", row.get());
         assert!(page.shrink2(vec2(0.0, shade(&ctx))).contains_rect(row.get()), "{:?} in {page:?}", row.get());
+    }
+
+    #[test]
+    fn the_arrow_keys_bring_the_whole_row_into_view_too() {
+        let ctx = Context::default();
+        install(&ctx);
+        let rows = std::cell::RefCell::new(Vec::new());
+        // Rows with a button halfway down, each too far from the next for both to be in the window.
+        let mut draw = |ui: &mut Ui| {
+            rows.borrow_mut().clear();
+            ui.add_space(300.0);
+            let buttons = (0..3).map(|at| {
+                let (row, _) = ui.allocate_exact_size(vec2(400.0, 120.0), Sense::hover());
+                let place = Rect::from_center_size(row.right_center() - vec2(30.0, 0.0), vec2(60.0, 28.0));
+                let button = button_at(ui, place, Id::unique(at), "Open", Look::Quiet, true);
+                keep_row_in_view(ui, row, &button);
+                ui.add_space(300.0);
+                rows.borrow_mut().push(row);
+                button
+            });
+            buttons.collect()
+        };
+        let modifiers = egui::Modifiers::NONE;
+        let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let mut at = 0.0;
+        page_frame(&ctx, at, Vec::new(), &mut draw);
+        let (tab, down, up) = (egui::Key::Tab, egui::Key::ArrowDown, egui::Key::ArrowUp);
+        for (key, row) in [(tab, 0), (down, 1), (down, 2), (up, 1), (up, 0)] {
+            let mut shown = page_frame(&ctx, at, vec![press(key)], &mut draw);
+            for _ in 0..12 {
+                at += 0.1;
+                shown = page_frame(&ctx, at, Vec::new(), &mut draw);
+            }
+            let (page, focused) = shown;
+            let row = rows.borrow()[row];
+            assert!(row.contains_rect(focused.expect("a button has the focus")), "{focused:?} in {row:?}");
+            assert!(page.shrink2(vec2(0.0, shade(&ctx))).contains_rect(row), "{row:?} in {page:?} after {key:?}");
+        }
     }
 
     #[test]
