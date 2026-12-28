@@ -862,15 +862,25 @@ pub fn has_vendor(devices: &[String], vendor: &str) -> bool {
 /// winget, cmd says that it doesn't know the command, which is the truth.
 pub fn install_command(packages: &[String]) -> String {
     let winget = system::winget().map_or_else(|| "winget".to_owned(), |path| system::console_path(&path));
-    let mut parts = vec!["title Install apps".to_owned()];
+    install_with(&winget, packages)
+}
+
+/// The last line tells whether all went well, as what winget said of the first apps may be out of sight by then.
+fn install_with(winget: &str, packages: &[String]) -> String {
+    // A space after the = would be a value too.
+    let mut command = "title Install apps & set uc_failed=".to_owned();
     for package in packages {
-        parts.push(format!(
-            "echo. & echo Installing {package}... & {winget} install --id {package} --exact --source winget \
-             --accept-package-agreements --accept-source-agreements"
+        command.push_str(&format!(
+            "& echo. & echo Installing {package}... & {winget} install --id {package} --exact --source winget \
+             --accept-package-agreements --accept-source-agreements \
+             || (echo {package}: winget reported a problem, see above. & set uc_failed=1) "
         ));
     }
-    parts.push("echo. & echo Finished. You can close this window.".to_owned());
-    parts.join(" & ")
+    command.push_str(
+        "& echo. & if defined uc_failed (echo Finished, but not everything was installed. See above.) \
+         else (echo Finished. You can close this window.)",
+    );
+    command
 }
 
 /// Looks at the PC. Takes some milliseconds, and wakes no drive.
@@ -1331,6 +1341,58 @@ mod tests {
         assert_eq!(command.matches(&winget).count(), 2);
         assert!(command.contains("--id Valve.Steam --exact --source winget --accept-package-agreements"));
         assert!(command.find("Valve.Steam").unwrap() < command.find("Discord.Discord").unwrap());
+    }
+
+    /// cmd runs the real command, with a script instead of winget that fails for some of the packages.
+    #[test]
+    fn the_console_says_which_apps_werent_installed() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let folder = crate::state::tests::temp_dir("install-command");
+        let script = "@if %3==Not.There exit -1978335212\r\n@if %3==Not.Now exit 1\r\n@echo Got %3\r\n";
+        std::fs::write(folder.join("fake.cmd"), script).unwrap();
+        let cmd = system::system32("cmd.exe");
+        let winget = format!(r"{} /c .\fake.cmd", cmd.display());
+        // Once as the console of Windows' own gets it, and once as cmd alone does.
+        let run = |hosted: bool, packages: &[&str]| {
+            let command = install_with(&winget, &packages.iter().map(|&one| one.to_owned()).collect::<Vec<_>>());
+            let (program, line) = if hosted {
+                (system::system32("conhost.exe"), format!("--headless {} /c {command}", cmd.display()))
+            } else {
+                (cmd.clone(), format!("/s /c \"{command}\""))
+            };
+            let mut console = Command::new(program)
+                .raw_arg(line)
+                .current_dir(&*folder)
+                // As if it was left from before.
+                .env("uc_failed", "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .creation_flags(system::CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap();
+            // It ends early once there is nothing more to read.
+            let input = console.stdin.take();
+            let output = console.wait_with_output().unwrap();
+            drop(input);
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        for hosted in [false, true] {
+            let said = run(hosted, &["One.App", "Two.App"]);
+            assert!(said.contains("Got One.App") && said.contains("Got Two.App"), "{said}");
+            assert!(said.contains("Finished. You can close this window."), "{said}");
+            assert!(!said.contains("reported a problem") && !said.contains("not everything"), "{said}");
+
+            let said = run(hosted, &["Not.There", "One.App", "Not.Now", "Two.App"]);
+            for package in ["Not.There", "Not.Now"] {
+                assert!(said.contains(&format!("{package}: winget reported a problem, see above.")), "{said}");
+            }
+            assert_eq!(said.matches("reported a problem").count(), 2, "{said}");
+            assert!(said.contains("Got One.App") && said.contains("Got Two.App"), "the others go on: {said}");
+            assert!(said.contains("Finished, but not everything was installed. See above."), "{said}");
+            assert!(!said.contains("You can close"), "{said}");
+        }
     }
 
     #[test]

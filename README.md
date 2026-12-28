@@ -212,7 +212,8 @@ rest you tick off yourself.
   The developer build also has **File extensions**, which shows files with their full names in File Explorer.
 - **Apps**: Discord, Firefox in your Windows language, Spotify, Steam and Ubisoft Connect, plus Razer Synapse
   or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install
-  selected** has winget install them one after another in a window of its own.
+  selected** has winget install them one after another in a window of its own, which says at the end whether
+  something went wrong.
 - **App settings**: what to set in the Microsoft Store if the PC has it, and in AMD Software, Firefox, NVIDIA App, Razer
   Synapse and Steam once they are installed. **Turn off** ends the Store's Video autoplay and Personalized
   experiences, best with the Store closed, and NVIDIA's notifications about rewards.
