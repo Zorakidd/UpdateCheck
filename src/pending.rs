@@ -177,7 +177,8 @@ pub fn winget_table_items(output: &str) -> Vec<String> {
     let end = starts.get(4).copied().unwrap_or(usize::MAX);
     rows.iter()
         .map(|row| {
-            let name = columns(row, 0, starts[1]);
+            let id = columns(row, starts[1], starts[2]);
+            let name = terminal(&id).map_or_else(|| columns(row, 0, starts[1]), str::to_owned);
             let installed = columns(row, starts[2], starts[3]);
             let available = columns(row, starts[3], end);
             // winget writes "< 2.0" where it can't tell which older version is installed.
@@ -191,6 +192,13 @@ pub fn winget_table_items(output: &str) -> Vec<String> {
         })
         .filter(|item| !item.is_empty())
         .collect()
+}
+
+/// Windows Terminal's English name, told by its ID, as the name winget lists is translated. winget may cut off the end of
+/// a long ID.
+fn terminal(id: &str) -> Option<&'static str> {
+    let rest = id.strip_prefix("Microsoft.WindowsTerminal")?;
+    Some(if rest.starts_with(".P") { "Windows Terminal Preview" } else { "Windows Terminal" })
 }
 
 /// Where winget's four or five columns begin, or None where the headings don't tell.
@@ -598,9 +606,9 @@ pub fn standard_lookups(search: Arc<SharedSearch>) -> HashMap<&'static str, Look
     lookups
 }
 
-/// Whether one of the packages winget lists is Windows Terminal, whatever the language of its name.
+/// Whether one of the packages winget lists is Windows Terminal, which has the same name here in every language.
 pub fn has_terminal(items: &[&str]) -> bool {
-    items.iter().any(|item| item.starts_with("Windows Terminal ") || item.starts_with("Windows-Terminal "))
+    items.iter().any(|item| item.starts_with("Windows Terminal "))
 }
 
 /// '12 upgrades waiting', in the words that suit the step, and how many of them are new since it was ticked.
@@ -1134,6 +1142,29 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         let output = table(KOREAN, &[["Paint.NET", "dotPDN.PaintDotNet", "5.0", "5.1", "winget"]]);
         assert_eq!(count_winget_table(&output, 0), Some(1));
         assert!(winget_table_items(&output).is_empty());
+    }
+
+    #[test]
+    fn windows_terminal_is_known_by_its_id_in_every_language() {
+        let german = ["Name", "ID", "Version", "Verfügbar", "Quelle"];
+        let french = ["Nom", "ID", "Version", "Disponible", "Source"];
+        let japanese = ["名前", "ID", "バージョン", "利用可能", "ソース"];
+        let (stable, preview) = ("Microsoft.WindowsTerminal", "Microsoft.WindowsTerminal.Preview");
+        for (headings, name, id, expected) in [
+            (german, "Windows-Terminal", stable, "Windows Terminal 1.21 → 1.22"),
+            (french, "Terminal Windows", stable, "Windows Terminal 1.21 → 1.22"),
+            (french, "Terminal Windows (préversion)", preview, "Windows Terminal Preview 1.21 → 1.22"),
+            (japanese, "Windows ターミナル", stable, "Windows Terminal 1.21 → 1.22"),
+            (japanese, "Windows ターミナル", "Microsoft.WindowsTerminal.Pre…", "Windows Terminal Preview 1.21 → 1.22"),
+        ] {
+            let items = winget_table_items(&table(headings, &[[name, id, "1.21", "1.22", "winget"]]));
+            assert_eq!(items, [expected]);
+            assert!(has_terminal(&[&items[0]]), "{name}");
+        }
+        let tabby = ["Tabby Terminal", "Eugeny.Tabby", "1.0.2", "1.0.3", "winget"];
+        let other = winget_table_items(&table(french, &[tabby]));
+        assert_eq!(other, ["Tabby Terminal 1.0.2 → 1.0.3"]);
+        assert!(!has_terminal(&[&other[0]]));
     }
 
     #[test]
