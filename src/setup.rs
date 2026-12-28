@@ -46,7 +46,8 @@ pub enum Tweak {
     /// How the taskbar of Windows 11 looks, all at once. The Widgets button goes with Widgets on the Apps tab, as
     /// Windows keeps its value from other programs, and so it does what is pinned.
     Taskbar,
-    /// Windows 10 has only this one of it.
+    /// What the app changes on the taskbar of Windows 10. News and interests is the user's to turn off, as Windows keeps
+    /// its value from other programs too.
     TaskView,
     StickyKeys,
     /// Only in the developer build, as most people get by without them.
@@ -579,6 +580,8 @@ pub struct Offer {
 pub struct Found {
     /// Each setting the page can make, and whether it is made.
     pub tweaks: Vec<(Tweak, bool)>,
+    /// Whether the taskbar has News and interests on it.
+    pub news: bool,
     /// The names of the installed programs, as Installed apps lists them.
     pub programs: Vec<String>,
     /// The package families of the Store apps installed for this account, such as
@@ -765,6 +768,12 @@ impl Found {
             // Taskbar
             tweak(Tweak::Taskbar),
             tweak(Tweak::TaskView),
+            self.news.then_some(Setting::ByHand(Guide {
+                key: "news-and-interests",
+                title: "News and interests",
+                text: "Right-click an empty spot on the taskbar, then News and interests > Turn off.",
+                open: None,
+            })),
             // Accessibility > Keyboard
             tweak(Tweak::StickyKeys),
             // Windows Update, Advanced options
@@ -883,9 +892,22 @@ fn install_with(winget: &str, packages: &[String]) -> String {
     command
 }
 
+/// The first build with News and interests, version 1909 of Windows 10.
+const FIRST_WITH_NEWS: u32 = 18363;
+
+/// Whether the taskbar has News and interests on it, which only Windows 10 has. In `mode` 2 is off, and it starts out
+/// on. Where the `policy` is 0, it is gone from the taskbar and its menu.
+fn has_news(build: Option<u32>, server: bool, policy: Option<u32>, mode: Option<u32>) -> bool {
+    build.is_some_and(|build| (FIRST_WITH_NEWS..system::WINDOWS_11).contains(&build))
+        && !server
+        && policy != Some(0)
+        && mode != Some(2)
+}
+
 /// Looks at the PC. Takes some milliseconds, and wakes no drive.
 pub fn look() -> Found {
-    let windows_11 = system::windows_build().is_some_and(|build| build >= system::WINDOWS_11);
+    let build = system::windows_build();
+    let windows_11 = build.is_some_and(|build| build >= system::WINDOWS_11);
     let tweaks = Tweak::ALL
         .into_iter()
         .filter(|tweak| match tweak {
@@ -896,6 +918,13 @@ pub fn look() -> Found {
         })
         .filter_map(|tweak| Some((tweak, tweak.is_set()?)))
         .collect();
+    let policy =
+        system::reg_dword(Hive::LocalMachine, r"SOFTWARE\Policies\Microsoft\Windows\Windows Feeds", "EnableFeeds");
+    let mode = system::reg_dword(
+        Hive::CurrentUser,
+        r"Software\Microsoft\Windows\CurrentVersion\Feeds",
+        "ShellFeedsTaskbarViewMode",
+    );
     let mut graphics: Vec<Vendor> =
         graphics::detect().unwrap_or_default().into_iter().map(|card| card.vendor).collect();
     graphics.dedup();
@@ -912,6 +941,7 @@ pub fn look() -> Found {
     };
     Found {
         tweaks,
+        news: has_news(build, system::is_server(), policy, mode),
         programs: apps::installed_names(),
         packages: apps::installed_families(),
         no_store: store::missing(),
@@ -1267,6 +1297,38 @@ mod tests {
         // The normal build never finds this one.
         found.tweaks.push((Tweak::FileExtensions, false));
         assert_eq!(found.windows()[4], Setting::Made(Tweak::FileExtensions, false));
+    }
+
+    #[test]
+    fn news_and_interests_is_a_tip_on_windows_10_until_it_is_off() {
+        for (build, server, policy, mode, expected) in [
+            (Some(19045), false, None, None, true),
+            (Some(19045), false, None, Some(0), true),
+            // Only its icon, without the weather.
+            (Some(19045), false, None, Some(1), true),
+            (Some(19045), false, None, Some(2), false),
+            // A policy that allows it leaves it to the user.
+            (Some(19045), false, Some(1), None, true),
+            (Some(19045), false, Some(1), Some(2), false),
+            (Some(19045), false, Some(0), None, false),
+            (Some(19045), false, Some(0), Some(0), false),
+            (Some(18363), false, None, None, true),
+            (Some(17763), false, None, None, false),
+            (Some(20348), true, None, None, false),
+            (Some(22000), false, None, None, false),
+            (Some(26100), false, None, Some(0), false),
+            (None, false, None, None, false),
+        ] {
+            let found = has_news(build, server, policy, mode);
+            assert_eq!(found, expected, "{build:?}, server: {server}, policy {policy:?}, mode {mode:?}");
+        }
+        let mut found = found();
+        found.tweaks = vec![(Tweak::TaskView, false), (Tweak::StickyKeys, true)];
+        let keys = |found: &Found| found.windows().iter().map(|setting| setting.key().to_owned()).collect::<Vec<_>>();
+        assert!(!keys(&found).contains(&"news-and-interests".to_owned()));
+        found.news = true;
+        assert_eq!(keys(&found)[2..5], ["task-view", "news-and-interests", "sticky-keys"]);
+        assert!(!found.windows()[3].is_done(&BTreeSet::new()));
     }
 
     fn monitor(name: &str, now: u32) -> Display {

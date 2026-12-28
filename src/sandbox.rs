@@ -16,7 +16,7 @@ use crate::system;
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
 /// What the app reads and may change, copied into a new sandbox so the window shows what it would on this PC.
-const COPIED: [&str; 21] = [
+const COPIED: [&str; 22] = [
     r"Software\Microsoft\Windows\CurrentVersion\Run",
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved",
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
@@ -27,6 +27,7 @@ const COPIED: [&str; 21] = [
     r"Software\Microsoft\Windows\CurrentVersion\Privacy",
     r"Software\Microsoft\Windows\CurrentVersion\CDP",
     r"Software\Microsoft\Windows\CurrentVersion\CrossDeviceResume",
+    r"Software\Microsoft\Windows\CurrentVersion\Feeds",
     r"Software\Microsoft\InputPersonalization",
     r"Software\Microsoft\Personalization\Settings",
     r"Software\Microsoft\Siuf",
