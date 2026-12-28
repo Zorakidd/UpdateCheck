@@ -426,16 +426,22 @@ fn scroll_key(ctx: &egui::Context) -> Option<Key> {
     ctx.input_mut(|input| SCROLL_KEYS.into_iter().find(|key| input.consume_key(Modifiers::NONE, *key)))
 }
 
-/// What the keyboard was on before a dialog took it. egui forgets that, and Tab would then start over at the top.
+/// Where the keyboard goes on. egui forgets that once a dialog takes the keyboard, and if the control that has it goes
+/// away, as a button may once it is pressed. Tab would then start over at the top.
 #[derive(Default)]
-struct KeyboardBefore(Option<Id>);
+struct Keyboard {
+    /// What had it before a dialog.
+    before: Option<Id>,
+    /// The controls before and after the one that went away.
+    beside: [Option<Id>; 2],
+}
 
-impl KeyboardBefore {
+impl Keyboard {
     /// To be called before a dialog takes the keyboard. One right after another leaves it as it is.
     fn note(&mut self, ctx: &egui::Context) {
         ctx.memory(|memory| {
             if memory.top_modal_layer().is_none() {
-                self.0 = memory.focused();
+                self.before = memory.focused();
             }
         });
     }
@@ -443,9 +449,60 @@ impl KeyboardBefore {
     /// To be called in a frame without a dialog, once the page is drawn: until then egui keeps the keyboard from all that
     /// was behind the last one.
     fn give_back(&mut self, ctx: &egui::Context) {
-        if let Some(id) = self.0.take() {
+        if let Some(id) = self.before.take() {
             ctx.memory_mut(|memory| memory.request_focus(id));
             ctx.request_repaint();
+        }
+    }
+
+    /// To be called after that. Remembers where the control with the keyboard was if it is no longer drawn.
+    fn look(&mut self, ctx: &egui::Context) {
+        let Some(id) = ctx.memory(|memory| memory.focused()) else { return };
+        let beside = ctx.viewport(|viewport| {
+            let (now, last) = (&viewport.this_pass.widgets, &viewport.prev_pass.widgets);
+            if now.contains(id) {
+                return Some([None; 2]);
+            }
+            let (layer, index) = last.order(id)?;
+            let mut beside = [None; 2];
+            for (at, widget) in last.get_layer(layer).enumerate() {
+                if widget.enabled && widget.sense.is_focusable() && now.contains(widget.id) {
+                    beside[usize::from(at > index)] = Some(widget.id);
+                    if at > index {
+                        break;
+                    }
+                }
+            }
+            (beside != [None; 2]).then_some(beside)
+        });
+        if let Some(beside) = beside {
+            self.beside = beside;
+        }
+    }
+
+    /// To be called before anything is drawn. If Tab is pressed, puts the keyboard on the control before the one that
+    /// went away, and egui passes it on to the next. With Shift, the other way round.
+    fn go_on(&mut self, ctx: &egui::Context) {
+        let (clicked, from) = ctx.input(|input| {
+            let from = input.events.iter().find_map(|event| match event {
+                egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none() => Some(0),
+                egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if modifiers.shift_only() => Some(1),
+                _ => None,
+            });
+            (input.pointer.any_pressed(), from)
+        });
+        if clicked {
+            // The mouse goes on elsewhere.
+            self.beside = [None; 2];
+        }
+        let (dialog, focused) = ctx.memory(|memory| (memory.top_modal_layer().is_some(), memory.focused()));
+        let drawn = |id: &Id| ctx.viewport(|viewport| viewport.prev_pass.widgets.contains(*id));
+        let from = from.and_then(|from: usize| self.beside[from]).filter(drawn);
+        if let Some(from) = from
+            && !dialog
+            && !focused.as_ref().is_some_and(drawn)
+        {
+            ctx.memory_mut(|memory| memory.request_focus(from));
         }
     }
 }
@@ -726,7 +783,7 @@ pub struct App {
     winget_setup: Option<WingetSetup>,
     dialogs: VecDeque<Dialog>,
     dialog_focus_pending: bool,
-    keyboard_before: KeyboardBefore,
+    keyboard: Keyboard,
     /// How many dialogs are done with.
     dialogs_answered: u32,
     dialog_scrolled: Scrolled,
@@ -812,7 +869,7 @@ impl App {
             winget_setup: None,
             dialogs: VecDeque::new(),
             dialog_focus_pending: false,
-            keyboard_before: KeyboardBefore::default(),
+            keyboard: Keyboard::default(),
             dialogs_answered: 0,
             dialog_scrolled: Scrolled::default(),
             actions: Vec::new(),
@@ -1668,12 +1725,12 @@ impl App {
     }
 
     fn dialog(&mut self, ctx: &egui::Context) {
-        let Some(dialog) = self.dialogs.front() else { return self.keyboard_before.give_back(ctx) };
+        let Some(dialog) = self.dialogs.front() else { return self.keyboard.give_back(ctx) };
         let text = dialog_text(dialog, &self.state.settings);
         let id = dialog_id(dialog, self.dialogs_answered);
         let focus = std::mem::take(&mut self.dialog_focus_pending);
         if focus {
-            self.keyboard_before.note(ctx);
+            self.keyboard.note(ctx);
         }
         let delta = scroll_key(ctx).map(|key| self.dialog_scrolled.delta(key));
         let ShownDialog { modal, picks, scrolled } = show_dialog(ctx, id, &text, focus, delta);
@@ -1904,13 +1961,19 @@ impl App {
 
     fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        self.keyboard.go_on(&ctx);
         self.header(ui);
         if self.page == Page::Main {
             self.footer(ui);
         }
         self.page_area(ui);
+        let dialog = !self.dialogs.is_empty();
         self.dialog(&ctx);
         self.undo_toast(&ctx);
+        if !dialog {
+            // A dialog's own buttons go away as well, but it is the page that is gone on with.
+            self.keyboard.look(&ctx);
+        }
         for action in std::mem::take(&mut self.actions) {
             self.apply(action);
         }
@@ -2743,7 +2806,7 @@ mod tests {
     fn the_keyboard_is_back_where_it_was_once_the_dialogs_are_closed() {
         let ctx = dialog_context();
         let text = message("That didn't work", 1);
-        let mut before = KeyboardBefore::default();
+        let mut before = Keyboard::default();
         // One frame of a window with two buttons, and the dialog over it. Returns which button the keyboard is on.
         let mut frame = |dialog: Option<(&str, bool)>, key: Option<Key>| {
             let modifiers = Modifiers::NONE;
@@ -2777,6 +2840,69 @@ mod tests {
         assert_eq!(frame(Some(("three", true)), None), None);
         assert_eq!(frame(Some(("three", false)), Some(Key::Escape)), None);
         assert_eq!([frame(None, None), frame(None, None), frame(None, None)], [Some(1); 3]);
+    }
+
+    #[test]
+    fn tab_goes_on_where_a_button_went_away() {
+        let ctx = dialog_context();
+        let text = message("Clean up?", 1);
+        let ids = ["Open", "Clean up", "Settings"].map(Id::unique);
+        let mut keyboard = Keyboard::default();
+        // One frame of a window with three buttons, the second only until it is `gone`, and maybe a dialog over them.
+        // Returns which button the keyboard is on.
+        let mut frame = |gone: bool, dialog: Option<bool>, event: Option<egui::Event>| {
+            let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(760.0, 700.0));
+            let events = event.into_iter().collect();
+            let input = egui::RawInput { screen_rect: Some(window), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                keyboard.go_on(ui.ctx());
+                for (index, id) in ids.into_iter().enumerate().filter(|(index, _)| *index != 1 || !gone) {
+                    let corner = pos2(20.0, 20.0 + 40.0 * index as f32);
+                    let place = Rect::from_min_size(corner, vec2(100.0, ui::BUTTON_HEIGHT));
+                    ui::button_at(ui, place, id, "Button", Look::Quiet, true);
+                }
+                let Some(opens) = dialog else {
+                    keyboard.give_back(ui.ctx());
+                    return keyboard.look(ui.ctx());
+                };
+                if opens {
+                    keyboard.note(ui.ctx());
+                }
+                show_dialog(ui.ctx(), Id::unique("dialog"), &text, opens, None);
+            });
+            output.textures_delta.clear();
+            let focused = ctx.memory(|memory| memory.focused());
+            ids.iter().position(|id| Some(*id) == focused)
+        };
+        let press =
+            |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let (tab, back) = (press(Key::Tab, Modifiers::NONE), press(Key::Tab, Modifiers::SHIFT));
+        for asks in [false, true] {
+            for (key, next) in [(&tab, 2), (&back, 0)] {
+                ctx.memory_mut(|memory| memory.request_focus(ids[1]));
+                assert_eq!([frame(false, None, None), frame(false, None, None)], [Some(1); 2]);
+                if asks {
+                    frame(false, Some(true), None);
+                    frame(false, Some(false), Some(press(Key::Enter, Modifiers::NONE)));
+                }
+                for _ in 0..3 {
+                    frame(true, None, None);
+                }
+                frame(true, None, Some(key.clone()));
+                // With Shift it takes a frame longer.
+                assert_eq!(frame(true, None, None), Some(next), "{asks} {key:?}");
+            }
+        }
+        // After a click elsewhere it starts over.
+        ctx.memory_mut(|memory| memory.request_focus(ids[1]));
+        frame(false, None, None);
+        frame(false, None, None);
+        frame(true, None, None);
+        let (pos, button) = (pos2(400.0, 400.0), egui::PointerButton::Primary);
+        let click = egui::Event::PointerButton { pos, button, pressed: true, modifiers: Modifiers::NONE };
+        frame(true, None, Some(click));
+        frame(true, None, Some(tab.clone()));
+        assert_eq!(frame(true, None, None), Some(0));
     }
 
     #[test]
