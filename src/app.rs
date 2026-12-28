@@ -867,9 +867,6 @@ impl App {
     }
 
     fn focus_gained(&mut self) {
-        if ui::follow_contrast(&self.ctx, system::contrast_theme()) {
-            apply_appearance(&self.ctx, &self.state.settings.appearance);
-        }
         // Coming back after freeing up space, installing a graphics app or updating Defender's protection: each
         // takes microseconds to see.
         self.storage = system::system_drive_space();
@@ -1705,6 +1702,11 @@ impl App {
     }
 
     fn logic(&mut self, ctx: &egui::Context) {
+        // With every picture, not only when the window comes to the front: it can be in view beside Windows' Settings
+        // while the theme is switched there. Takes a microsecond.
+        if ui::follow_contrast(ctx, system::contrast_theme()) {
+            apply_appearance(ctx, &self.state.settings.appearance);
+        }
         self.collect();
         self.poll_consoles();
         self.tick();
