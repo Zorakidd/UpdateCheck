@@ -365,7 +365,7 @@ fn item(topic: &Topic) -> Item {
             happens: "Update Check puts back what Windows ships with. Most of it takes a restart to show.".to_owned(),
             gain: topic.gain.to_owned(),
             cost: topic.cost.to_owned(),
-            back: "Settings > Changes puts the old value back.".to_owned(),
+            back: "Settings > Changes in this account puts the old value back.".to_owned(),
             on: String::new(),
             lasting: false,
             admin: true,

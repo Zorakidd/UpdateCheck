@@ -2069,8 +2069,11 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 };
                 let services = of_kind(None);
                 if !services.is_empty() {
-                    pc_notes
-                        .push(format!("Undo under Settings > Changes turns {} on again.", apps::and_list(&services)));
+                    // Every account keeps a list of its own, and another one no longer sees the service at all.
+                    pc_notes.push(format!(
+                        "Undo under Settings > Changes in this account turns {} on again.",
+                        apps::and_list(&services)
+                    ));
                 }
                 for kind in [Kind::Feature, Kind::Capability] {
                     let features = of_kind(Some(kind));
@@ -2521,13 +2524,13 @@ mod tests {
         assert_eq!(text.title, "Turn off Telemetry?");
         assert_eq!(text.buttons[0].0, "Turn off");
         let notes = "Telemetry is for every account on this PC, so Windows asks once for administrator rights. Undo \
-                     under Settings > Changes turns Telemetry on again.";
+                     under Settings > Changes in this account turns Telemetry on again.";
         assert_eq!(text.body, format!("\u{2022} Telemetry\n\n{notes}"));
         let text = dialog_text(&Dialog::RemoveApps(vec![part("DiagTrack"), part("WorkFolders-Client")]), &settings);
         assert_eq!(text.title, "Remove 2 apps?");
         let notes = "Telemetry and Work Folders are for every account on this PC, so Windows asks once for \
-                     administrator rights. Undo under Settings > Changes turns Telemetry on again. Windows \
-                     Features in Control Panel installs Work Folders again.";
+                     administrator rights. Undo under Settings > Changes in this account turns Telemetry on again. \
+                     Windows Features in Control Panel installs Work Folders again.";
         assert_eq!(text.body, format!("\u{2022} Telemetry (turned off)\n\u{2022} Work Folders\n\n{notes}"));
         let body = dialog_text(&Dialog::RemoveApps(vec![part("WordPad"), part("StepsRecorder")]), &settings).body;
         assert!(body.ends_with(

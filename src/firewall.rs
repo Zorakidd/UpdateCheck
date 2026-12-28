@@ -217,7 +217,7 @@ fn items_for(programs: &BTreeMap<String, Vec<(String, String)>>) -> Vec<Item> {
                         .to_owned(),
                 gain: "Another file that turns up in its place isn't let through unasked.".to_owned(),
                 cost: "Windows may ask you to allow the program once more if you install it again.".to_owned(),
-                back: "Undo under Settings > Changes makes the same rules again.".to_owned(),
+                back: "Undo under Settings > Changes in this account makes the same rules again.".to_owned(),
                 admin: true,
                 ..Preview::default()
             },
@@ -423,6 +423,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!((items[0].name.as_str(), items[0].fact.as_str()), ("Old game", "2 rules"));
         assert!(items[0].recommended() && items[0].preview.admin && !items[0].preview.lasting);
+        assert!(items[0].preview.back.contains("in this account"), "the rules are gone for every account");
     }
 
     #[test]

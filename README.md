@@ -162,7 +162,8 @@ so you see at a glance which steps matter this week.
   administrator rights, and Undo brings the old values back. [What it looks for and why](docs/tuning-leftovers.md).
 - **Changes**, in **Settings**, lists what you turned off, removed, cleaned up or changed in Windows with Update
   Check, with **Undo** for all that it can put back. If something else has changed the same setting since, Undo
-  leaves it alone.
+  leaves it alone. Every Windows account has its own list, so a change for the whole PC is undone in the account that
+  made it, even if somebody else typed the administrator's password.
 
 ### Set up (beta)
 

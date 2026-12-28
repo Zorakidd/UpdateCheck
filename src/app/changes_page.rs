@@ -95,8 +95,8 @@ impl App {
 
     pub(super) fn changes_page(&mut self, ui: &mut Ui) {
         let p = ui::palette(ui.ctx());
-        let intro = "What you turned off, removed, cleaned up or changed in Windows here. Undo puts back exactly what \
-                     was there before.";
+        let intro = "What you turned off, removed, cleaned up or changed in Windows from this account. Undo puts back \
+                     exactly what was there before.";
         ui::text(ui, intro, ui::regular(13.0), p.muted);
         ui.add_space(14.0);
         if let Some(result) = &self.changes.result {
@@ -113,7 +113,8 @@ impl App {
                 return;
             }
             Some(Ok(list)) if list.is_empty() => {
-                notice(ui, "Nothing changed yet", "What you turn off, remove or clean up here is listed on this page.");
+                let text = "What you turn off, remove or clean up from this account is listed on this page.";
+                notice(ui, "Nothing changed yet", text);
                 return;
             }
             Some(Ok(list)) => list,
