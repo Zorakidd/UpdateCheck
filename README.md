@@ -149,8 +149,8 @@ so you see at a glance which steps matter this week.
   need it), Program Compatibility Assistant, Intel's ME WMI provider, the location service (only on desktop PCs, as
   laptops need it for the time zone and Find my device), Windows' AI components (set to start only when a feature
   asks for them), the search for a mobile data modem, offline maps, Work Folders, SMB Direct, PowerShell 2.0
-  (recommended), SMB 1.0, Internet Explorer 11 (only on Windows 10), Steps Recorder, Windows Fax and Scan, Math
-  Recognizer, Windows Media Player Legacy and WordPad. They belong to every account, so Windows asks once for
+  (recommended), SMB 1.0, Internet Explorer 11 (only on Windows 10),
+  Steps Recorder, Windows Media Player Legacy and WordPad. They belong to every account, so Windows asks once for
   administrator rights, however many are ticked. Services and tasks are turned off and gone from the tab, and
   **Undo** under Settings > Changes turns them on again. The features and extras are removed, some of them only at
   the next restart. Windows Features or Optional features in Windows installs them again, as the question says.

@@ -124,7 +124,7 @@ struct Spec {
     feature: Option<Feature>,
 }
 
-const PARTS: [Spec; 17] = [
+const PARTS: [Spec; 15] = [
     Spec {
         key: "DiagTrack",
         name: "Telemetry",
@@ -244,34 +244,6 @@ const PARTS: [Spec; 17] = [
             name: "App.StepsRecorder~~~~0.0.1.0",
             kind: Kind::Capability,
             files: &[(Folder::System32, "psr.exe")],
-        }),
-    },
-    Spec {
-        key: "FaxAndScan",
-        name: "Windows Fax and Scan",
-        note: "The old program for faxes and scans. Keep it if you scan with it.",
-        recommended: false,
-        only: Only::Any,
-        services: &[],
-        tasks: &[],
-        feature: Some(Feature {
-            name: "Print.Fax.Scan~~~~0.0.1.0",
-            kind: Kind::Capability,
-            files: &[(Folder::System32, "WFS.exe")],
-        }),
-    },
-    Spec {
-        key: "MathRecognizer",
-        name: "Math Recognizer",
-        note: "Reads formulas you write by hand, as in the Math Input Panel. Keep it if you do that.",
-        recommended: false,
-        only: Only::Any,
-        services: &[],
-        tasks: &[],
-        feature: Some(Feature {
-            name: "MathRecognizer~~~~0.0.1.0",
-            kind: Kind::Capability,
-            files: &[(Folder::ProgramFiles, r"Common Files\Microsoft Shared\Ink\mip.exe")],
         }),
     },
     Spec {

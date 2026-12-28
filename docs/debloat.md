@@ -177,8 +177,6 @@ Desktop programs, found by the start of their name. The name has to go on with a
 | SMB 1.0 | feature `SMB1Protocol` removed | Not recommended for removal by itself: Windows 10 and later [remove it](https://learn.microsoft.com/en-us/windows-server/storage/file-server/troubleshoot/smbv1-not-installed-by-default-in-windows) when it isn't used for 15 days, so where it is still there, an old network drive or scanner may need it. |
 | Internet Explorer 11 | capability `Browser.InternetExplorer` removed | Only offered on Windows 10. [Edge's Internet Explorer mode](https://learn.microsoft.com/en-us/deployedge/edge-ie-mode) needs it. |
 | Steps Recorder | capability `App.StepsRecorder` removed | Deprecated by Microsoft. |
-| Windows Fax and Scan | capability `Print.Fax.Scan` removed | [No longer preinstalled](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/features-on-demand-non-language-fod) since Windows 11 22H2. Not recommended, as some people scan with it. There is [a report](https://techcommunity.microsoft.com/discussions/windowsinsiderprogram/windows-10-22h2-can-be-rendered-unbootable-if-windows-fax-and-scan-is-removed/3657744) of the 32-bit Windows 10 not starting any more without it, but Update Check only runs on 64-bit Windows, where that doesn't happen. |
-| Math Recognizer | capability `MathRecognizer` removed | With the Math Input Panel, which Windows 11 [no longer has](https://www.microsoft.com/en-us/windows/windows-11-specifications). |
 | Windows Media Player Legacy | capability `Media.WindowsMediaPlayer` removed | A few old programs play their videos through it. |
 | WordPad | capability `Microsoft.Windows.WordPad` removed | Deprecated by Microsoft. |
 | Apps for new accounts | provisioned packages of the apps on the list that this account doesn't have | See below. |
@@ -277,6 +275,8 @@ holds up the next program for about 0.1 seconds.
 | `Microsoft.Windows.Photos` | Most people open their pictures with it. WinUtil removes it. |
 | Other services WinUtil changes: `CscService`, `StorSvc`, `SharedAccess`, `WerSvc`, `WSearch` | Most only start when something needs them, so turning them off saves nothing. Search in Start and File Explorer needs `WSearch`. |
 | Hibernation, background apps, `DisableWpbtExecution` (programs PC makers put into the BIOS) | They cost something in daily use, or only matter on a few PCs. |
+| Windows Fax and Scan | Removing it has [kept Windows from starting](https://techcommunity.microsoft.com/discussions/windowsinsiderprogram/windows-10-22h2-can-be-rendered-unbootable-if-windows-fax-and-scan-is-removed/3657744): the 32-bit Windows 10 22H2, and by one report of November 2026 a 64-bit Windows 11 26H2 too. It only takes up about 18 MB. |
+| Math Recognizer | It takes up about 32 MB, and once it is gone, Optional features [no longer lists it](https://www.tenforums.com/threads/option-to-re-add-re-install-math-input-panel.150106/) for installing again. |
 | Reserved storage | Windows needs the room for its next big update, and it would have to be turned on again before. |
 | `/ResetBase` when cleaning up after updates | Installed updates could no longer be uninstalled. |
 | Frameworks and extensions: `Microsoft.Advertising.Xaml`, VCLibs, the codec extensions (AV1, HEVC, HEIF and others) | Other apps need them. |
