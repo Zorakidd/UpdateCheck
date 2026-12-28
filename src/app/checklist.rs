@@ -76,7 +76,7 @@ impl Tone {
     fn color(self, p: &Palette) -> Color32 {
         match self {
             Tone::Plain => p.muted,
-            Tone::ToDo => p.accent,
+            Tone::ToDo => p.accent_label,
             Tone::Good => p.success_text,
         }
     }

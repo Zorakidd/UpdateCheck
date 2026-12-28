@@ -1,6 +1,7 @@
 //! The window's look: its colors in light and dark mode, its fonts, and the few widgets it draws itself so they
 //! look like Windows 11 rather than like egui's defaults.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use chrono::{Datelike, NaiveDate};
@@ -12,6 +13,7 @@ use egui::{
     WidgetInfo, pos2, vec2,
 };
 
+use crate::system::ContrastTheme;
 use crate::{system, system_fonts};
 
 #[derive(Clone, Copy, Debug)]
@@ -24,6 +26,10 @@ pub struct Palette {
     pub muted: Color32,
     pub accent: Color32,
     pub accent_hover: Color32,
+    /// Text and marks on `accent`, `success` and `danger`.
+    pub on_accent: Color32,
+    /// Text in the accent color, on the window.
+    pub accent_label: Color32,
     pub accent_soft: Color32,
     /// Behind a button that stands out in a list, and its text.
     pub accent_tint: Color32,
@@ -38,6 +44,9 @@ pub struct Palette {
     pub danger_text: Color32,
     pub danger_hover: Color32,
     pub danger_soft: Color32,
+    /// For what is turned off, only set in a contrast theme of Windows. Most fills are the window's own color there, so
+    /// that a control needs an outline.
+    pub gray: Option<Color32>,
 }
 
 const fn hex(rgb: u32) -> Color32 {
@@ -53,6 +62,8 @@ pub const LIGHT: Palette = Palette {
     muted: hex(0x646B78),
     accent: hex(0x2563EB),
     accent_hover: hex(0x1D4ED8),
+    on_accent: Color32::WHITE,
+    accent_label: hex(0x2563EB),
     accent_soft: hex(0xBFDBFE),
     accent_tint: hex(0xDBEAFE),
     accent_text: hex(0x1D4ED8),
@@ -65,6 +76,7 @@ pub const LIGHT: Palette = Palette {
     danger_text: hex(0xC81E1E),
     danger_hover: hex(0xB91C1C),
     danger_soft: hex(0xFEF2F2),
+    gray: None,
 };
 
 pub const DARK: Palette = Palette {
@@ -76,6 +88,8 @@ pub const DARK: Palette = Palette {
     muted: hex(0x9CA3AF),
     accent: hex(0x3B82F6),
     accent_hover: hex(0x2563EB),
+    on_accent: Color32::WHITE,
+    accent_label: hex(0x3B82F6),
     accent_soft: hex(0x1E3A8A),
     accent_tint: hex(0x1D3461),
     accent_text: hex(0xBFDBFE),
@@ -88,13 +102,76 @@ pub const DARK: Palette = Palette {
     danger_text: hex(0xF87171),
     danger_hover: hex(0xDC2626),
     danger_soft: hex(0x2A1416),
+    gray: None,
 };
 
+/// Only the colors of the theme, and each only on the one it is made for.
+fn contrast_palette(theme: &ContrastTheme) -> Palette {
+    let color = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+    let (window, text, highlight) = (color(theme.window), color(theme.text), color(theme.highlight));
+    Palette {
+        bg: window,
+        card: window,
+        card_done: window,
+        border: text,
+        text,
+        muted: text,
+        accent: highlight,
+        accent_hover: highlight,
+        on_accent: color(theme.highlight_text),
+        accent_label: text,
+        accent_soft: window,
+        accent_tint: window,
+        accent_text: text,
+        success: highlight,
+        success_text: text,
+        subtle: window,
+        subtle_hover: window,
+        selected: window,
+        danger: highlight,
+        danger_text: text,
+        danger_hover: highlight,
+        danger_soft: window,
+        gray: Some(color(theme.gray)),
+    }
+}
+
+thread_local! {
+    /// The contrast theme that is on, if one is. The window has one thread.
+    static CONTRAST: Cell<Option<(ContrastTheme, &'static Palette)>> = const { Cell::new(None) };
+}
+
 pub fn palette(ctx: &Context) -> &'static Palette {
+    if let Some((_, palette)) = CONTRAST.get() {
+        return palette;
+    }
     match ctx.theme() {
         Theme::Dark => &DARK,
         Theme::Light => &LIGHT,
     }
+}
+
+/// The colors of a control, which in a contrast theme are others while it is turned off.
+fn control_palette(ctx: &Context, enabled: bool) -> Palette {
+    let p = *palette(ctx);
+    match p.gray {
+        Some(gray) if !enabled => {
+            Palette { border: gray, text: gray, muted: gray, accent: gray, on_accent: p.bg, accent_text: gray, ..p }
+        }
+        _ => p,
+    }
+}
+
+/// Takes on the contrast theme of Windows, or goes back to light and dark mode when there is none any more. Returns
+/// whether that changed anything.
+pub fn follow_contrast(ctx: &Context, theme: Option<ContrastTheme>) -> bool {
+    if CONTRAST.get().map(|(theme, _)| theme) == theme {
+        return false;
+    }
+    // Never freed: it is a hundred bytes, and only as often as the user changes the theme.
+    CONTRAST.set(theme.map(|theme| (theme, &*Box::leak(Box::new(contrast_palette(&theme))))));
+    set_styles(ctx);
+    true
 }
 
 const BOLD: &str = "bold";
@@ -137,8 +214,20 @@ fn fonts() -> FontDefinitions {
 pub fn install(ctx: &Context) {
     ctx.set_fonts(fonts());
     ctx.set_font_providers(system_fonts::providers());
-    ctx.style_mut_of(Theme::Light, |style| apply(style, &LIGHT, false));
-    ctx.style_mut_of(Theme::Dark, |style| apply(style, &DARK, true));
+    set_styles(ctx);
+}
+
+fn set_styles(ctx: &Context) {
+    let (light, dark) = match CONTRAST.get() {
+        Some((theme, palette)) => {
+            let [r, g, b] = theme.window.map(u32::from);
+            let is_dark = 299 * r + 587 * g + 114 * b < 128_000;
+            ((palette, is_dark), (palette, is_dark))
+        }
+        None => ((&LIGHT, false), (&DARK, true)),
+    };
+    ctx.style_mut_of(Theme::Light, |style| apply(style, light.0, light.1));
+    ctx.style_mut_of(Theme::Dark, |style| apply(style, dark.0, dark.1));
 }
 
 fn apply(style: &mut Style, p: &Palette, dark: bool) {
@@ -175,7 +264,7 @@ fn apply(style: &mut Style, p: &Palette, dark: bool) {
     visuals.extreme_bg_color = p.bg;
     visuals.text_edit_bg_color = Some(p.bg);
     visuals.faint_bg_color = p.card_done;
-    visuals.hyperlink_color = p.accent;
+    visuals.hyperlink_color = p.accent_label;
     visuals.selection.bg_fill = p.accent_soft;
     visuals.selection.stroke = Stroke::new(1.0, p.accent);
     let radius = CornerRadius::same(8);
@@ -198,6 +287,18 @@ fn apply(style: &mut Style, p: &Palette, dark: bool) {
     }
     widgets.hovered.bg_stroke = Stroke::new(1.0, p.muted);
     widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
+    if p.gray.is_some() {
+        // The chosen line of a list has text of another color than the rest.
+        visuals.override_text_color = None;
+        visuals.selection.bg_fill = p.accent;
+        visuals.selection.stroke = Stroke::new(1.0, p.on_accent);
+        visuals.text_cursor.stroke.color = p.text;
+        // Nothing is pale: what is turned off is gray, and the scroll bar isn't the color of the window.
+        visuals.weak_text_alpha = 1.0;
+        visuals.disabled_alpha = 1.0;
+        style.spacing.scroll.foreground_color = true;
+        style.spacing.scroll.interact_handle_opacity = 1.0;
+    }
 }
 
 // --- Containers ---------------------------------------------------------------------------------------------
@@ -305,24 +406,29 @@ fn paint_button(ui: &Ui, rect: Rect, response: &Response, text: &str, look: Look
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let p = palette(ui.ctx());
+    let p = control_palette(ui.ctx(), enabled);
     let hot = enabled && (response.hovered() || response.is_pointer_button_down_on());
     let (fill, color) = match look {
-        Look::Primary => (if hot { p.accent_hover } else { p.accent }, Color32::WHITE),
+        Look::Primary => (if hot { p.accent_hover } else { p.accent }, p.on_accent),
         Look::Next => (if hot { p.accent_soft } else { p.accent_tint }, p.accent_text),
         Look::Secondary => (if hot { p.subtle_hover } else { p.subtle }, p.text),
         Look::Quiet if hot => (p.subtle, p.text),
         Look::Quiet => (Color32::TRANSPARENT, p.muted),
-        Look::Danger => (if hot { p.danger_hover } else { p.danger }, Color32::WHITE),
+        Look::Danger => (if hot { p.danger_hover } else { p.danger }, p.on_accent),
     };
     let (fill, color) = match look {
         _ if enabled => (fill, color),
         // A paler blue or red would still look like the thing to press.
         Look::Primary | Look::Danger => (p.subtle, p.muted),
+        _ if p.gray.is_some() => (fill, color),
         _ => (fill.gamma_multiply(0.5), color.gamma_multiply(0.5)),
     };
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(6), fill);
+    if p.gray.is_some() && (look != Look::Quiet || hot) {
+        let edge = Stroke::new(if hot { 2.0 } else { 1.0 }, p.border);
+        painter.rect_stroke(rect, CornerRadius::same(6), edge, StrokeKind::Inside);
+    }
     focus_ring(ui, rect, response, 6);
     let galley = painter.layout_no_wrap(text.to_owned(), button_font(look), color);
     painter.galley(rect.center() - galley.size() / 2.0, galley, color);
@@ -355,13 +461,13 @@ pub const CHECK_SIZE: f32 = 18.0;
 
 /// The box itself, in `fill` when ticked.
 pub fn paint_check(ui: &Ui, rect: Rect, checked: bool, hovered: bool, fill: Color32) {
-    let p = palette(ui.ctx());
+    let p = control_palette(ui.ctx(), ui.is_enabled());
     let painter = ui.painter();
     let radius = CornerRadius::same(5);
     if checked {
         painter.rect_filled(rect, radius, fill);
         let at = |x: f32, y: f32| pos2(rect.left() + rect.width() * x, rect.top() + rect.height() * y);
-        painter.line(vec![at(0.27, 0.52), at(0.43, 0.68), at(0.74, 0.34)], PathStroke::new(1.8, Color32::WHITE));
+        painter.line(vec![at(0.27, 0.52), at(0.43, 0.68), at(0.74, 0.34)], PathStroke::new(1.8, p.on_accent));
     } else {
         painter.rect_stroke(
             rect.shrink(0.5),
@@ -406,7 +512,7 @@ pub fn check_row_with_button(
 
 /// A check row's text and note, laid out beside the box in a row `width` wide.
 fn check_texts(ui: &Ui, text: &str, note: &str, width: f32) -> (Arc<egui::Galley>, Option<Arc<egui::Galley>>) {
-    let p = palette(ui.ctx());
+    let p = control_palette(ui.ctx(), ui.is_enabled());
     let width = (width - CHECK_SIZE - 12.0).max(80.0);
     let title = ui.painter().layout(text.to_owned(), regular(13.0), p.text, width);
     let note = (!note.is_empty()).then(|| ui.painter().layout(note.to_owned(), regular(12.0), p.muted, width));
@@ -429,7 +535,7 @@ fn paint_check_row(
     title: Arc<egui::Galley>,
     note: Option<Arc<egui::Galley>>,
 ) -> Response {
-    let p = palette(ui.ctx());
+    let p = control_palette(ui.ctx(), ui.is_enabled());
     keep_in_view(&response);
     if response.clicked() {
         *checked = !*checked;
@@ -506,7 +612,7 @@ pub fn switch(ui: &mut Ui, on: bool, label: &str) -> Response {
     response.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), on, label));
     keep_in_view(&response);
     if ui.is_rect_visible(rect) {
-        let p = palette(ui.ctx());
+        let p = control_palette(ui.ctx(), ui.is_enabled());
         let t = ui.ctx().animate_bool_responsive(response.id, on);
         let painter = ui.painter();
         let radius = CornerRadius::same(11);
@@ -516,7 +622,7 @@ pub fn switch(ui: &mut Ui, on: bool, label: &str) -> Response {
             painter.rect_stroke(rect, radius, Stroke::new(1.0, edge.gamma_multiply(1.0 - t)), StrokeKind::Inside);
         }
         let x = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), t);
-        let knob = p.muted.lerp_to_gamma(Color32::WHITE, t);
+        let knob = p.muted.lerp_to_gamma(p.on_accent, t);
         painter.circle_filled(pos2(x, rect.center().y), 6.0 + t, knob);
         focus_ring(ui, rect, &response, 11);
     }
@@ -583,6 +689,9 @@ pub fn progress(ui: &mut Ui, id: Id, fraction: f32, color: Color32) {
     let shown = ui.ctx().animate_value_with_time(id, fraction.clamp(0.0, 1.0), 0.25);
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(2), p.subtle);
+    if p.gray.is_some() {
+        painter.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, p.border), StrokeKind::Outside);
+    }
     if shown > 0.0 {
         let filled = Rect::from_min_size(rect.min, vec2((rect.width() * shown).max(8.0), rect.height()));
         painter.rect_filled(filled, CornerRadius::same(2), color);
@@ -599,6 +708,10 @@ pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
             .margin(vec2(10.0, 8.0))
             .desired_width(f32::INFINITY),
     );
+    if p.gray.is_some() {
+        // egui draws its edge in the color of selected text, which may be invisible on the window.
+        focus_ring(ui, response.rect, &response, 8);
+    }
     keep_in_view(&response);
     response
 }
@@ -776,9 +889,136 @@ mod tests {
             for behind in [p.accent_tint, p.accent_soft] {
                 assert!(contrast(p.accent_text, behind) >= 4.5);
             }
-            assert!(contrast(Color32::WHITE, p.accent) >= 3.0);
-            assert!(contrast(Color32::WHITE, p.danger) >= 3.0);
+            assert!(contrast(p.on_accent, p.accent) >= 3.0);
+            assert!(contrast(p.on_accent, p.danger) >= 3.0);
         }
+    }
+
+    /// Every color in what was drawn.
+    fn colors(shape: &egui::Shape, into: &mut Vec<Color32>) {
+        let mut add = |color: Color32| {
+            if color != Color32::TRANSPARENT && !into.contains(&color) {
+                into.push(color);
+            }
+        };
+        let mut edge = |stroke: &Stroke| {
+            if stroke.width > 0.0 {
+                add(stroke.color);
+            }
+        };
+        match shape {
+            egui::Shape::Noop => {}
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| colors(shape, into)),
+            egui::Shape::Rect(rect) => {
+                edge(&rect.stroke);
+                add(rect.fill);
+            }
+            egui::Shape::Circle(circle) => {
+                edge(&circle.stroke);
+                add(circle.fill);
+            }
+            egui::Shape::LineSegment { stroke, .. } => edge(stroke),
+            egui::Shape::Path(path) => {
+                add(path.fill);
+                if let egui::epaint::ColorMode::Solid(color) = path.stroke.color {
+                    add(color);
+                }
+            }
+            egui::Shape::Text(text) => {
+                for section in &text.galley.job.sections {
+                    let color = section.format.color;
+                    add(if color == Color32::PLACEHOLDER { text.fallback_color } else { color });
+                }
+                assert_eq!(text.opacity_factor, 1.0, "{:?} is pale", text.galley.text());
+            }
+            other => panic!("{other:?} isn't looked at"),
+        }
+    }
+
+    #[test]
+    fn a_contrast_theme_colors_everything() {
+        let theme = ContrastTheme {
+            window: [1, 2, 3],
+            text: [250, 251, 252],
+            highlight: [10, 200, 220],
+            highlight_text: [40, 41, 42],
+            gray: [160, 161, 162],
+        };
+        let color = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+        let [window, text, highlight, highlight_text, gray] =
+            [theme.window, theme.text, theme.highlight, theme.highlight_text, theme.gray].map(color);
+        let ctx = Context::default();
+        install(&ctx);
+        let styles = || [Theme::Light, Theme::Dark].map(|theme| ctx.style_of(theme));
+        let usual = styles();
+        assert!(!follow_contrast(&ctx, None));
+        assert!(follow_contrast(&ctx, Some(theme)));
+        assert!(!follow_contrast(&ctx, Some(theme)));
+
+        // The colors `draw` makes, the second time with the focus on what it returns.
+        let drawn = |enabled: bool, draw: &mut dyn FnMut(&mut Ui) -> Response| {
+            let mut found = Vec::new();
+            for focus in [false, enabled] {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.add_enabled_ui(enabled, |ui| {
+                        let response = draw(ui);
+                        if focus {
+                            response.request_focus();
+                        }
+                    });
+                });
+                output.textures_delta.clear();
+                output.shapes.iter().for_each(|clipped| colors(&clipped.shape, &mut found));
+            }
+            found.sort_by_key(|color| color.to_array());
+            found
+        };
+        let sorted = |mut colors: Vec<Color32>| {
+            colors.sort_by_key(|color| color.to_array());
+            colors
+        };
+        let filled = sorted(vec![text, highlight, highlight_text]);
+        let plain = sorted(vec![window, text]);
+        let off = sorted(vec![window, gray]);
+        for (look, on) in [
+            (Look::Primary, &filled),
+            (Look::Danger, &filled),
+            (Look::Next, &plain),
+            (Look::Secondary, &plain),
+            (Look::Quiet, &vec![text]),
+        ] {
+            assert_eq!(&drawn(true, &mut |ui| button(ui, "Button", look)), on, "{look:?}");
+            let turned_off = drawn(false, &mut |ui| button(ui, "Button", look));
+            assert_eq!(turned_off, if look == Look::Quiet { vec![gray] } else { off.clone() }, "{look:?}");
+        }
+        for (enabled, ink) in [(true, text), (false, gray)] {
+            let check = |mut on| drawn(enabled, &mut |ui| check_row(ui, &mut on, "Check", "A note"));
+            assert_eq!(check(false), [ink], "{enabled}");
+            let on = if enabled { &filled } else { &off };
+            assert_eq!(&check(true), on, "{enabled}");
+            for (is_on, colors) in [(false, &sorted(vec![window, ink])), (true, on)] {
+                let shown = drawn(enabled, &mut |ui| ui.push_id(is_on, |ui| switch(ui, is_on, "Switch")).inner);
+                assert!(shown.iter().all(|color| colors.contains(color)), "{enabled} {is_on}: {shown:?}");
+            }
+        }
+        let known = [window, text, highlight, highlight_text];
+        let shown = drawn(true, &mut |ui| {
+            card(palette(ui.ctx())).show(ui, |ui| {
+                section(ui, "Section", 0.0);
+                segmented(ui, Id::unique("segments"), &["One", "Two"], 0);
+                progress(ui, Id::unique("progress"), 0.5, palette(ui.ctx()).success);
+                choice_row(ui, Id::unique("choice"), true, "Choice", "A note");
+                choice_row(ui, Id::unique("other"), false, "Other", "");
+                egui::ComboBox::from_id_salt("list").selected_text("Monday").show_ui(ui, |_| {});
+            });
+            text_field(ui, &mut String::new(), "Name")
+        });
+        assert!(shown.iter().all(|color| known.contains(color)), "{shown:?}");
+        let chosen = drawn(true, &mut |ui| ui.selectable_label(true, "Monday"));
+        assert!(chosen.contains(&highlight) && chosen.contains(&highlight_text), "{chosen:?}");
+
+        assert!(follow_contrast(&ctx, None));
+        assert!(styles() == usual);
     }
 
     fn contrast(a: Color32, b: Color32) -> f32 {

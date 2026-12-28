@@ -5,9 +5,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui::{
-    Color32, CornerRadius, CursorIcon, Id, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
-};
+use egui::{CornerRadius, CursorIcon, Id, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 
 use super::checklist::capitalized;
 use super::{Action, App, Page, Task, Watch, finished};
@@ -484,7 +482,7 @@ fn drive_row(ui: &mut Ui, disk: &Disk, chosen: bool) -> Response {
     let center = pos2(rect.left() + 26.0, rect.center().y);
     if chosen {
         painter.circle_filled(center, 10.0, p.accent);
-        painter.circle_filled(center, 4.0, Color32::WHITE);
+        painter.circle_filled(center, 4.0, p.on_accent);
     } else {
         painter.circle_stroke(center, 9.0, Stroke::new(2.0, if response.hovered() { p.text } else { p.muted }));
     }

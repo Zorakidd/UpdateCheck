@@ -194,6 +194,7 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool, update: bool) ->
                     });
                 }
                 ui::install(&creation.egui_ctx);
+                ui::follow_contrast(&creation.egui_ctx, system::contrast_theme());
                 // Not with `set_zoom_factor`, which is for a window already drawn once: it would lay the first picture
                 // out for the size of the one before.
                 creation.egui_ctx.options_mut(|options| options.zoom_factor = zoom);
@@ -866,6 +867,9 @@ impl App {
     }
 
     fn focus_gained(&mut self) {
+        if ui::follow_contrast(&self.ctx, system::contrast_theme()) {
+            apply_appearance(&self.ctx, &self.state.settings.appearance);
+        }
         // Coming back after freeing up space, installing a graphics app or updating Defender's protection: each
         // takes microseconds to see.
         self.storage = system::system_drive_space();
@@ -1405,7 +1409,7 @@ impl App {
                 ui.label(
                     egui::RichText::new("WEEKLY UPDATE CHECK")
                         .font(ui::bold(11.0))
-                        .color(p.accent)
+                        .color(p.accent_label)
                         .extra_letter_spacing(0.6),
                 );
                 ui::text(ui, if complete { "All caught up" } else { "Time for updates" }, ui::bold(26.0), p.text);
@@ -1564,6 +1568,12 @@ impl App {
         let Some(undo) = &self.undo else { return };
         let p = ui::palette(ctx);
         let text = format!("{}.", undo.text);
+        // Dark in light mode and light in dark mode. In a contrast theme it has an edge instead, as the ring around the
+        // button wouldn't be seen on the color of text.
+        let (fill, color, edge) = match p.gray {
+            Some(_) => (p.card, p.text, Stroke::new(1.0, p.border)),
+            None => (p.text, p.bg, Stroke::NONE),
+        };
         // Above the footer on the checklist, and near the bottom elsewhere.
         let offset = if self.page == Page::Main { -96.0 } else { -24.0 };
         // Placed by the size egui remembers under the id, so another text needs another id.
@@ -1572,7 +1582,8 @@ impl App {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(p.text)
+                    .fill(fill)
+                    .stroke(edge)
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::symmetric(16, 10))
                     .show(ui, |ui| {
@@ -1580,7 +1591,7 @@ impl App {
                             // A step's title can be longer than the window is wide.
                             let beside = ui::button_size(ui, "Undo", Look::Secondary).x + 12.0 + 32.0 + 2.0 * 16.0;
                             let room = ctx.content_rect().width() - beside - 2.0 * ui.spacing().item_spacing.x;
-                            ui.label(ui.painter().layout(text, ui::regular(13.0), p.bg, room.max(100.0)));
+                            ui.label(ui.painter().layout(text, ui::regular(13.0), color, room.max(100.0)));
                             ui.add_space(12.0);
                             if ui::button(ui, "Undo", Look::Secondary).on_hover_text("Ctrl+Z").clicked() {
                                 self.actions.push(Action::Undo);
@@ -1794,6 +1805,8 @@ fn apply_appearance(ctx: &egui::Context, appearance: &str) {
         _ => (ThemePreference::System, SystemTheme::SystemDefault),
     };
     ctx.set_theme(preference);
+    // A contrast theme of Windows goes before the user's choice here.
+    let title_bar = if ui::palette(ctx).gray.is_some() { SystemTheme::SystemDefault } else { title_bar };
     ctx.send_viewport_cmd(ViewportCommand::SetTheme(title_bar));
 }
 

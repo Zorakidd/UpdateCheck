@@ -554,7 +554,7 @@ fn result_line(ui: &mut Ui, text: Option<&str>) {
     if let Some(text) = text {
         let p = ui::palette(ui.ctx());
         ui.add_space(6.0);
-        ui::text(ui, text, ui::regular(12.0), p.accent);
+        ui::text(ui, text, ui::regular(12.0), p.accent_label);
     }
 }
 

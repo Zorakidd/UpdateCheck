@@ -74,7 +74,8 @@ so you see at a glance which steps matter this week.
 - Click anywhere on a step to tick it off. The header counts the weeks you finished in a row, and each step
   says when you last did it if it has been a while.
 - **Settings** has the reminder day and time, light and dark mode, and lets you add, remove and reorder
-  steps. A removed step comes back with **Undo** or Ctrl+Z.
+  steps. A removed step comes back with **Undo** or Ctrl+Z. While a contrast theme of Windows is on, the window has its
+  colors instead of light or dark mode.
 - The Windows Update and driver steps name what is waiting, and mark what Windows only offers as optional.
 - The Windows Update step also says when Windows last installed updates, and stays open while Windows waits
   for a restart to finish installing them. Driver updates include firmware, which on many brand PCs means

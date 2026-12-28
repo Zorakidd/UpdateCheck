@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, GetLastError, HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+    COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, GetMonitorInfoW, GetSysColor,
+    HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
 };
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -28,6 +29,7 @@ use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject,
 };
+use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::Shell::{
     QUERY_USER_NOTIFICATION_STATE, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -35,8 +37,8 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, MessageBoxW, MsgWaitForMultipleObjectsEx,
-    QS_ALLINPUT, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
-    SystemParametersInfoW,
+    QS_ALLINPUT, SPI_GETHIGHCONTRAST, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow,
+    ShowWindow, SystemParametersInfoW,
 };
 
 pub const APP_NAME: &str = "UpdateCheck";
@@ -1490,6 +1492,46 @@ pub fn message_box(text: &str, flags: u32) -> i32 {
     unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(TITLE).as_ptr(), flags) }
 }
 
+/// The colors of a contrast theme, each as red, green and blue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContrastTheme {
+    pub window: [u8; 3],
+    pub text: [u8; 3],
+    pub highlight: [u8; 3],
+    pub highlight_text: [u8; 3],
+    /// Text of what is turned off.
+    pub gray: [u8; 3],
+}
+
+/// The contrast theme from Settings, under Accessibility, if one is on. Takes microseconds.
+pub fn contrast_theme() -> Option<ContrastTheme> {
+    let size = size_of::<HIGHCONTRASTW>() as u32;
+    let mut contrast = HIGHCONTRASTW { cbSize: size, ..Default::default() };
+    // SAFETY: SPI_GETHIGHCONTRAST writes one HIGHCONTRASTW, and the pointer is to a local one that says its size.
+    let ok =
+        unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, size, (&mut contrast as *mut HIGHCONTRASTW).cast(), 0) };
+    if ok == 0 || contrast.dwFlags & HCF_HIGHCONTRASTON == 0 {
+        return None;
+    }
+    let color = |index| {
+        // SAFETY: The call only returns a value.
+        rgb(unsafe { GetSysColor(index) })
+    };
+    Some(ContrastTheme {
+        window: color(COLOR_WINDOW),
+        text: color(COLOR_WINDOWTEXT),
+        highlight: color(COLOR_HIGHLIGHT),
+        highlight_text: color(COLOR_HIGHLIGHTTEXT),
+        gray: color(COLOR_GRAYTEXT),
+    })
+}
+
+/// Windows has red in the lowest byte.
+fn rgb(color: u32) -> [u8; 3] {
+    let [r, g, b, _] = color.to_le_bytes();
+    [r, g, b]
+}
+
 /// Whether any part of the area, its left, top, right and bottom in pixels of the desktop, is on a screen.
 pub fn on_a_screen(area: [i32; 4]) -> bool {
     !screen_of(area).is_null()
@@ -1559,6 +1601,13 @@ fn middle_of(area: &RECT, width: i32, height: i32) -> (i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_colors_of_a_contrast_theme_are_asked_for() {
+        assert_eq!(rgb(0x00DC_C80A), [0x0A, 0xC8, 0xDC]);
+        // Windows Server has contrast themes too, so it only has to be asked without trouble.
+        assert_eq!(contrast_theme(), contrast_theme());
+    }
 
     #[test]
     fn the_first_window_is_in_the_middle_clear_of_the_taskbar() {
