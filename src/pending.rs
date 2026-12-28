@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -24,6 +24,8 @@ pub const WINGET: &str = "winget";
 /// Windows Update's search regularly takes 15 seconds; winget has to reach its sources.
 const WINDOWS_UPDATE_TIMEOUT: Duration = Duration::from_secs(120);
 const WINGET_TIMEOUT: Duration = Duration::from_secs(90);
+/// What winget gets once that wasn't enough, as on an old hard disk, where each try would otherwise end the same way.
+const SLOW_WINGET_TIMEOUT: Duration = Duration::from_mins(5);
 /// Counts this large mean the output was misread, not that the PC is that far behind.
 const IMPLAUSIBLE: usize = 1000;
 /// How much shorter than the table a row may end: by as much as its source's name, such as "winget", is
@@ -267,11 +269,24 @@ fn list_upgrades(run: impl Fn(&[&str]) -> io::Result<Output>) -> io::Result<Outp
     ask(&["upgrade", "--source", "winget"])
 }
 
+/// Whether winget was given up on since the app started. It keeps the longer time even after an answer: a PC that slow
+/// needs it the next time too.
+static WINGET_IS_SLOW: AtomicBool = AtomicBool::new(false);
+
+/// Runs winget with the time it gets, and remembers in `slow` if that wasn't enough.
+fn in_its_time(slow: &AtomicBool, run: impl FnOnce(Duration) -> io::Result<Output>) -> io::Result<Output> {
+    let result = run(if slow.load(Ordering::Relaxed) { SLOW_WINGET_TIMEOUT } else { WINGET_TIMEOUT });
+    if result.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::TimedOut) {
+        slow.store(true, Ordering::Relaxed);
+    }
+    result
+}
+
 /// How many packages winget can upgrade and which, or None if its answer couldn't be read.
 pub fn winget_upgrades() -> Result<Option<Found>, String> {
     let winget = system::winget().ok_or_else(|| "winget isn't installed".to_owned())?;
-    let output = list_upgrades(|args| system::run_hidden(&winget, args, WINGET_TIMEOUT))
-        .map_err(|error| format!("winget couldn't be run: {error}"))?;
+    let run = |args: &[&str]| in_its_time(&WINGET_IS_SLOW, |timeout| system::run_hidden(&winget, args, timeout));
+    let output = list_upgrades(run).map_err(|error| format!("winget couldn't be run: {error}"))?;
     let text = String::from_utf8_lossy(&output.stdout);
     // winget's own error codes, such as 0x8A15000F, are negative as the 32-bit numbers they are.
     let code = output.code.map_or(-1, |code| i64::from(code as u32));
@@ -1014,6 +1029,32 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
             let output = list_upgrades(run).unwrap();
             assert_eq!((output.code, output.stdout), (Some(0), TABLE.into()), "{agreed}");
             assert_eq!(asked.into_inner().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn winget_gets_more_time_once_it_ran_out_of_it() {
+        use io::ErrorKind::{NotFound, TimedOut};
+        let slow = AtomicBool::new(false);
+        // How each run ends, and the time it was given.
+        for (error, expected) in [
+            (None, WINGET_TIMEOUT),
+            (Some(NotFound), WINGET_TIMEOUT),
+            (Some(TimedOut), WINGET_TIMEOUT),
+            (Some(TimedOut), SLOW_WINGET_TIMEOUT),
+            (None, SLOW_WINGET_TIMEOUT),
+            (None, SLOW_WINGET_TIMEOUT),
+        ] {
+            let mut given = None;
+            let result = in_its_time(&slow, |timeout| {
+                given = Some(timeout);
+                match error {
+                    Some(kind) => Err(kind.into()),
+                    None => Ok(Output { code: Some(0), stdout: Vec::new(), stderr: Vec::new() }),
+                }
+            });
+            assert_eq!(result.err().map(|error| error.kind()), error);
+            assert_eq!(given, Some(expected), "{error:?}");
         }
     }
 
