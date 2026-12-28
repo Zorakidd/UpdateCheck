@@ -694,14 +694,16 @@ fn outcome(code: Option<i64>, feature: bool, unfinished: &str) -> Outcome {
     }
 }
 
-/// Why the script wrote nothing about anything it was to do: none if it ran.
+/// Why the script wrote nothing about anything it was to do: none if it ran. An app may have gone all the same, so
+/// it doesn't say that nothing changed.
 fn not_run(ran: &Result<Ran, String>) -> Option<String> {
-    match ran {
-        Ok(Ran::Done(elevated::RESTRICTED, _)) => Some(NOT_ALLOWED.to_owned()),
-        Ok(Ran::Done(..) | Ran::TimedOut(_)) => None,
-        Ok(Ran::Cancelled) => Some(NO_RIGHTS.to_owned()),
-        Err(error) => Some(format!("Windows couldn't start: {error}")),
-    }
+    let reason = match ran {
+        Ok(Ran::Done(elevated::RESTRICTED, _)) => NOT_ALLOWED,
+        Ok(Ran::Done(..) | Ran::TimedOut(_)) => return None,
+        Ok(Ran::Cancelled) => NO_RIGHTS,
+        Err(error) => return Some(format!("Windows couldn't start PowerShell: {error}")),
+    };
+    Some(reason.trim_start_matches("Nothing changed: ").to_owned())
 }
 
 fn codes(ran: &Result<Ran, String>) -> Vec<i64> {
@@ -758,8 +760,7 @@ fn spare_outcomes(spare: &[Package], ran: &Result<Ran, String>, left: &[Package]
     let codes = codes(ran);
     let outcome = |(index, package): (usize, &Package)| match not_run(ran) {
         _ if !left.contains(package) => Outcome::Removed,
-        // Something else went all the same, so not that nothing changed.
-        Some(reason) => Outcome::NotRemoved(reason.trim_start_matches("Nothing changed: ").to_owned()),
+        Some(reason) => Outcome::NotRemoved(reason),
         None => match outcome(codes.get(index).copied(), true, unfinished(ran)) {
             Outcome::NotRemoved(reason) => Outcome::NotRemoved(reason),
             _ => Outcome::NotRemoved("Windows said it was done, but still keeps it.".to_owned()),
@@ -1114,10 +1115,11 @@ mod tests {
         assert_eq!(said, expected);
         // The same after the lines of two apps for new accounts, whatever those say.
         assert_eq!(outcomes(&plans, &Ok(Ran::Done(0, format!("5\n0\n{message}"))), 2, false), expected);
-        let cancelled = outcomes(&plans[2..4], &Ok(Ran::Cancelled), 0, false);
-        assert_eq!(cancelled, [Outcome::NotRemoved(NO_RIGHTS.to_owned()), Outcome::NotRemoved(NO_RIGHTS.to_owned())]);
+        let declined = Outcome::NotRemoved("Windows didn't get administrator rights.".to_owned());
+        assert_eq!(outcomes(&plans[2..4], &Ok(Ran::Cancelled), 0, false), [declined.clone(), declined]);
         let restricted = outcomes(&plans[2..3], &Ok(Ran::Done(elevated::RESTRICTED, String::new())), 0, false);
-        assert_eq!(restricted, [Outcome::NotRemoved(NOT_ALLOWED.to_owned())]);
+        let Outcome::NotRemoved(reason) = &restricted[0] else { panic!("{restricted:?}") };
+        assert!(reason.starts_with("Windows doesn't let this app's scripts run"), "{reason}");
         assert_eq!(code_text(-2146498548), "0x800F080C");
         assert_eq!(code_text(3010), "3010");
     }

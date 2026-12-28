@@ -1314,6 +1314,19 @@ fn with_new_accounts(here: Outcome, for_new: Option<Outcome>) -> Outcome {
     }
 }
 
+/// Why something didn't work, if a single sentence says it for all of it, or else where to read it. A sentence with
+/// "it" is about one app.
+fn why<'a>(reasons: impl Iterator<Item = &'a str>) -> &'a str {
+    let reasons: Vec<&str> = reasons.collect();
+    let about_one =
+        |reason: &str| reason.split(|c: char| !c.is_alphabetic()).any(|word| word.eq_ignore_ascii_case("it"));
+    match reasons.as_slice() {
+        [reason] => reason,
+        [reason, others @ ..] if !about_one(reason) && others.iter().all(|other| other == reason) => reason,
+        _ => "The log says why.",
+    }
+}
+
 /// What the removal said, for the window, such as "Removed 2 apps.". `names` are the apps' names, in the order of
 /// `outcomes`.
 pub fn result_text(names: &[String], outcomes: &[Outcome]) -> String {
@@ -1338,10 +1351,18 @@ pub fn result_text(names: &[String], outcomes: &[Outcome]) -> String {
         None => sentences.push(format!("Turned off {}.", and_list(&turned_off))),
     }
     if !failed.is_empty() {
-        sentences.push(format!("That didn't work for {}. The log says why.", some_of(&failed)));
+        let why = why(outcomes.iter().filter_map(|outcome| match outcome {
+            Outcome::NotRemoved(reason) => Some(reason.as_str()),
+            _ => None,
+        }));
+        sentences.push(format!("That didn't work for {}. {why}", some_of(&failed)));
     }
     if !kept.is_empty() {
-        sentences.push(format!("Windows still installs {} in new accounts. The log says why.", some_of(&kept)));
+        let why = why(outcomes.iter().filter_map(|outcome| match outcome {
+            Outcome::RemovedHere(reason) => Some(reason.as_str()),
+            _ => None,
+        }));
+        sentences.push(format!("Windows still installs {} in new accounts. {why}", some_of(&kept)));
     }
     if outcomes.contains(&Outcome::RemovedAtRestart) {
         sentences.push("Restart the PC to finish.".to_owned());
@@ -1927,7 +1948,7 @@ mod tests {
         );
         assert_eq!(
             result_text(&["Clock".to_owned(), "Tips".to_owned()], &[here, Outcome::Removed]),
-            "Removed 2 apps. Windows still installs Clock in new accounts. The log says why."
+            "Removed 2 apps. Windows still installs Clock in new accounts. No rights."
         );
     }
 
@@ -2019,7 +2040,7 @@ mod tests {
 
     #[test]
     fn the_result_says_how_many_went() {
-        let failed = || Outcome::NotRemoved("x".to_owned());
+        let failed = || Outcome::NotRemoved("It is open.".to_owned());
         let result = |pairs: &[(&str, Outcome)]| {
             let names: Vec<String> = pairs.iter().map(|(name, _)| (*name).to_owned()).collect();
             let outcomes: Vec<Outcome> = pairs.iter().map(|(_, outcome)| outcome.clone()).collect();
@@ -2027,10 +2048,10 @@ mod tests {
         };
         assert_eq!(result(&[("Tips", Outcome::Removed), ("Maps", Outcome::AlreadyGone)]), "Removed 2 apps.");
         assert_eq!(result(&[("Tips", Outcome::Removed)]), "Removed 1 app.");
-        assert_eq!(result(&[("Tips", failed())]), "That didn't work for Tips. The log says why.");
+        assert_eq!(result(&[("Tips", failed())]), "That didn't work for Tips. It is open.");
         assert_eq!(
             result(&[("Tips", Outcome::Removed), ("Maps", failed()), ("News", Outcome::Removed)]),
-            "Removed 2 apps. That didn't work for Maps. The log says why."
+            "Removed 2 apps. That didn't work for Maps. It is open."
         );
         // What is turned off isn't an app that was removed, whether the rest worked or not.
         assert_eq!(
@@ -2055,7 +2076,17 @@ mod tests {
         );
         assert_eq!(
             result(&[("Work Folders", Outcome::RemovedAtRestart), ("Tips", failed())]),
-            "Removed 1 app. That didn't work for Tips. The log says why. Restart the PC to finish."
+            "Removed 1 app. That didn't work for Tips. It is open. Restart the PC to finish."
+        );
+        // One reason for all of them is said once.
+        let declined = || Outcome::NotRemoved("Windows didn't get administrator rights.".to_owned());
+        assert_eq!(
+            result(&[("Tips", Outcome::Removed), ("Telemetry", declined()), ("Work Folders", declined())]),
+            "Removed 1 app. That didn't work for Telemetry and Work Folders. Windows didn't get administrator rights."
+        );
+        assert_eq!(
+            result(&[("Telemetry", declined()), ("Work Folders", failed())]),
+            "That didn't work for Telemetry and Work Folders. The log says why."
         );
         assert_eq!(and_list(&["Tips", "Maps", "News"]), "Tips, Maps and News");
     }

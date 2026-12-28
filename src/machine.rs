@@ -174,7 +174,7 @@ pub fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
         Ok(Ran::Done(_, message)) => message,
         Ok(Ran::Cancelled) => return Err(NO_RIGHTS.to_owned()),
         Ok(Ran::TimedOut(_)) => return Err(STILL_RUNNING.to_owned()),
-        Err(error) => return Err(format!("Windows couldn't start: {error}")),
+        Err(error) => return Err(format!("Windows couldn't start PowerShell: {error}")),
     };
     let codes = codes(&message);
     match codes.iter().find(|code| **code != 0) {
