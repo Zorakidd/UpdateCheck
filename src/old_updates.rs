@@ -18,11 +18,9 @@ const AGAIN_AFTER: TimeDelta = TimeDelta::days(30);
 /// After an update to a new version of Windows it can take that long on a slow drive.
 const LIMIT: Duration = Duration::from_mins(60);
 
-/// DISM's answers, which it gives as its exit code: done, done once the PC restarts, and an update that waits for a
-/// restart is in the way.
+/// DISM's answers, which it gives as its exit code: done, and done once the PC restarts.
 const SUCCESS: u32 = 0;
 const RESTART_REQUIRED: u32 = 3010;
-const RESTART_PENDING: u32 = 0x800F_0806;
 
 /// The versions go as Microsoft documents it, without `/ResetBase`, which would keep updates from being uninstalled.
 ///
@@ -109,10 +107,8 @@ fn said(code: u32, freed: u64) -> Result<String, String> {
         RESTART_REQUIRED => {
             Ok(format!("Freed {} of old Windows files. The rest goes when the PC restarts.", system::size(freed)))
         }
-        RESTART_PENDING => {
-            Err("Windows is waiting for a restart to finish an update. Restart the PC, then try again.".to_owned())
-        }
-        _ => Err(format!("Windows couldn't clean up its old updates. (error 0x{code:08X})")),
+        _ => Err(machine::dism_advice(code)
+            .unwrap_or_else(|| format!("Windows couldn't clean up its old updates. (error 0x{code:08X})"))),
     }
 }
 
@@ -148,7 +144,7 @@ mod tests {
         for freed in [0, 3 << 30] {
             assert!(said(RESTART_REQUIRED, freed).unwrap().ends_with("when the PC restarts."));
         }
-        assert!(said(RESTART_PENDING, 0).unwrap_err().contains("Restart the PC"));
+        assert!(said(machine::RESTART_PENDING, 0).unwrap_err().contains("Restart the PC"));
         assert!(said(1726, 0).unwrap_err().ends_with("(error 0x000006BE)"));
     }
 
@@ -243,7 +239,7 @@ mod tests {
         aged(&windows.join(r"Temp\old.log"), 30);
         // DISM's answer comes back whole, however it looks as a signed number.
         let (code, said) = run(&windows, "cmd /c exit -2146498554");
-        assert_eq!((code.map(|code| code as u32), said.trim()), (Some(RESTART_PENDING), ""));
+        assert_eq!((code.map(|code| code as u32), said.trim()), (Some(machine::RESTART_PENDING), ""));
         assert!(windows.join(r"Temp\old.log").exists());
     }
 

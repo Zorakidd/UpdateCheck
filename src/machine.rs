@@ -18,6 +18,18 @@ pub const NOT_ALLOWED: &str =
 /// What a script writes for a firewall rule that isn't to be removed after all.
 pub const LEFT_ALONE: i64 = -1;
 pub const STILL_RUNNING: &str = "Windows is still working on it. Look again in a few minutes.";
+/// What DISM ends with where an update that waits for a restart is in the way.
+pub const RESTART_PENDING: u32 = 0x800F_0806;
+
+/// What DISM's code means, where the user can do something about it.
+pub fn dism_advice(code: u32) -> Option<String> {
+    match code {
+        RESTART_PENDING => {
+            Some("Windows is waiting for a restart to finish an update. Restart the PC, then try again.".to_owned())
+        }
+        _ => None,
+    }
+}
 
 /// Whether the step is one of those made here.
 pub fn needs_admin(step: &Step) -> bool {

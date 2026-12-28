@@ -678,7 +678,8 @@ fn code_text(code: i64) -> String {
 fn failure(code: i64, doing: &str) -> String {
     match code {
         5 => format!("Windows doesn't let even an administrator {doing}. (error 5)"),
-        _ => format!("Windows couldn't {doing}. (error {})", code_text(code)),
+        _ => machine::dism_advice(code as u32)
+            .unwrap_or_else(|| format!("Windows couldn't {doing}. (error {})", code_text(code))),
     }
 }
 
@@ -1072,6 +1073,19 @@ mod tests {
     /// What the script writes when every call of the plan goes well but the last, which ends with `code`.
     fn lines(plan: &Plan, code: i64) -> String {
         "0\r\n".repeat(plan.calls().len() - 1) + &format!("{code}\r\n")
+    }
+
+    #[test]
+    fn a_failure_says_what_to_do_about_it() {
+        // Codes of an HRESULT come as signed numbers.
+        for (code, said) in [
+            (5, "Windows doesn't let even an administrator remove it. (error 5)"),
+            (1072, "Windows couldn't remove it. (error 1072)"),
+            (-2146498548, "Windows couldn't remove it. (error 0x800F080C)"),
+            (-2146498554, "Windows is waiting for a restart to finish an update. Restart the PC, then try again."),
+        ] {
+            assert_eq!(failure(code, "remove it"), said);
+        }
     }
 
     #[test]
