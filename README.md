@@ -89,6 +89,10 @@ so you see at a glance which steps matter this week.
   rules away. Everything that is still there stays allowed.
 - The counts are looked up again when you come back to the window after installing something. Desktop
   apps counts again as soon as winget is through, even while its window stays open.
+- After an account's first sign-in it can take Windows some minutes to set winget up. Until then Desktop apps says so,
+  and **Open** has Windows do it first, which takes a second or two and no administrator rights. **Install selected**
+  on the Set up tab does the same. If Windows can't, the app offers App Installer in Microsoft Store, which winget
+  comes with.
 - winget lists some upgrades that `winget upgrade --all` then skips, such as one whose new version comes
   with another kind of installer. Whatever is still there once winget is through without an error stays named
   under Desktop apps but no longer counts, so the step can be ticked off. A newer version counts again. After an
@@ -366,9 +370,10 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `%SystemRoot%\System32\shell32.dll,-50`, an empty icon, by `reg.exe` as administrator, followed by
   `SHChangeNotify(SHCNE_ASSOCCHANGED)`. Deleting the value brings them back at the next sign-in.
   **Install selected** runs `winget install --id <package> --exact --source winget
-  --accept-package-agreements --accept-source-agreements` for each app in a console, as the signed-in user;
-  installers that need administrator rights ask through UAC. Whether the tab shows is kept as `setup_tab`
-  under `settings` in the checklist file, and what was ticked off by hand as `setup_done`.
+  --accept-package-agreements --accept-source-agreements` for each app in a console, as the signed-in user, after
+  registering `Microsoft.DesktopAppInstaller_8wekyb3d8bbwe` for the account if there is no winget yet; installers that
+  need administrator rights ask through UAC. Whether the tab shows is kept as `setup_tab` under `settings` in the
+  checklist file, and what was ticked off by hand as `setup_done`.
 - **Network.** Requests go through WinHTTP with the PC's proxy settings and Windows' certificate store.
 - **Updates.** Each release is built from this repository's code by GitHub Actions. The app installs a new
   version only after checking it against the SHA-256 digest GitHub publishes for the download.

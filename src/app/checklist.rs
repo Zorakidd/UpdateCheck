@@ -295,11 +295,12 @@ impl App {
         }
         let middle = if below { rect.bottom() - PAD - tallest / 2.0 } else { rect.center().y };
         let mut right = rect.right() - 16.0;
+        let enabled = self.winget_setup.is_none() || !self.needs_winget(step);
         for (((text, press), size), look) in presses.into_iter().zip(sizes).zip(looks) {
             let place = Rect::from_min_size(pos2(right - size.x, middle - size.y / 2.0), size);
             right = place.left() - 8.0;
             let id = ui.scope_id().with((text, &step.id));
-            if ui::named_button(ui, place, id, text, || ui::spoken(text, &step.title), look, true).clicked() {
+            if ui::named_button(ui, place, id, text, || ui::spoken(text, &step.title), look, enabled).clicked() {
                 self.actions.push(match press {
                     Press::Open => Action::OpenStep(step.id.clone()),
                     Press::CleanUp(area, items) => Action::AskTidy(area, items, false),
@@ -309,11 +310,21 @@ impl App {
         }
     }
 
+    /// Whether the step runs winget, which isn't set up on this PC yet.
+    fn needs_winget(&self, step: &Step) -> bool {
+        self.registry.winget_missing && system::runs_winget(&step.action)
+    }
+
     /// The parts of the line under a step's title: what it has waiting, and when it was last done.
     fn meta(&self, step: &Step, today: NaiveDate) -> Vec<(String, Tone)> {
         let mut parts = Vec::new();
         let id = step.id.as_str();
-        if self.pending.handles(id) {
+        if self.needs_winget(step) {
+            parts.push(match self.winget_setup {
+                Some(_) => ("getting winget ready\u{2026}".to_owned(), Tone::Plain),
+                None => ("winget isn't set up yet; Open does that first".to_owned(), Tone::ToDo),
+            });
+        } else if self.pending.handles(id) {
             match self.pending.status(id) {
                 Status::Checking => parts.push(("checking\u{2026}".to_owned(), Tone::Plain)),
                 Status::Pending(count) => {

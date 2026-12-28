@@ -38,7 +38,7 @@ use crate::services::Kind;
 use crate::state::{self, Now, State, Step};
 use crate::tidy::{self, Area};
 use crate::ui::{self, Look};
-use crate::{applog, apps, autostart, changes, folders, sound, support, system};
+use crate::{applog, apps, autostart, changes, folders, sound, support, system, winget};
 
 use apps_tab::AppsPage;
 use changes_page::ChangesPage;
@@ -401,6 +401,8 @@ enum Dialog {
     AskReminder,
     /// That this version of Windows no longer gets updates, told once.
     SupportEnded(support::Ended),
+    /// That winget is needed, and that Windows couldn't set it up.
+    WingetMissing,
     RestoreDefaults,
     RemoveApps(Vec<apps::App>),
     UndoChange(Box<changes::Change>),
@@ -531,17 +533,30 @@ struct Stale {
     checked: Instant,
 }
 
-/// What the window shows from the registry. Read with each tick and when the window gets the focus back, not
-/// with every frame.
+/// What the window shows from the registry, and whether winget is there. Read with each tick and when the window gets
+/// the focus back, not with every frame.
 struct Registry {
     defender_updated: Option<std::time::SystemTime>,
     self_update_allowed: bool,
+    winget_missing: bool,
 }
 
 impl Registry {
     fn read() -> Registry {
-        Registry { defender_updated: system::defender_updated(), self_update_allowed: system::self_update_allowed() }
+        Registry {
+            defender_updated: system::defender_updated(),
+            self_update_allowed: system::self_update_allowed(),
+            winget_missing: winget::missing(),
+        }
     }
+}
+
+/// What goes on once winget is set up.
+enum AfterWinget {
+    /// Opening this step of the checklist.
+    Step(String),
+    /// Installing these packages.
+    Install(Vec<String>),
 }
 
 /// The checklist as it was before a step was removed or the default steps restored.
@@ -585,6 +600,8 @@ pub struct App {
     stale: Vec<Stale>,
     /// The consoles Open buttons started, such as winget's.
     consoles: Vec<Console>,
+    /// Setting winget up where Windows hasn't yet, for what needs it.
+    winget_setup: Option<Task<(AfterWinget, Result<(), String>)>>,
     dialogs: VecDeque<Dialog>,
     dialog_focus_pending: bool,
     actions: Vec<Action>,
@@ -659,6 +676,7 @@ impl App {
             vendor_apps: BTreeMap::new(),
             stale: Vec::new(),
             consoles: Vec::new(),
+            winget_setup: None,
             dialogs: VecDeque::new(),
             dialog_focus_pending: false,
             actions: Vec::new(),
@@ -985,6 +1003,10 @@ impl App {
         if action.is_empty() {
             return;
         }
+        if system::runs_winget(&action) && winget::missing() {
+            self.set_up_winget(AfterWinget::Step(id.to_owned()));
+            return;
+        }
         match system::open_action(&action) {
             Ok(Some(console)) => {
                 let before = (id == pending::WINGET && upgrades_everything(&action))
@@ -996,6 +1018,33 @@ impl App {
                 applog::warning("window", format!("Couldn't open {action}: {error}"));
                 self.message(format!("Couldn't open \u{201c}{action}\u{201d}"), error);
             }
+        }
+    }
+
+    /// Has Windows set winget up, which hasn't happened yet on this PC, and goes on with what needs it after that.
+    fn set_up_winget(&mut self, then: AfterWinget) {
+        if self.winget_setup.is_none() {
+            applog::info("winget", "There is no winget yet. Having Windows set it up.");
+            self.winget_setup = Some(Task::spawn(&self.ctx, "winget", move || (then, winget::set_up())));
+        }
+    }
+
+    fn collect_winget(&mut self) {
+        let Some(outcome) = finished(&mut self.winget_setup) else { return };
+        self.registry = Registry::read();
+        match outcome {
+            Some((then, Ok(()))) => {
+                applog::info("winget", "winget is set up.");
+                match then {
+                    AfterWinget::Step(id) => self.open_step(&id),
+                    AfterWinget::Install(packages) => self.install_apps(packages),
+                }
+            }
+            Some((_, Err(error))) => {
+                applog::warning("winget", format!("Windows couldn't set winget up: {error}"));
+                self.push_dialog(Dialog::WingetMissing);
+            }
+            None => self.push_dialog(Dialog::WingetMissing),
         }
     }
 
@@ -1141,6 +1190,12 @@ impl App {
                 self.save();
                 if answer == Some(0) {
                     self.actions.push(Action::OpenUrl(support::WINDOWS_UPDATE.to_owned()));
+                }
+            }
+            Dialog::WingetMissing => {
+                if answer == Some(0) {
+                    let target = winget::STORE_PAGE.to_owned();
+                    self.actions.push(Action::OpenForStep { target, step: pending::WINGET });
                 }
             }
             Dialog::RestoreDefaults => {
@@ -1492,6 +1547,7 @@ impl App {
             }
         }
         self.tick_steps_with_nothing_waiting();
+        self.collect_winget();
         self.drivers.collect();
         self.collect_apps();
         self.collect_setup();
@@ -1718,6 +1774,15 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             title: ended.title(),
             body: ended.text(),
             buttons: vec![("Open Windows Update".to_owned(), Look::Primary), ("Close".to_owned(), Look::Secondary)],
+            ..Default::default()
+        },
+        Dialog::WingetMissing => DialogText {
+            title: "winget isn't on this PC yet".to_owned(),
+            body: "This needs winget, Windows' own tool for installing and updating apps. It comes with App \
+                   Installer, and Windows couldn't set that up just now.\n\nGet or update App Installer in Microsoft \
+                   Store, then try again."
+                .to_owned(),
+            buttons: vec![("Open Microsoft Store".to_owned(), Look::Primary), ("Close".to_owned(), Look::Secondary)],
             ..Default::default()
         },
         Dialog::Tidy { area, items, on } => {
@@ -2178,6 +2243,9 @@ mod tests {
     #[test]
     fn removing_apps_starts_on_cancel() {
         let settings = state::Settings::default();
+        let text = dialog_text(&Dialog::WingetMissing, &settings);
+        assert_eq!(text.buttons[0].0, "Open Microsoft Store");
+        assert!(winget::STORE_PAGE.starts_with("ms-windows-store:"));
         let text = dialog_text(&Dialog::RestoreDefaults, &settings);
         assert_eq!(text.buttons[text.focus].0, "Cancel");
         let text = dialog_text(&Dialog::RemoveApps(Vec::new()), &settings);

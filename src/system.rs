@@ -1133,7 +1133,7 @@ fn opened_by_the_shell(action: &str) -> bool {
 
 /// Whether a command runs winget. Its console gets a window of Windows' own, since winget can't put a new version of
 /// Windows Terminal in place while that shows the console.
-fn runs_winget(action: &str) -> bool {
+pub fn runs_winget(action: &str) -> bool {
     action.split_whitespace().any(|word| {
         let word = word.trim_matches('"').to_ascii_lowercase();
         let name = word.rsplit('\\').next().unwrap_or_default();
