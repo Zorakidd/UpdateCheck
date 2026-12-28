@@ -672,28 +672,33 @@ pub fn replace_file(path: &Path, content: &[u8]) -> io::Result<()> {
     })
 }
 
-/// Puts `new` in the place of `path`. Windows refuses that while another program, such as a virus scanner or a backup,
-/// has one of the two open. That is mostly over in milliseconds, so it is tried up to `tries` times, each wait twice
-/// as long as the one before: with 6 it gives up after 0.16 seconds, with 8 after 0.64.
+/// Puts `new` in the place of `path`, which Windows refuses while another program has one of the two open.
 pub fn put_in_place(new: &Path, path: &Path, tries: u32) -> io::Result<()> {
-    rename_once_free(new, path, tries, |millis| std::thread::sleep(std::time::Duration::from_millis(millis)))
+    once_free(tries, || std::fs::rename(new, path))
+}
+
+/// Does something with a file that another program, such as a virus scanner or a backup, may have open. That is mostly
+/// over in milliseconds, so it is tried up to `tries` times, each wait twice as long as the one before: with 6 it gives
+/// up after 0.16 seconds, with 8 after 0.64.
+pub fn once_free<T>(tries: u32, work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    try_again(tries, |millis| std::thread::sleep(std::time::Duration::from_millis(millis)), work)
 }
 
 /// `wait` gets the milliseconds to wait.
-fn rename_once_free(new: &Path, path: &Path, tries: u32, mut wait: impl FnMut(u64)) -> io::Result<()> {
+fn try_again<T>(tries: u32, mut wait: impl FnMut(u64), mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let in_use = |error: &io::Error| {
         let code = error.raw_os_error().map(|code| code as u32);
         matches!(code, Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION))
     };
     let mut pause = 5;
     for _ in 1..tries {
-        match std::fs::rename(new, path) {
+        match work() {
             Err(error) if in_use(&error) => wait(pause),
             done => return done,
         }
         pause *= 2;
     }
-    std::fs::rename(new, path)
+    work()
 }
 
 /// Write `content` to `path` and return only once it is on the disk. NTFS keeps a rename that follows safe across
@@ -1007,13 +1012,13 @@ pub mod tests {
             std::fs::write(&new, "after").unwrap();
             let mut reader = Some(read_by_another_program(open));
             let mut waits = Vec::new();
-            let replaced = rename_once_free(&new, &path, 6, |pause| {
+            let wait = |pause| {
                 waits.push(pause);
                 if waits.len() == 2 {
                     reader = None;
                 }
-            });
-            replaced.unwrap();
+            };
+            try_again(6, wait, || std::fs::rename(&new, &path)).unwrap();
             // More waits if a real virus scanner looks at it too.
             assert!(waits.starts_with(&[5, 10]), "{waits:?}");
             assert_eq!(std::fs::read(&path).unwrap(), b"after");
@@ -1036,7 +1041,8 @@ pub mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"before");
 
         // What waiting can't help with fails at once.
-        let gone = rename_once_free(&new, &path, 6, |_| panic!("waited for a file that isn't there"));
+        let wait = |_| panic!("waited for a file that isn't there");
+        let gone = try_again(6, wait, || std::fs::rename(&new, &path));
         assert_eq!(gone.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 

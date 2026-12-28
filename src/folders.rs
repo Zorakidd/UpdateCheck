@@ -492,18 +492,18 @@ pub fn relocate(from: &[Place], to: &[Place]) -> io::Result<Option<String>> {
             }
         }
     }
-    take_own_files_along(from, to);
+    let own_files = take_own_files_along(from, to);
     let places = to.iter().map(|place| place.path.display().to_string()).collect::<Vec<_>>().join(", ");
     applog::info("folders", format!("Moved to {places}; {left} files stay at the old place."));
     if let Some(missing) = &missing {
         applog::warning("folders", format!("{missing} wasn't there, so what is on it stays."));
     }
-    Ok(what_to_know(missing.as_deref(), left))
+    Ok(what_to_know(missing.as_deref(), left, own_files))
 }
 
-/// What the user should know about a move that worked, if anything: which drives were `missing`, and how many files
-/// are `left` at the old places.
-fn what_to_know(missing: Option<&str>, left: usize) -> Option<String> {
+/// What the user should know about a move that worked, if anything: which drives were `missing`, how many files are
+/// `left` at the old places, and why the app's `own_files` couldn't come along.
+fn what_to_know(missing: Option<&str>, left: usize, own_files: Option<String>) -> Option<String> {
     let missing =
         missing.map(|drives| format!("What was on {drives} stayed there, as Windows can't reach it right now."));
     let left = match left {
@@ -511,7 +511,7 @@ fn what_to_know(missing: Option<&str>, left: usize) -> Option<String> {
         1 => Some("1 file is still at the old place, as Windows didn't let go of it.".to_owned()),
         _ => Some(format!("{left} files are still at the old place, as Windows didn't let go of them.")),
     };
-    let notes: Vec<String> = [missing, left].into_iter().flatten().collect();
+    let notes: Vec<String> = [missing, left, own_files].into_iter().flatten().collect();
     (!notes.is_empty()).then(|| notes.join(" "))
 }
 
@@ -532,33 +532,47 @@ fn what_stays() -> Vec<PathBuf> {
 }
 
 /// The app looks for its own files in the Downloads folder of the account's own folder first, and then where Downloads
-/// is. If they are at neither place after a move, they are copied to the new one, which it uses from then on.
-fn take_own_files_along(from: &[Place], to: &[Place]) {
+/// is. If they are at neither place after a move, they are copied to the new one, which it uses from then on. Returns
+/// what the user should do if that fails.
+fn take_own_files_along(from: &[Place], to: &[Place]) -> Option<String> {
     let data = state::data_file();
-    let Some(folder) = data.parent() else { return };
+    let folder = data.parent()?;
+    let mut failed = None;
     for (from, to) in from.iter().zip(to) {
         let Ok(inside) = folder.strip_prefix(&from.path) else { continue };
         if home().is_none_or(|home| from.path.starts_with(home)) {
             continue;
         }
         let new = to.path.join(inside);
-        let copied = fs::create_dir_all(&new).and_then(|()| {
-            for entry in fs::read_dir(folder)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file() {
-                    fs::copy(entry.path(), new.join(entry.file_name()))?;
-                }
-            }
-            Ok(())
-        });
-        match copied {
+        match copy_own_files(folder, &new) {
             Ok(()) => {
                 state::go_on_with(&new.join(data.file_name().unwrap_or_default()), &data);
                 applog::begin_again();
             }
-            Err(error) => applog::warning("folders", format!("Couldn't copy the app's own files: {error}")),
+            Err(error) => {
+                applog::warning("folders", format!("Couldn't copy the app's own files: {error}"));
+                failed = Some(format!(
+                    "Update Check couldn't copy its own files from {} to {}. Copy them there yourself, or it starts \
+                     without your checklist and the list of changes next time. ({error})",
+                    folder.display(),
+                    new.display()
+                ));
+            }
         }
     }
+    failed
+}
+
+fn copy_own_files(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            let new = to.join(entry.file_name());
+            state::once_free(6, || fs::copy(entry.path(), &new))?;
+        }
+    }
+    Ok(())
 }
 
 /// A path that Windows takes at any length.
@@ -1266,11 +1280,29 @@ pub mod tests {
         // It looks like one, and the move goes on, so that a broken drive can be left. The user has to hear of it.
         assert!(tree(&long(&gone.path), &[]).unwrap().folders.is_empty());
         let stayed = format!("What was on {drive} stayed there, as Windows can't reach it right now.");
-        assert_eq!(what_to_know(Some(&drive), 0), Some(stayed.clone()));
+        assert_eq!(what_to_know(Some(&drive), 0, None), Some(stayed.clone()));
         let left = "1 file is still at the old place, as Windows didn't let go of it.";
-        assert_eq!(what_to_know(Some(&drive), 1), Some(format!("{stayed} {left}")));
-        assert_eq!(what_to_know(None, 1).as_deref(), Some(left));
-        assert_eq!(what_to_know(None, 0), None);
+        let own = || Some("Copy them.".to_owned());
+        assert_eq!(what_to_know(Some(&drive), 1, own()), Some(format!("{stayed} {left} Copy them.")));
+        assert_eq!(what_to_know(None, 1, None).as_deref(), Some(left));
+        assert_eq!(what_to_know(None, 0, None), None);
+    }
+
+    #[test]
+    fn the_apps_own_files_come_along_once_nobody_has_them_open() {
+        let dir = temp_dir("folders-own");
+        let (old, new) = (dir.join("old"), dir.join("new").join("UpdateCheck"));
+        fill(&old, &[("state.json", "checklist"), ("changes.json", "changes"), (r"inside\other.txt", "stays")]);
+        let open = || OpenOptions::new().read(true).share_mode(0).open(old.join("state.json"));
+        let open = state::once_free(8, open).unwrap();
+        let start = std::time::Instant::now();
+        assert!(copy_own_files(&old, &new).is_err());
+        // It didn't give up at once.
+        assert!(start.elapsed() >= Duration::from_millis(5 + 10 + 20 + 40 + 80));
+        drop(open);
+        copy_own_files(&old, &new).unwrap();
+        assert_eq!(list(&new), ["changes.json", "state.json"]);
+        assert_eq!(read(&new, "state.json"), "checklist");
     }
 
     #[test]

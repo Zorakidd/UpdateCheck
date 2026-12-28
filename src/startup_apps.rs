@@ -480,8 +480,9 @@ mod tests {
         system::create_reg_string(USER, &places.run, "Steam", r#""C:\Steam\steam.exe" -silent"#).unwrap();
         turn_off_in(&places, &["Discord"]).unwrap();
 
-        // Nobody else can read it, but replace it.
-        let locked = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE).open(&places.record).unwrap();
+        // Nobody else can read it, but replace it. A virus scanner may still be looking at it.
+        let lock = || fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE).open(&places.record);
+        let locked = crate::state::once_free(8, lock).unwrap();
         assert!(turn_off_in(&places, &["Steam"]).is_err());
         assert!(turn_on_in(&places).is_err());
         assert_eq!(status_in(&places), status(&["Steam"], &[]));
