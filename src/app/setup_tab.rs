@@ -24,6 +24,8 @@ pub(super) const SETUP: &str = "setup";
 const FRESH_FOR: Duration = Duration::from_secs(5);
 const INSTALL: &str = "Install selected";
 const FILES: &str = "Where your files are saved";
+/// How long a setting is made before the footer says so. Most are made by then, and the text would only flicker.
+const SAID_AFTER: Duration = Duration::from_millis(500);
 /// How long a new refresh rate waits to be kept. As long as Windows waits, for someone who sees nothing anymore.
 const KEEP_WITHIN: Duration = Duration::from_secs(15);
 
@@ -38,6 +40,8 @@ pub(super) struct SetupPage {
     selected: BTreeSet<String>,
     /// A setting being made, which tells every window and may wait a moment for each, or closes Steam first.
     setting: Option<Task<Made>>,
+    /// What it changes and since when, for the footer. The trial of a refresh rate and the folders say it themselves.
+    changing: Option<(&'static str, Instant)>,
     /// The refresh rate `setting` is trying out.
     trial: Option<Trial>,
     /// A look into the user's folders and at the drives, to ask where the files are to be.
@@ -195,6 +199,7 @@ impl App {
             self.dialog_focus_pending = true;
         }
         if let Some(result) = finished(&mut self.setup.setting) {
+            self.setup.changing = None;
             // Nobody answered in time.
             if self.setup.trial.take().is_some() && matches!(self.dialogs.front(), Some(Dialog::KeepRate { .. })) {
                 self.dialogs.pop_front();
@@ -294,6 +299,7 @@ impl App {
         if let Some(tweak) = set {
             let made = move || Made { title: tweak.title().to_owned(), ticks: None, says: None, result: tweak.set() };
             self.setup.setting = Some(Task::spawn(&self.ctx, "setting", made));
+            self.setup.changing = Some((tweak.title(), Instant::now()));
         }
         if let Some((kind, devices, key)) = choose {
             // Starts on the one in use, which is right for most.
@@ -324,6 +330,7 @@ impl App {
             Made { title: device.name, ticks: Some(key), says: None, result }
         };
         self.setup.setting = Some(Task::spawn(&self.ctx, "sound device", made));
+        self.setup.changing = Some(("the default device", Instant::now()));
     }
 
     /// Moves the user's files to the drive picked, or ticks off that they stay where they are.
@@ -365,8 +372,13 @@ impl App {
         let chosen = self.chosen_setup_apps();
         let names: Vec<&str> = chosen.iter().map(|(name, _)| *name).collect();
         let progress = self.winget_progress();
-        let busy = self.winget_setup.as_ref().map(|_| capitalized(&winget_text(progress)));
-        let enabled = busy.is_none() && !chosen.is_empty();
+        let winget = self.winget_setup.as_ref().map(|_| capitalized(&winget_text(progress)));
+        let enabled = winget.is_none() && !chosen.is_empty();
+        let changing = || {
+            let (title, since) = self.setup.changing?;
+            change_note(title, since.elapsed()).map_err(|left| ui.request_repaint_after(left)).ok()
+        };
+        let busy = winget.or_else(changing);
         let (title, text) = install_note(&names, self.registry.winget_missing, busy);
         let id = Id::unique("install-apps");
         if progress.is_some_and(app_installer::Progress::stoppable) {
@@ -575,7 +587,7 @@ fn ticked(apps: &[Offer], selected: &BTreeSet<String>) -> Vec<(&'static str, Str
 }
 
 /// What the footer says about the apps ticked, by their names, and what winget does with them. `winget_missing` is
-/// whether it has to be set up first, and `busy` what to say while that is being done.
+/// whether it has to be set up first, and `busy` what to say instead while that or a setting is being done.
 fn install_note(chosen: &[&str], winget_missing: bool, busy: Option<String>) -> (String, String) {
     let title = match chosen {
         [] => "Nothing selected".to_owned(),
@@ -591,6 +603,14 @@ fn install_note(chosen: &[&str], winget_missing: bool, busy: Option<String>) -> 
         (_, true) => "Sets winget up first, which then installs them one after another, in a window of its own.",
     };
     (title, busy.unwrap_or_else(|| text.to_owned()))
+}
+
+/// What the footer says about a setting that has been in the making this long, or how long it still keeps quiet.
+fn change_note(title: &str, so_far: Duration) -> Result<String, Duration> {
+    match SAID_AFTER.saturating_sub(so_far) {
+        Duration::ZERO => Ok(format!("Changing {title}…")),
+        left => Err(left),
+    }
 }
 
 #[cfg(test)]
@@ -633,5 +653,14 @@ mod tests {
         for chosen in [&["Steam"][..], &[]] {
             assert_eq!(install_note(chosen, true, Some("Getting winget ready".to_owned())).1, "Getting winget ready");
         }
+    }
+
+    #[test]
+    fn the_footer_says_what_is_changed_once_it_takes_longer() {
+        let after = |millis| change_note("Steam", Duration::from_millis(millis));
+        assert_eq!(after(0), Err(SAID_AFTER));
+        assert_eq!(after(499), Err(Duration::from_millis(1)));
+        assert_eq!(after(500), Ok("Changing Steam…".to_owned()));
+        assert_eq!(after(9000), Ok("Changing Steam…".to_owned()));
     }
 }
