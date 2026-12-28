@@ -211,7 +211,12 @@ pub const CATALOG: &[Known] = &[
     app("AppUp.IntelAppUpCatalogueAppWorldwideEdition", "Intel AppUp", "", true),
     // Useful to some: offered, but never picked for you.
     app("Microsoft.BingWeather", "Weather", "", false),
-    app("Microsoft.BingSearch", "Bing Search", "Gives Windows Search its web results.", false),
+    app(
+        "Microsoft.BingSearch",
+        "Bing Search",
+        "Gives search its web results. Where they stay without it, Privacy has a switch for them.",
+        false,
+    ),
     app("Microsoft.GetHelp", "Get Help", "Some troubleshooting links open it.", false),
     app("Clipchamp.Clipchamp", "Clipchamp", "A video editor.", false),
     app("Microsoft.Copilot", "Copilot (Store app)", "Microsoft's AI assistant.", false),
