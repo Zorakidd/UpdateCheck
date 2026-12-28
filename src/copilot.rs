@@ -19,17 +19,20 @@ pub const PACKAGE: &str = "Microsoft.MicrosoftOfficeHub";
 /// What Ignore sets it aside under.
 pub const KEY: &str = "Microsoft Copilot";
 
-/// Its entry among the installed programs.
-const INSTALLED: [&str; 2] = [
+/// Its entry among the installed programs, with its own uninstaller. A Copilot from Microsoft's MSI has none, only the
+/// MSI's.
+const ENTRIES: [&str; 2] = [
     r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft Copilot",
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft Copilot",
 ];
+/// Where its updater keeps the version that is installed, whichever way Copilot came.
+const UPDATER: &str = r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{C50565E9-CCCF-44B4-BA15-5AC5C6569197}";
 /// How long its entry may take to go once its uninstaller has ended.
 const SETTLING: Duration = Duration::from_secs(20);
 /// What its uninstaller ends with once it is gone, and if the last files only go when the PC restarts.
 const GONE: i64 = 19;
 const RESTART: i64 = 29;
-/// What a sandbox pretends: "here" while it is installed.
+/// What a sandbox pretends: "here" while it is installed, and "msi" if it came from Microsoft's MSI.
 const PRETENDED: &str = "copilot";
 
 /// Its own uninstaller, and what that is to be given.
@@ -63,22 +66,46 @@ impl Uninstaller {
 
 /// Whether the program is installed, even if this account no longer has the package.
 pub fn is_installed() -> bool {
-    if sandbox::on() {
-        return sandbox::pretended(PRETENDED).is_some_and(|state| state == "here");
-    }
-    INSTALLED.iter().any(|key| system::reg_key_exists(Hive::LocalMachine, key))
+    has_entry() || is_kept_updated()
 }
 
-/// Its own uninstaller. None if it isn't installed, or if its entry names anything else, which is left to Settings.
+/// Whether it is among the installed programs with its own uninstaller.
+fn has_entry() -> bool {
+    if sandbox::on() {
+        return is_pretended("here");
+    }
+    ENTRIES.iter().any(|key| system::reg_key_exists(Hive::LocalMachine, key))
+}
+
+/// Whether its updater looks after it.
+fn is_kept_updated() -> bool {
+    if sandbox::on() {
+        return is_pretended("msi");
+    }
+    system::reg_string(Hive::LocalMachine, UPDATER, "pv").is_some_and(|version| is_version(&version))
+}
+
+/// Whether an updater's note says that something is installed. Microsoft tells it that way for WebView2, which the same
+/// updater looks after.
+fn is_version(text: &str) -> bool {
+    !matches!(text, "" | "0.0.0.0")
+}
+
+fn is_pretended(state: &str) -> bool {
+    sandbox::pretended(PRETENDED).is_some_and(|pretended| pretended == state)
+}
+
+/// Its own uninstaller. None if it isn't installed, or if it has none or its entry names anything else, which is left to
+/// Settings.
 pub fn uninstaller() -> Option<Uninstaller> {
     if sandbox::on() {
         let program = PathBuf::from("copilot_setup.exe");
-        return is_installed().then(|| Uninstaller { program, arguments: vec!["--uninstall".to_owned()] });
+        return has_entry().then(|| Uninstaller { program, arguments: vec!["--uninstall".to_owned()] });
     }
     let programs = [system::known_folder(&FOLDERID_ProgramFilesX86), Some(system::program_files_dir())];
     let folders: Vec<PathBuf> =
         programs.into_iter().flatten().map(|programs| programs.join(r"Microsoft\Copilot")).collect();
-    INSTALLED.iter().find_map(|key| {
+    ENTRIES.iter().find_map(|key| {
         let command = system::reg_string(Hive::LocalMachine, key, "UninstallString")?;
         Uninstaller::new(&command, &folders).filter(|own| own.program.is_file())
     })
@@ -100,7 +127,7 @@ pub fn pretend_removed() -> i64 {
 
 /// What came of running its uninstaller, from the code that ended with. Without one, `unfinished` says why.
 pub fn outcome(code: Option<i64>, unfinished: &str) -> Outcome {
-    outcome_while(is_installed, code, unfinished, SETTLING)
+    outcome_while(has_entry, code, unfinished, SETTLING)
 }
 
 /// The same, going by whether it is still `installed`. That counts more than the code: the entry goes a moment after
@@ -184,6 +211,12 @@ pub mod tests {
         ] {
             assert_eq!(found(&command), None, "{command}");
         }
+    }
+
+    #[test]
+    fn its_updater_names_a_version_while_it_is_installed() {
+        assert!(is_version("159.0.4402.78"));
+        assert!(!is_version("") && !is_version("0.0.0.0"));
     }
 
     #[test]

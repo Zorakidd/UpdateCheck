@@ -99,13 +99,15 @@ Tried with version 26.218 in December 2026:
 
 - Up to 18: the launcher "Microsoft 365 (Office)". It is recommended for removal.
 - 19 to 99: "Microsoft 365 Copilot", still an app in a package. It is offered like any other.
-- From 100 on: "Copilot", a normal program in `C:\Program Files (x86)\Microsoft\Copilot`, which the package of 0.1 MB only gives its name. winget knows it as `XP9CXNGPPJ97XX`.
+- From 100 on: "Copilot", a normal program in `C:\Program Files (x86)\Microsoft\Copilot`, which the package of 0.1 MB only gives its name. winget knows it as `XP9CXNGPPJ97XX` in the source of the Store, and as `Microsoft.Copilot` in its own.
 
 Tried in December 2026 with version 159 on Windows 11 25H2 and Windows 10 22H2:
 
 - Removing only the package leaves the program (1.7 to 1.8 GB), its service `MicrosoftCopilotElevationService` and its updater. It goes on running until the PC restarts, and nothing in Start opens it any more.
 - The `UninstallString` of its entry `Microsoft Copilot` among the installed programs removes all of it in 2 to 3 seconds, for every account and for new ones, without a window or a question. It has to run as administrator, closes Copilot if it is open, and ends with [19, Chromium's code for success](https://chromium.googlesource.com/chromium/src/+/main/chrome/installer/util/util_constants.h). The entry goes a moment later, so that is what the app goes by.
-- `Microsoft.Copilot` is another app, which comes from the Microsoft Store as a package. It has an entry of its own.
+- The package `Microsoft.Copilot` is another app, which comes from the Microsoft Store. It has an entry of its own.
+
+winget's own `Microsoft.Copilot`, and what [Microsoft gives organizations](https://learn.microsoft.com/en-us/windows/client-management/deploy-unified-copilot-app), is an MSI file with the same program. Windows then [lists it only under the MSI's product code](https://github.com/fleetdm/fleet/pull/60471), without the entry `Microsoft Copilot` and its `UninstallString`. So the app also goes by the version its updater keeps under `EdgeUpdate\Clients\{C50565E9-CCCF-44B4-BA15-5AC5C6569197}`, which goes with the program and stays if only the package was removed. It leaves such a Copilot to Settings and says how.
 
 Microsoft's own policy for removing Copilot isn't used, as policies lock the switches in Settings.
 

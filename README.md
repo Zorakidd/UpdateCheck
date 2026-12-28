@@ -158,6 +158,7 @@ so you see at a glance which steps matter this week.
   Wi-Fi and the Xbox services are never offered.
 - Some programs can only be removed in Windows' Settings, so the tab tells you step by step how:
   - Microsoft Edge (where Windows allows it, in the European Economic Area), and OneDrive while it is in use
+  - Copilot, if it was installed from Microsoft's MSI file, as `winget install Microsoft.Copilot` and organizations do
   - trial software, and what Windows leaves behind, such as PC Health Check
   - programs their makers gave up, such as Flash Player, Silverlight, QuickTime, Skype and old versions of Java
   - programs that come along with other downloads and that Malwarebytes lists as unwanted, such as OneLaunch
