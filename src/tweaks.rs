@@ -271,7 +271,8 @@ const TOPICS: [Topic; 11] = [
         name: "Services packed together",
         gain: "Services run by themselves again, so one that crashes doesn't take others with it.",
         cost: "Some memory, as there are more processes.",
-        settings: &[(SPLIT_THRESHOLD, Right::Unless("dword 3670016", |memory| memory > SPLITS_FROM))],
+        // 0 packs them together as well.
+        settings: &[(SPLIT_THRESHOLD, Right::Unless("dword 3670016", |memory| memory == 0 || memory > SPLITS_FROM))],
     },
     Topic {
         id: "input-queues",
@@ -341,10 +342,10 @@ fn wrong_here() -> Vec<(&'static Topic, Vec<Wrong>)> {
 }
 
 /// Whether it is a number for the services that changes nothing here, as the PC has more memory than that, or too
-/// little even for Windows' own.
+/// little even for Windows' own. With 0 they share a process however much memory there is.
 fn splits_the_same(place: &Place, now: &str, memory: Option<u64>) -> bool {
     let number = now.strip_prefix("dword ").and_then(|number| number.parse::<u64>().ok());
-    let same = |(memory, number)| memory > number || memory <= u64::from(SPLITS_FROM);
+    let same = |(memory, number)| (number != 0 && memory > number) || memory <= u64::from(SPLITS_FROM);
     place.name() == SPLIT_THRESHOLD && memory.map(|bytes| bytes / 1024).zip(number).is_some_and(same)
 }
 
@@ -530,6 +531,7 @@ mod tests {
             (share, "dword 30", "media"),
             (share, "dword 100", "media"),
             (services, "dword 67108864", "service-groups"),
+            (services, "dword 0", "service-groups"),
             (mouse, "dword 20", "input-queues"),
             (keyboard, "dword 99", "input-queues"),
         ] {
@@ -546,7 +548,8 @@ mod tests {
         };
         // The 32 GB built in, of which Windows can use a little less.
         assert!(!same(33_554_432, 31.8) && same(33_554_432, 63.8) && same(8_388_608, 31.8));
-        assert!(same(33_554_432, 3.4), "too little memory either way");
+        assert!(!same(0, 31.8), "never by themselves");
+        assert!(same(33_554_432, 3.4) && same(0, 3.4), "too little memory either way");
         assert!(!splits_the_same(&threshold, "dword 8388608", None), "nothing known about the memory");
         let other =
             Place::from_name(r"SYSTEM\CurrentControlSet\Services\mouclass\Parameters\MouseDataQueueSize").unwrap();
