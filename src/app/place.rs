@@ -27,6 +27,9 @@ pub(super) struct Opening {
 const WIDTH: f32 = 460.0;
 const HEIGHT: f32 = 400.0;
 
+/// How narrow a page may get by Ctrl and Plus. It still works then, only with more lines.
+const ENLARGED_WIDTH: f32 = 320.0;
+
 impl Opening {
     /// With text this much larger than usual, on a screen with this much room. On a small one the window is lower, as
     /// the footer with its buttons would be behind the taskbar, and it is enlarged no further than it fits.
@@ -50,7 +53,7 @@ impl Opening {
 
     /// The zoom with what Ctrl and Plus added, as far as a window of this size still has room for the pages.
     pub(super) fn zoom_with(&self, enlarged: f32, [width, height]: [f32; 2]) -> f32 {
-        (self.zoom * enlarged).min((width / WIDTH).min(height / HEIGHT).max(self.zoom))
+        (self.zoom * enlarged).min((width / ENLARGED_WIDTH).min(height / HEIGHT).max(self.zoom))
     }
 }
 
@@ -207,12 +210,12 @@ mod tests {
             Opening::of(text, Some([1920.0, 1040.0])).zoom_with(enlarged, size)
         };
         assert_eq!(zoom(1.0, 1.0, [560.0, 700.0]), 1.0);
-        assert_eq!(zoom(1.0, 1.2, [560.0, 700.0]), 1.2);
+        assert_eq!(zoom(1.0, 1.7, [560.0, 700.0]), 1.7);
         assert_eq!(zoom(1.0, 0.8, [460.0, 520.0]), 0.8);
         // Too far for the width, and for the height.
-        assert_eq!(zoom(1.0, 5.0, [690.0, 1000.0]), 1.5);
+        assert_eq!(zoom(1.0, 5.0, [480.0, 1000.0]), 1.5);
         assert_eq!(zoom(1.0, 5.0, [1840.0, 800.0]), 2.0);
-        assert_eq!(zoom(1.5, 5.0, [920.0, 1000.0]), 2.0);
+        assert_eq!(zoom(1.5, 5.0, [640.0, 1000.0]), 2.0);
         // Never less than Windows' text size asks for.
         assert_eq!(zoom(1.5, 1.2, [460.0, 520.0]), 1.5);
     }

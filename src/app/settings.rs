@@ -525,28 +525,43 @@ impl App {
     }
 }
 
-/// The day and the time of the reminder, each to pick from a list.
+/// The room it takes to have the reminder's day and time side by side.
+const SIDE_BY_SIDE: f32 = 330.0;
+
+/// The day and the time of the reminder, each to pick from a list, one below the other on a narrow page.
 fn schedule(ui: &mut Ui, weekday: &mut u32, hour: &mut u32) {
-    let p = ui::palette(ui.ctx());
-    ui.horizontal(|ui| {
-        let day = ui.label(RichText::new("Day").font(ui::regular(13.0)).color(p.muted));
+    let muted = ui::palette(ui.ctx()).muted;
+    let label = |ui: &mut Ui, text| ui.label(RichText::new(text).font(ui::regular(13.0)).color(muted)).id;
+    let mut day = |ui: &mut Ui| {
+        let label = label(ui, "Day");
         let picked = state::WEEKDAYS[*weekday as usize];
         let days = ComboBox::from_id_salt("weekday").width(140.0).selected_text(picked).show_ui(ui, |ui| {
             for (index, name) in state::WEEKDAYS.iter().enumerate() {
                 ui::keep_in_view(&ui.selectable_value(weekday, index as u32, *name));
             }
         });
-        ui::keep_in_view(&days.response.labelled_by(day.id));
-        ui.add_space(16.0);
-        let time = ui.label(RichText::new("Time").font(ui::regular(13.0)).color(p.muted));
+        ui::keep_in_view(&days.response.labelled_by(label));
+    };
+    let mut time = |ui: &mut Ui| {
+        let label = label(ui, "Time");
         let picked = format!("{hour:02}:00");
         let hours = ComboBox::from_id_salt("hour").width(90.0).selected_text(picked).show_ui(ui, |ui| {
             for option in 0..24 {
                 ui::keep_in_view(&ui.selectable_value(hour, option, format!("{option:02}:00")));
             }
         });
-        ui::keep_in_view(&hours.response.labelled_by(time.id));
-    });
+        ui::keep_in_view(&hours.response.labelled_by(label));
+    };
+    if ui.available_width() < SIDE_BY_SIDE {
+        ui.horizontal(day);
+        ui.horizontal(time);
+    } else {
+        ui.horizontal(|ui| {
+            day(ui);
+            ui.add_space(16.0);
+            time(ui);
+        });
+    }
 }
 
 /// What came of a tool, under its row.
@@ -592,6 +607,25 @@ mod tests {
             assert_eq!(focused.interact_rect, focused.rect, "cut off");
         }
         assert!(egui::Popup::is_any_open(&ctx));
+    }
+
+    #[test]
+    fn day_and_time_fit_a_narrow_page() {
+        let ctx = egui::Context::default();
+        ui::install(&ctx);
+        let size = |width: f32| {
+            let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 400.0));
+            let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+            let mut size = vec2(0.0, 0.0);
+            let mut output =
+                ctx.run_ui(input, |ui| size = ui.scope(|ui| schedule(ui, &mut 2, &mut 9)).response.rect.size());
+            output.textures_delta.clear();
+            size
+        };
+        let (wide, narrow) = (size(SIDE_BY_SIDE), size(200.0));
+        assert!(wide.x <= SIDE_BY_SIDE, "{wide}");
+        assert!(narrow.x <= 200.0, "{narrow}");
+        assert!(narrow.y > wide.y * 1.5, "{narrow} below each other, {wide} side by side");
     }
 
     #[test]
