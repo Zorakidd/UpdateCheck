@@ -103,7 +103,7 @@ Desktop programs, found by the start of their name. The name has to go on with a
 - On [Malwarebytes' list](https://www.malwarebytes.com/blog/detection/pup) of potentially unwanted programs: OneLaunch, Wave Browser, Web Companion, Segurazo, ByteFence, Reimage, Restoro, MyPC Backup, PC Accelerate Pro, PC Optimizer Pro, DriverUpdate and WinZip Driver Updater.
 - What PC makers add: Lenovo Now, Acer Jumpstart, HP Documentation and similar.
 - CyberLink and WPS Office.
-- Windows PC Health Check, which came with KB5005463 on Windows 10.
+- Windows PC Health Check, which came with KB5005463 on Windows 10. On Windows 10 it isn't listed, as it still has something to say there.
 - Teams Machine-Wide Installer, which puts the retired classic Teams back for everyone who signs in.
 
 ### Windows ads (one entry in the Apps tab)

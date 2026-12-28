@@ -1543,7 +1543,7 @@ const PROGRAMS: &[(&str, &str)] = &[
     ("Acer Product Registration", ""),
     ("HP Documentation", ONLY_MANUALS),
     // What Windows leaves behind.
-    ("Windows PC Health Check", "It only checks whether the PC can run Windows 11."),
+    (HEALTH_CHECK, "It only checks whether the PC can run Windows 11."),
     ("Windows 10 Update Assistant", ONLY_UPGRADES),
     ("Windows 11 Installation Assistant", ONLY_UPGRADES),
     ("Teams Machine-Wide Installer", "It puts the retired classic Teams back for everyone who signs in."),
@@ -1594,11 +1594,15 @@ fn without_scanner(defender: Option<Start>) -> (&'static str, bool) {
     }
 }
 
+const HEALTH_CHECK: &str = "Windows PC Health Check";
+
 /// Why an installed program is hardly needed, if it is one of those. The name has to go on with a new word, so
-/// that a program whose name only begins with the same letters isn't meant.
-fn program_note(name: &str) -> Option<&'static str> {
+/// that a program whose name only begins with the same letters isn't meant. On Windows 10, the check for Windows 11
+/// is still of use.
+fn program_note(name: &str, windows_10: bool) -> Option<&'static str> {
     PROGRAMS
         .iter()
+        .filter(|(start, _)| !windows_10 || *start != HEALTH_CHECK)
         .find(|(start, _)| {
             name.get(..start.len()).is_some_and(|begin| begin.eq_ignore_ascii_case(start))
                 && !name[start.len()..].starts_with(char::is_alphanumeric)
@@ -1678,7 +1682,7 @@ pub fn guides() -> Vec<Guide> {
         });
     }
     for name in installed_names() {
-        if let Some(mut note) = program_note(&name) {
+        if let Some(mut note) = program_note(&name, windows_10) {
             if note == DEFENDER_AGAIN {
                 (note, _) = without_scanner(services::start_of("WinDefend"));
             }
@@ -1829,8 +1833,11 @@ mod tests {
             ("OneLaunch", UNWANTED),
             ("DriverUpdate", UNWANTED),
         ] {
-            assert_eq!(program_note(name), Some(note), "{name}");
+            assert_eq!(program_note(name, false), Some(note), "{name}");
+            assert_eq!(program_note(name, true), Some(note), "{name} on Windows 10");
         }
+        assert!(program_note(HEALTH_CHECK, false).is_some());
+        assert_eq!(program_note(HEALTH_CHECK, true), None);
     }
 
     #[test]
@@ -1852,7 +1859,7 @@ mod tests {
             "Java 7",
             "",
         ] {
-            assert_eq!(program_note(name), None, "{name}");
+            assert_eq!(program_note(name, false), None, "{name}");
         }
     }
 
