@@ -350,7 +350,8 @@ fn open_to_query(process_id: u32) -> Option<OwnedHandle> {
     (!process.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(process) })
 }
 
-/// Whether the process `first` started before `second`, as far as both can be asked.
+/// Whether the process `first` started before `second`. One that can't be asked although `second` can isn't of
+/// this account, as parts of Windows aren't, so `second` hasn't started it either.
 fn started_before(first: u32, second: u32) -> bool {
     let started = |process_id: u32| {
         let process = open_to_query(process_id)?;
@@ -360,7 +361,10 @@ fn started_before(first: u32, second: u32) -> bool {
         let ok = unsafe { GetProcessTimes(process.as_raw_handle(), created, ended, kernel, user) } != 0;
         ok.then_some((created.dwHighDateTime, created.dwLowDateTime))
     };
-    matches!((started(first), started(second)), (Some(first), Some(second)) if first < second)
+    match (started(first), started(second)) {
+        (Some(first), Some(second)) => first < second,
+        (first, second) => first.is_none() && second.is_some(),
+    }
 }
 
 /// The code a process ended with, or 259 (STILL_ACTIVE) while it runs.
@@ -1699,6 +1703,8 @@ mod tests {
         let mut programs = Programs::of(console.id());
         // This test was there before the console, whatever the list says of its parent.
         assert_eq!(programs.follow(vec![own], false), (false, false));
+        // Nor is Windows' own process any of the console's, which only an administrator can ask.
+        assert_eq!(programs.follow(vec![4], false), (false, false));
         assert_eq!(programs.follow(vec![one.id(), own], false), (true, false));
         assert_eq!(programs.follow(vec![one.id(), two.id()], false), (true, false));
         one.kill().unwrap();
