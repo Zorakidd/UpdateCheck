@@ -416,7 +416,8 @@ impl App {
             note: copilot::NOTE.to_owned(),
             recommended: false,
             package: copilot::KEY.to_owned(),
-            merged: Vec::new(),
+            // Which it was before it became a program, and may have been set aside under.
+            merged: vec![copilot::PACKAGE.to_owned()],
             spare: false,
             removal: Removal::Copilot,
         }
@@ -1324,7 +1325,13 @@ impl WholePc {
         if let Some((title, detail, lasting)) = gone_from_new_accounts(gone, no_store) {
             changes::journal().note(&title, &detail, &lasting);
         }
-        if matches!(done.copilot, Some(Outcome::Removed | Outcome::RemovedAtRestart)) {
+        let has_gone = |outcome: &Outcome| match outcome {
+            Outcome::Removed | Outcome::RemovedAtRestart => true,
+            // Only files of it are left.
+            Outcome::NotRemoved(_) => !copilot::is_installed(),
+            _ => false,
+        };
+        if done.copilot.as_ref().is_some_and(has_gone) {
             copilot::note(no_store);
         }
         WholePc {
@@ -1745,7 +1752,7 @@ pub fn guides() -> Vec<Guide> {
             note: "Files that are only online then aren't on this PC, but they stay safe on onedrive.com.",
         });
     }
-    if copilot::is_installed() && copilot::uninstaller().is_none() {
+    if copilot::is_installed() && copilot::is_listed() && copilot::uninstaller().is_none() {
         guides.push(Guide {
             name: copilot::NAME.to_owned(),
             steps: steps(copilot::NAME, windows_10),
@@ -2375,6 +2382,18 @@ mod tests {
         let listed = [("Microsoft.WindowsAlarms", "Clock"), ("Microsoft OneDrive", "Microsoft OneDrive")];
         assert_eq!(scan.ignored(&ignored), listed.map(|(key, name)| (vec![key.to_owned()], name.to_owned())));
         assert_eq!(scan.without(&BTreeSet::new()), scan);
+    }
+
+    /// The Store turns the package into the program on its own.
+    #[test]
+    fn copilot_stays_ignored_once_it_is_a_program() {
+        let mut ignored = BTreeSet::from([copilot::PACKAGE.to_owned()]);
+        let scan = Scan { apps: vec![App::copilot()], ..Scan::default() };
+        assert!(scan.without(&ignored).apps.is_empty());
+        for key in scan.ignored(&ignored).into_iter().flat_map(|(keys, _)| keys) {
+            ignored.remove(&key);
+        }
+        assert_eq!(scan.without(&ignored).apps, [App::copilot()]);
     }
 
     #[test]

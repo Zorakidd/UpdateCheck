@@ -117,8 +117,28 @@ fn folders() -> Vec<PathBuf> {
     programs.into_iter().flatten().map(|programs| programs.join(r"Microsoft\Copilot")).collect()
 }
 
+/// The folder some of its program is still in, although it is no longer installed.
+fn left_in() -> Option<PathBuf> {
+    if sandbox::on() {
+        return None;
+    }
+    let has_version = |folder: &PathBuf| {
+        std::fs::read_dir(folder.join("Application"))
+            .is_ok_and(|entries| entries.flatten().any(|entry| entry.file_name().to_str().is_some_and(is_version)))
+    };
+    folders().into_iter().find(has_version)
+}
+
+/// Whether it is in Settings > Apps, where it could be removed too.
+pub fn is_listed() -> bool {
+    has_entry() || is_listed_by_msi()
+}
+
 /// Whether Windows Installer lists it, under a code of its own, and so is what removes it.
 fn is_listed_by_msi() -> bool {
+    if sandbox::on() {
+        return is_pretended("msi");
+    }
     LISTS.iter().any(|list| {
         system::reg_subkeys(Hive::LocalMachine, list).iter().filter(|code| code.starts_with('{')).any(|code| {
             system::reg_string(Hive::LocalMachine, &format!(r"{list}\{code}"), "DisplayName")
@@ -151,10 +171,11 @@ pub fn uninstaller() -> Option<Uninstaller> {
 
 /// What to say when there turns out to be no uninstaller to run.
 pub fn without_uninstaller() -> Outcome {
-    match is_installed() {
-        true => Outcome::NotRemoved("Its own uninstaller is missing. Try Settings > Apps.".to_owned()),
-        false => Outcome::AlreadyGone,
+    if !is_installed() {
+        return Outcome::AlreadyGone;
     }
+    let elsewhere = if is_listed() { " Try Settings > Apps." } else { "" };
+    Outcome::NotRemoved(format!("Its own uninstaller is missing.{elsewhere}"))
 }
 
 /// In a sandbox, takes it off the installed programs. Returns what its uninstaller would end with.
@@ -165,12 +186,19 @@ pub fn pretend_removed() -> i64 {
 
 /// What came of running its uninstaller, from the code that ended with. Without one, `unfinished` says why.
 pub fn outcome(code: Option<i64>, unfinished: &str) -> Outcome {
-    outcome_while(is_installed, code, unfinished, SETTLING)
+    outcome_while(is_installed, left_in, is_listed, code, unfinished, SETTLING)
 }
 
 /// The same, going by whether it is still `installed`. That counts more than the code: the entry goes a moment after
-/// the uninstaller has ended.
-fn outcome_while(installed: impl Fn() -> bool, code: Option<i64>, unfinished: &str, settling: Duration) -> Outcome {
+/// the uninstaller has ended. The code counts for what it is `left_in`, as nothing else then leads there anymore.
+fn outcome_while(
+    installed: impl Fn() -> bool,
+    left_in: impl Fn() -> Option<PathBuf>,
+    listed: impl Fn() -> bool,
+    code: Option<i64>,
+    unfinished: &str,
+    settling: Duration,
+) -> Outcome {
     if code == Some(RESTART) {
         return Outcome::RemovedAtRestart;
     }
@@ -179,14 +207,21 @@ fn outcome_while(installed: impl Fn() -> bool, code: Option<i64>, unfinished: &s
         let Some(code) = code else { return Outcome::NotRemoved(unfinished.to_owned()) };
         if Instant::now() >= until {
             applog::warning("copilot", format!("Still installed after its uninstaller ended with {code}"));
-            return Outcome::NotRemoved(
-                "Copilot's own uninstaller didn't finish. Try it again, or remove Copilot in Settings > Apps."
-                    .to_owned(),
-            );
+            let next = match listed() {
+                true => "Try it again, or remove Copilot in Settings > Apps.",
+                false => "Restart the PC, then try it again.",
+            };
+            return Outcome::NotRemoved(format!("Copilot's own uninstaller didn't finish. {next}"));
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    Outcome::Removed
+    let Some(code) = code.filter(|code| *code != GONE) else { return Outcome::Removed };
+    let Some(folder) = left_in() else { return Outcome::Removed };
+    applog::warning("copilot", format!("Left files in {} as its uninstaller ended with {code}", folder.display()));
+    Outcome::NotRemoved(format!(
+        "Part of it was removed. Some of its files were still in use. Restart the PC, then delete {}.",
+        folder.display()
+    ))
 }
 
 /// Notes in the list of changes that it is gone, which nothing there brings back.
@@ -280,17 +315,35 @@ pub mod tests {
             let left = Cell::new(looks);
             move || left.replace(left.get().saturating_sub(1)) > 0
         };
-        assert_eq!(outcome_while(after(0), Some(GONE), "", soon), Outcome::Removed);
+        let outcome = |looks: u32, left: Option<&str>, listed: bool, code: Option<i64>| {
+            let left = left.map(PathBuf::from);
+            outcome_while(after(looks), || left.clone(), || listed, code, "Windows stopped.", soon)
+        };
+        let folder = Some(r"C:\Program Files\Microsoft\Copilot");
+        // Files don't count once it says it is gone: it deletes itself last.
+        assert_eq!(outcome(0, folder, true, Some(GONE)), Outcome::Removed);
         // The entry goes a moment later.
-        assert_eq!(outcome_while(after(2), Some(GONE), "", soon), Outcome::Removed);
-        assert_eq!(outcome_while(|| true, Some(RESTART), "", soon), Outcome::RemovedAtRestart);
+        assert_eq!(outcome(2, None, true, Some(GONE)), Outcome::Removed);
+        assert_eq!(outcome(u32::MAX, folder, true, Some(RESTART)), Outcome::RemovedAtRestart);
         // Gone, although Windows stopped the script before it could say so.
-        assert_eq!(outcome_while(after(0), None, "Windows stopped.", soon), Outcome::Removed);
-        assert_eq!(
-            outcome_while(|| true, None, "Windows stopped.", soon),
-            Outcome::NotRemoved("Windows stopped.".to_owned())
-        );
-        let Outcome::NotRemoved(reason) = outcome_while(|| true, Some(20), "", soon) else { panic!() };
-        assert!(reason.starts_with("Copilot's own uninstaller didn't finish."), "{reason}");
+        assert_eq!(outcome(0, None, true, None), Outcome::Removed);
+        assert_eq!(outcome(0, None, true, Some(20)), Outcome::Removed);
+        for (looks, left, listed, code, expected) in [
+            (u32::MAX, folder, true, None, "Windows stopped."),
+            (u32::MAX, folder, true, Some(20), "or remove Copilot in Settings > Apps."),
+            // Settings wouldn't have it.
+            (u32::MAX, folder, false, Some(20), "Restart the PC, then try it again."),
+            (0, folder, false, Some(20), r"then delete C:\Program Files\Microsoft\Copilot."),
+        ] {
+            let Outcome::NotRemoved(reason) = outcome(looks, left, listed, code) else { panic!("{expected}") };
+            assert!(reason.ends_with(expected), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_program_left_behind_is_told_by_its_version() {
+        for (name, is_one) in [("159.0.4402.55", true), ("SetupMetrics", false), ("copilotapp.exe", false)] {
+            assert_eq!(is_version(name), is_one, "{name}");
+        }
     }
 }
