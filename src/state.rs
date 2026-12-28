@@ -165,6 +165,9 @@ pub struct State {
     pub setup_done: BTreeSet<String>,
     /// The notices shown only once that the user has seen, by key.
     pub notices_seen: BTreeSet<String>,
+    /// What the damaged checklist this one began in place of is called now, until the window has said so. Saved, as a
+    /// background check may be the one to find it.
+    pub damaged: Option<String>,
 }
 
 impl Default for State {
@@ -188,6 +191,7 @@ impl Default for State {
             winget_skipped: BTreeSet::new(),
             setup_done: BTreeSet::new(),
             notices_seen: BTreeSet::new(),
+            damaged: None,
         }
     }
 }
@@ -401,7 +405,7 @@ impl State {
         for (id, day) in &self.last_done {
             last_done.insert(id.clone(), Value::String(day.to_string()));
         }
-        json!({
+        let mut data = json!({
             "steps": steps,
             "settings": {
                 "weekday": self.settings.weekday,
@@ -425,7 +429,11 @@ impl State {
             "winget_skipped": self.winget_skipped.iter().collect::<Vec<_>>(),
             "setup_done": self.setup_done.iter().collect::<Vec<_>>(),
             "notices_seen": self.notices_seen.iter().collect::<Vec<_>>(),
-        })
+        });
+        if let Some(kept) = &self.damaged {
+            data["damaged"] = json!(kept);
+        }
+        data
     }
 
     /// Read a saved checklist. Whatever is missing or doesn't make sense falls back to its default, so one odd
@@ -524,6 +532,7 @@ impl State {
             winget_skipped: strings("winget_skipped").unwrap_or_default().into_iter().collect(),
             setup_done: strings("setup_done").unwrap_or_default().into_iter().collect(),
             notices_seen: strings("notices_seen").unwrap_or_default().into_iter().collect(),
+            damaged: data.get("damaged").and_then(Value::as_str).map(str::to_owned),
         };
         state.add_new_default_steps();
         state
@@ -588,26 +597,43 @@ fn default_file(profile: Option<&Path>, downloads: impl FnOnce() -> Option<PathB
 }
 
 /// The checklist saved at `path`, or the default one if there is none. A file that can't be read as a
-/// checklist is kept beside it as state.json.bak. Any other error, such as a file locked by another program,
-/// is returned, so a checklist that is there is never overwritten with the default one.
+/// checklist is kept beside it, as state.json.bak if that is free. Any other error, such as a file locked by another
+/// program, is returned, so a checklist that is there is never overwritten with the default one.
 pub fn load(path: &Path) -> io::Result<State> {
+    if let Some(state) = read(path)? {
+        return Ok(state);
+    }
+    let backup = free_backup(path);
+    std::fs::rename(path, &backup)?;
+    applog::warning("state", format!("The checklist was damaged. It is kept as {}", backup.display()));
+    Ok(State { damaged: Some(file_name(&backup)), ..State::default() })
+}
+
+/// The checklist saved at `path`, or the default one if there is none. None if the file can't be read as a
+/// checklist, which is left as it is.
+pub fn read(path: &Path) -> io::Result<Option<State>> {
     let text = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(State::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(State::default())),
         Err(error) => return Err(error),
     };
     let parsed = std::str::from_utf8(text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(text).ok());
-    match parsed {
-        Some(Value::Object(data)) => Ok(State::from_json(&data)),
-        _ => {
-            let backup = path.with_file_name(format!("{}.bak", file_name(path)));
-            std::fs::rename(path, &backup)?;
-            applog::warning("state", format!("The checklist was damaged. It is kept as {}", backup.display()));
-            Ok(State::default())
-        }
-    }
+    Ok(match parsed {
+        Some(Value::Object(data)) => Some(State::from_json(&data)),
+        _ => None,
+    })
+}
+
+/// Where a damaged file is kept: beside the new one, under the first name not taken. One kept earlier may be the only
+/// way back for what was in it.
+pub fn free_backup(path: &Path) -> PathBuf {
+    let kept = |count: u32| match count {
+        1 => path.with_file_name(format!("{}.bak", file_name(path))),
+        _ => path.with_file_name(format!("{}.bak{count}", file_name(path))),
+    };
+    (1..).map(kept).find(|path| !path.exists()).unwrap_or_else(|| kept(1))
 }
 
 /// Saves the checklist as `save_json` does.
@@ -998,9 +1024,17 @@ pub mod tests {
     fn unreadable_file_is_backed_up() {
         let dir = temp_dir("unreadable");
         let path = dir.join("state.json");
-        std::fs::write(&path, "{not json").unwrap();
-        assert_eq!(load(&path).unwrap(), State::default());
+        for (damaged, kept) in [("{not json", "state.json.bak"), ("{other", "state.json.bak2")] {
+            std::fs::write(&path, damaged).unwrap();
+            assert_eq!(read(&path).unwrap(), None);
+            let state = load(&path).unwrap();
+            assert_eq!(state, State { damaged: Some(kept.to_owned()), ..State::default() });
+            // Whoever opens the window next still learns of it.
+            save(&state, &path).unwrap();
+            assert_eq!(load(&path).unwrap(), state);
+        }
         assert_eq!(std::fs::read_to_string(dir.join("state.json.bak")).unwrap(), "{not json");
+        assert_eq!(std::fs::read_to_string(dir.join("state.json.bak2")).unwrap(), "{other");
     }
 
     #[test]

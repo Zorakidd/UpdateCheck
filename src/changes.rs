@@ -444,12 +444,7 @@ impl Journal {
     /// Begins a new list in place of a damaged one, which is kept beside it for whoever can read more from it. The
     /// new one says so, as what was on the old one can't be undone here anymore.
     fn start_again(&self) -> io::Result<Saved> {
-        let kept = |count: u32| match count {
-            1 => self.0.with_extension("json.bak"),
-            _ => self.0.with_extension(format!("json.bak{count}")),
-        };
-        // One kept earlier may be the only way back for what was on it.
-        let kept = (1..).map(kept).find(|path| !path.exists()).unwrap_or_else(|| kept(1));
+        let kept = state::free_backup(&self.0);
         let name = kept.file_name().unwrap_or_default().to_string_lossy();
         let note = Change {
             id: 1,

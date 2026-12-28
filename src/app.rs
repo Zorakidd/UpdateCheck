@@ -727,6 +727,12 @@ impl App {
         if app.apps_shown() {
             app.start_scan();
         }
+        if let Some(kept) = app.state.damaged.take() {
+            let folder = app.path.parent().unwrap_or(&app.path).display();
+            let text = format!("The file with your steps and settings was damaged and is kept as {kept} in {folder}.");
+            app.message("Your checklist starts new", text);
+            app.save();
+        }
         if let Some(ended) = support::ended(state::local_now().date_naive())
             && !app.state.notices_seen.contains(&ended.key())
         {

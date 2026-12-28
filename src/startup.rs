@@ -187,10 +187,13 @@ pub fn prepare(host: &mut impl Host, path: &Path, now: &Now, check_only: bool, f
         if !check_only {
             return Ok(if host.focus_window() { Start::Done } else { Start::NoWindow });
         }
-        // The open window saves its own checklist, so it is only read here, to see whether a reminder is due.
-        let due = load(path).is_ok_and(|mut state| {
-            state.roll_over(now);
-            state.settings.autostart != Some(false) && state.should_remind(now)
+        // The open window saves its own checklist, so it is only read here, to see whether a reminder is due. That
+        // goes for a damaged one too, which the window still has whole.
+        let due = patiently(state::read, path).is_ok_and(|state| {
+            state.is_some_and(|mut state| {
+                state.roll_over(now);
+                state.settings.autostart != Some(false) && state.should_remind(now)
+            })
         });
         if due && !host.user_is_busy() {
             host.focus_window();
@@ -211,7 +214,7 @@ pub fn prepare(host: &mut impl Host, path: &Path, now: &Now, check_only: bool, f
         return Ok(Start::Restart);
     }
 
-    let mut state = load(path)?;
+    let mut state = patiently(state::load, path)?;
     // Nothing is registered before the first start has asked.
     if let Some(enabled) = state.settings.autostart.filter(|_| host.release()) {
         host.sync_autostart(enabled, state.settings.hour, !check_only);
@@ -236,14 +239,14 @@ pub fn prepare(host: &mut impl Host, path: &Path, now: &Now, check_only: bool, f
 
 /// The checklist, read again after a moment if another program has the file open, as a virus scanner or a
 /// backup does for a moment.
-fn load(path: &Path) -> io::Result<State> {
+fn patiently<T>(load: fn(&Path) -> io::Result<T>, path: &Path) -> io::Result<T> {
     for _ in 0..3 {
-        match state::load(path) {
+        match load(path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(150)),
             result => return result,
         }
     }
-    state::load(path)
+    load(path)
 }
 
 /// Saved where it can be. A checklist that can't be saved now is saved by the window once something changes,
@@ -495,5 +498,24 @@ mod tests {
         // The second copy changes nothing, nor does it register anything.
         assert!(host.registered.is_empty());
         assert_eq!(host.asked, 0);
+        // Not even a damaged checklist, which the open window replaces with its own.
+        std::fs::write(&path, "{").unwrap();
+        prepare(&mut host, &path, &midweek(), true, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+        assert_eq!(host.focused, 2);
+    }
+
+    #[test]
+    fn a_damaged_checklist_a_silent_check_finds_is_kept_and_told_later() {
+        let dir = temp_dir("damaged");
+        let path = dir.join("state.json");
+        std::fs::write(&path, "{").unwrap();
+        let mut host = Fake { busy: true, ..Fake::default() };
+        assert!(matches!(prepare(&mut host, &path, &midweek(), true, true).unwrap(), Start::Done));
+        assert_eq!(std::fs::read_to_string(dir.join("state.json.bak")).unwrap(), "{");
+        let Start::Window { state, .. } = prepare(&mut host, &path, &midweek(), false, true).unwrap() else {
+            panic!("the window opens")
+        };
+        assert_eq!(state.damaged.as_deref(), Some("state.json.bak"));
     }
 }

@@ -389,7 +389,8 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `removed-apps.log` (what the Apps tab removed), `startup-apps.txt` (the startup apps it turned off),
   `last-checked.txt` (when the app last asked GitHub for a new version) and `last-update.txt` (the version installed
   last, so that none is installed twice). The logs are kept to about 1 MB and 256 KB, with the previous log beside each
-  as `.log.1`. A checklist or list of changes that is damaged is kept beside the new one as `.bak`.
+  as `.log.1`. A checklist or list of changes that is damaged is kept beside the new one as `.bak`, or as `.bak2` and
+  so on if there is one already, and the app says so.
 - **Free up space.** Deletes for good, after a question, and only in these folders: what nothing has created, changed
   or, where Windows keeps track of that, opened in the account's temp folder for a day, what hasn't changed for a week
   in `%LOCALAPPDATA%\CrashDumps`, `%APPDATA%\Code\Crashpad\reports` and `%APPDATA%\Code\CachedExtensionVSIXs`, and,
