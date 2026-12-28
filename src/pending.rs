@@ -292,7 +292,8 @@ fn in_its_time(slow: &AtomicBool, run: impl FnOnce(Duration) -> io::Result<Outpu
 
 /// How many packages winget can upgrade and which, or None if its answer couldn't be read.
 pub fn winget_upgrades() -> Result<Option<Found>, String> {
-    let winget = system::winget().ok_or_else(|| "winget isn't installed".to_owned())?;
+    // The checklist says so itself, and the log needn't say it again at every look.
+    let Some(winget) = system::winget() else { return Ok(None) };
     let run = |args: &[&str]| in_its_time(&WINGET_IS_SLOW, |timeout| system::run_hidden(&winget, args, timeout));
     let output = list_upgrades(run).map_err(|error| format!("winget couldn't be run: {error}"))?;
     let text = String::from_utf8_lossy(&output.stdout);
