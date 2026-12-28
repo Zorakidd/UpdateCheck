@@ -246,14 +246,25 @@ fn columns(line: &str, from: usize, to: usize) -> String {
 /// What winget ends with where nobody has agreed to the Store's terms yet, as on a new account.
 const TERMS_NOT_AGREED_TO: i32 = 0x8A15_0046_u32 as i32;
 
+/// What winget ends with where it doesn't know an option, or can't make sense of what it is asked.
+const NOT_UNDERSTOOD: i32 = 0x8A15_0002_u32 as i32;
+
+/// What it ends with where it asks something and gets no answer, as it gets no input here.
+const NO_ANSWER: i32 = 0x8A15_0042_u32 as i32;
+
 /// Has winget list what it can upgrade. It looks in the Store as well, and lists nothing at all until someone has agreed
 /// to the Store's terms. That is up to the user, so until then only winget's own source is asked, which has no terms.
 fn list_upgrades(run: impl Fn(&[&str]) -> io::Result<Output>) -> io::Result<Output> {
-    let output = run(&["upgrade", "--disable-interactivity"])?;
-    if output.code != Some(TERMS_NOT_AGREED_TO) {
+    let ask = |args: &[&str]| {
+        let output = run(&[args, &["--disable-interactivity"]].concat())?;
+        // Before version 1.4 winget has no such option. It asks for the terms then, but doesn't wait for an answer.
+        if output.code == Some(NOT_UNDERSTOOD) { run(args) } else { Ok(output) }
+    };
+    let output = ask(&["upgrade"])?;
+    if !matches!(output.code, Some(TERMS_NOT_AGREED_TO | NO_ANSWER)) {
         return Ok(output);
     }
-    run(&["upgrade", "--source", "winget", "--disable-interactivity"])
+    ask(&["upgrade", "--source", "winget"])
 }
 
 /// How many packages winget can upgrade and which, or None if its answer couldn't be read.
@@ -970,6 +981,39 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         assert_eq!(asked(TERMS_NOT_AGREED_TO), (vec![all.to_owned(), own.to_owned()], Some(0)));
         for code in [0, 0x8A15_0012_u32 as i32] {
             assert_eq!(asked(code), (vec![all.to_owned()], Some(code)));
+        }
+    }
+
+    #[test]
+    fn a_winget_from_before_the_option_is_asked_without_it() {
+        // What an old winget is asked, and what it ends with, where the Store's terms are agreed to and where not.
+        for (agreed, expected) in [
+            (true, vec!["upgrade --disable-interactivity", "upgrade"]),
+            (
+                false,
+                vec![
+                    "upgrade --disable-interactivity",
+                    "upgrade",
+                    "upgrade --source winget --disable-interactivity",
+                    "upgrade --source winget",
+                ],
+            ),
+        ] {
+            let asked = Mutex::new(Vec::new());
+            let run = |args: &[&str]| {
+                asked.lock().unwrap().push(args.join(" "));
+                let (code, said) = if args.contains(&"--disable-interactivity") {
+                    (NOT_UNDERSTOOD, "Argument name was not recognized for the current command\n")
+                } else if agreed || args.contains(&"--source") {
+                    (0, TABLE)
+                } else {
+                    (NO_ANSWER, "")
+                };
+                Ok(Output { code: Some(code), stdout: said.into(), stderr: Vec::new() })
+            };
+            let output = list_upgrades(run).unwrap();
+            assert_eq!((output.code, output.stdout), (Some(0), TABLE.into()), "{agreed}");
+            assert_eq!(asked.into_inner().unwrap(), expected);
         }
     }
 
