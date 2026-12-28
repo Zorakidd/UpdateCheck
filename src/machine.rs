@@ -18,14 +18,16 @@ pub const NOT_ALLOWED: &str =
 /// What a script writes for a firewall rule that isn't to be removed after all.
 pub const LEFT_ALONE: i64 = -1;
 pub const STILL_RUNNING: &str = "Windows is still working on it. Look again in a few minutes.";
-/// What DISM ends with where an update that waits for a restart is in the way.
+/// What DISM ends with where an update or the removal of a part of Windows waits for a restart.
 pub const RESTART_PENDING: u32 = 0x800F_0806;
 
 /// What DISM's code means, where the user can do something about it.
 pub fn dism_advice(code: u32) -> Option<String> {
     match code {
         RESTART_PENDING => {
-            Some("Windows is waiting for a restart to finish an update. Restart the PC, then try again.".to_owned())
+            let text =
+                "Windows is waiting for a restart to finish an update or a removal. Restart the PC, then try again.";
+            Some(text.to_owned())
         }
         // Windows' own copy of its files is damaged, or a file is missing there.
         0x8007_3712 | 0x800F_081F => Some(format!(
