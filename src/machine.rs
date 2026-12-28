@@ -67,15 +67,17 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
 }
 
 /// Does every call: a function by its name, and what to give it. For each it writes the code Windows gave. The short
-/// names mustn't be aliases, which PowerShell runs first. `X` runs one of Windows' own programs.
+/// names mustn't be aliases, which PowerShell runs first. `X` runs one of Windows' own programs. `D` looks at what it
+/// has set, as Windows gives no code for that.
 const WORK: &str = "$w=[Environment]::SystemDirectory;\
     function X($p){& ($w+'\\'+$p+'.exe') @args|Out-Null;$LASTEXITCODE}\
     function S($n,$t,$g){X sc config $n start= $t;if($g){$null=X sc $g $n}}\
     function T($p,$s){X schtasks /Change /TN $p $s}\
     function F($o,$n){X Dism /Online /NoRestart /Quiet $o $n}\
-    function D($m){$r=Invoke-CimMethod -Namespace root/Microsoft/Windows/DeliveryOptimization \
-    -ClassName MSFT_DeliveryOptimizationConfig -MethodName SetDownloadMode -Arguments @{downloadMode=[byte]$m};\
-    if($r){$r.ReturnValue}else{1}}\
+    function D($m){$o=@{Namespace='root/Microsoft/Windows/DeliveryOptimization';\
+    ClassName='MSFT_DeliveryOptimizationConfig'};\
+    $null=Invoke-CimMethod @o -MethodName SetDownloadMode -Arguments @{downloadMode=[byte]$m};\
+    if((Get-CimInstance @o).DownloadMode -eq $m){0}else{1}}\
     function V($k,$n,$t,$v){$a='delete',$k,'/v',$n,'/f';if($t){$a[0]='add';$a+='/t',$t};if($v){$a+='/d',$v};X reg @a}\
     function B($o,$v){$a='/deletevalue','{current}',$o;if($v){$a[0]='/set';$a+=$v};X bcdedit @a}\
     function N($v){X netsh interface tcp set global ('autotuninglevel='+$v)}\
@@ -340,15 +342,20 @@ mod tests {
         assert_eq!(codes, ["1"], "{said}");
         assert!(!said.contains("CommandNotFoundException"), "{said}");
 
+        // Windows answers without a return value, whether or not it did as told.
         let fake = "function Fake($Namespace,$ClassName,$MethodName,$Arguments){\
                     [Console]::Out.WriteLine('<'+$ClassName+'|'+$MethodName+'|'+$Arguments.downloadMode+'>');\
-                    @{ReturnValue=[uint32]0}};function D(";
+                    if($Arguments.downloadMode -ne 1){$script:mode=$Arguments.downloadMode};\
+                    [pscustomobject]@{PSComputerName=$null}};\
+                    function Look($Namespace,$ClassName){@{DownloadMode=$script:mode}};function D(";
         let step = Step::Downloads { before: 3, after: 0 };
-        let calls = Value::Array([false, true].map(|back| call(&step, back).unwrap()).to_vec());
-        let (codes, said) = run(&calls, &[("Invoke-CimMethod", "Fake"), ("function D(", fake)]);
-        assert_eq!(codes, ["0"; 2], "{said}");
+        let mut calls = [false, true].map(|back| call(&step, back).unwrap()).to_vec();
+        calls.push(call(&Step::Downloads { before: 3, after: 1 }, false).unwrap());
+        let swaps = [("Invoke-CimMethod", "Fake"), ("Get-CimInstance", "Look"), ("function D(", fake)];
+        let (codes, said) = run(&Value::Array(calls), &swaps);
+        assert_eq!(codes, ["0", "0", "1"], "{said}");
         let set = |mode| format!("<MSFT_DeliveryOptimizationConfig|SetDownloadMode|{mode}>");
-        assert_eq!(said.lines().map(str::trim).collect::<Vec<_>>(), [set(0), set(3)]);
+        assert_eq!(said.lines().map(str::trim).collect::<Vec<_>>(), [set(0), set(3), set(1)]);
     }
 
     /// The calls with a program that only says what it was given, in place of Windows' own.
