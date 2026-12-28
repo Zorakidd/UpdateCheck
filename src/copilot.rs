@@ -19,14 +19,21 @@ pub const PACKAGE: &str = "Microsoft.MicrosoftOfficeHub";
 /// What Ignore sets it aside under.
 pub const KEY: &str = "Microsoft Copilot";
 
-/// Its entry among the installed programs, with its own uninstaller. A Copilot from Microsoft's MSI has none, only the
-/// MSI's.
+/// The lists of installed programs, of 32-bit and of 64-bit ones.
+const LISTS: [&str; 2] = [
+    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+];
+/// Its entry there, with its own uninstaller. A Copilot from Microsoft's MSI has only the MSI's, or none at all: the
+/// MSI can end with an error and yet leave all of Copilot on the PC.
 const ENTRIES: [&str; 2] = [
     r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft Copilot",
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft Copilot",
 ];
 /// Where its updater keeps the version that is installed, whichever way Copilot came.
 const UPDATER: &str = r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{C50565E9-CCCF-44B4-BA15-5AC5C6569197}";
+/// What its uninstaller is given where no entry says it. Its own entry says the same.
+const UNLISTED: [&str; 5] = ["--uninstall", "--mscopilot", "--channel=stable", "--system-level", "--verbose-logging"];
 /// How long its entry may take to go once its uninstaller has ended.
 const SETTLING: Duration = Duration::from_secs(20);
 /// What its uninstaller ends with once it is gone, and if the last files only go when the PC restarts.
@@ -58,6 +65,13 @@ impl Uninstaller {
         (own && removes).then(|| Uninstaller { program: PathBuf::from(program), arguments })
     }
 
+    /// The one that lies with the program of this version, for a Copilot that nothing lists.
+    fn unlisted(version: &str, folders: &[PathBuf]) -> Option<Uninstaller> {
+        let inside = format!(r"Application\{version}\Installer\copilot_setup.exe");
+        let program = folders.iter().map(|folder| folder.join(&inside)).find(|program| program.is_file())?;
+        Some(Uninstaller { program, arguments: UNLISTED.map(str::to_owned).to_vec() })
+    }
+
     /// The call that runs it as administrator.
     pub fn call(&self) -> Value {
         machine::uninstaller(&self.program, &self.arguments)
@@ -77,38 +91,62 @@ fn has_entry() -> bool {
     ENTRIES.iter().any(|key| system::reg_key_exists(Hive::LocalMachine, key))
 }
 
-/// Whether its updater looks after it.
+/// Whether its updater looks after it and its program is there. A clean-up script may leave the updater's note behind.
 fn is_kept_updated() -> bool {
     if sandbox::on() {
         return is_pretended("msi");
     }
-    system::reg_string(Hive::LocalMachine, UPDATER, "pv").is_some_and(|version| is_version(&version))
+    version().is_some() && folders().iter().any(|folder| folder.join("Application").is_dir())
+}
+
+/// The version its updater has noted.
+fn version() -> Option<String> {
+    system::reg_string(Hive::LocalMachine, UPDATER, "pv").filter(|version| is_version(version))
 }
 
 /// Whether an updater's note says that something is installed. Microsoft tells it that way for WebView2, which the same
-/// updater looks after.
+/// updater looks after. It becomes part of a path, so nothing but a version counts.
 fn is_version(text: &str) -> bool {
-    !matches!(text, "" | "0.0.0.0")
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    text != "0.0.0.0" && text.split('.').all(is_number)
+}
+
+/// Where its program can be. Only an administrator puts anything there.
+fn folders() -> Vec<PathBuf> {
+    let programs = [system::known_folder(&FOLDERID_ProgramFilesX86), Some(system::program_files_dir())];
+    programs.into_iter().flatten().map(|programs| programs.join(r"Microsoft\Copilot")).collect()
+}
+
+/// Whether Windows Installer lists it, under a code of its own, and so is what removes it.
+fn is_listed_by_msi() -> bool {
+    LISTS.iter().any(|list| {
+        system::reg_subkeys(Hive::LocalMachine, list).iter().filter(|code| code.starts_with('{')).any(|code| {
+            system::reg_string(Hive::LocalMachine, &format!(r"{list}\{code}"), "DisplayName")
+                .is_some_and(|name| matches!(name.trim(), "Copilot" | "Microsoft Copilot"))
+        })
+    })
 }
 
 fn is_pretended(state: &str) -> bool {
     sandbox::pretended(PRETENDED).is_some_and(|pretended| pretended == state)
 }
 
-/// Its own uninstaller. None if it isn't installed, or if it has none or its entry names anything else, which is left to
-/// Settings.
+/// Its own uninstaller. None if it isn't installed, if Windows Installer is to remove it, or if its entry names anything
+/// else, which is left to Settings.
 pub fn uninstaller() -> Option<Uninstaller> {
     if sandbox::on() {
         let program = PathBuf::from("copilot_setup.exe");
         return has_entry().then(|| Uninstaller { program, arguments: vec!["--uninstall".to_owned()] });
     }
-    let programs = [system::known_folder(&FOLDERID_ProgramFilesX86), Some(system::program_files_dir())];
-    let folders: Vec<PathBuf> =
-        programs.into_iter().flatten().map(|programs| programs.join(r"Microsoft\Copilot")).collect();
-    ENTRIES.iter().find_map(|key| {
-        let command = system::reg_string(Hive::LocalMachine, key, "UninstallString")?;
-        Uninstaller::new(&command, &folders).filter(|own| own.program.is_file())
-    })
+    let folders = folders();
+    if has_entry() {
+        return ENTRIES.iter().find_map(|key| {
+            let command = system::reg_string(Hive::LocalMachine, key, "UninstallString")?;
+            Uninstaller::new(&command, &folders).filter(|own| own.program.is_file())
+        });
+    }
+    let version = version().filter(|_| !is_listed_by_msi())?;
+    Uninstaller::unlisted(&version, &folders)
 }
 
 /// What to say when there turns out to be no uninstaller to run.
@@ -127,7 +165,7 @@ pub fn pretend_removed() -> i64 {
 
 /// What came of running its uninstaller, from the code that ended with. Without one, `unfinished` says why.
 pub fn outcome(code: Option<i64>, unfinished: &str) -> Outcome {
-    outcome_while(has_entry, code, unfinished, SETTLING)
+    outcome_while(is_installed, code, unfinished, SETTLING)
 }
 
 /// The same, going by whether it is still `installed`. That counts more than the code: the entry goes a moment after
@@ -216,7 +254,23 @@ pub mod tests {
     #[test]
     fn its_updater_names_a_version_while_it_is_installed() {
         assert!(is_version("159.0.4402.78"));
-        assert!(!is_version("") && !is_version("0.0.0.0"));
+        for text in ["", "0.0.0.0", "..", "159.0.4402.", r"159.0\..\..\Temp", "159.0.4402.78 "] {
+            assert!(!is_version(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn without_an_entry_it_is_the_one_beside_the_program() {
+        let folder = crate::state::tests::temp_dir("copilot-unlisted");
+        let folders = [folder.join("elsewhere"), folder.join("here")];
+        let program = folders[1].join(r"Application\159.0.4402.55\Installer\copilot_setup.exe");
+        assert_eq!(Uninstaller::unlisted("159.0.4402.55", &folders), None);
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, "").unwrap();
+        // It is given what its entry would give it.
+        let arguments = ARGUMENTS.split(' ').map(str::to_owned).collect();
+        assert_eq!(Uninstaller::unlisted("159.0.4402.55", &folders), Some(Uninstaller { program, arguments }));
+        assert_eq!(Uninstaller::unlisted("159.0.4402.78", &folders), None);
     }
 
     #[test]

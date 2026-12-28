@@ -109,6 +109,8 @@ Tried in December 2026 with version 159 on Windows 11 25H2 and Windows 10 22H2:
 
 winget's own `Microsoft.Copilot`, and what [Microsoft gives organizations](https://learn.microsoft.com/en-us/windows/client-management/deploy-unified-copilot-app), is an MSI file with the same program. Windows then [lists it only under the MSI's product code](https://github.com/fleetdm/fleet/pull/60471), without the entry `Microsoft Copilot` and its `UninstallString`. So the app also goes by the version its updater keeps under `EdgeUpdate\Clients\{C50565E9-CCCF-44B4-BA15-5AC5C6569197}`, which goes with the program and stays if only the package was removed. It leaves such a Copilot to Settings and says how.
 
+On Windows 11 25H2 for Arm the MSI ended with error 1603 each time, and yet left all of Copilot, which nothing lists then. There the app runs the uninstaller that lies with the program, in `Application\<version>\Installer`, with the arguments of its usual entry. That removes all of it, too.
+
 Microsoft's own policy for removing Copilot isn't used, as policies lock the switches in Settings.
 
 ### `PROGRAMS` (step-by-step guide for Settings)
