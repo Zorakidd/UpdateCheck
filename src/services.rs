@@ -363,6 +363,11 @@ impl Part {
         self.spec().recommended
     }
 
+    /// Whether an organization may need it to manage the PC, as its tools report through telemetry.
+    pub fn serves_organization(self) -> bool {
+        self.key() == "DiagTrack"
+    }
+
     /// Whether it is turned off rather than removed.
     pub fn turns_off(self) -> bool {
         self.kind().is_none()

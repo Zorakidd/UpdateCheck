@@ -148,7 +148,7 @@ Desktop programs, found by the start of their name. The name has to go on with a
 
 | Entry | What changes | Why |
 |---|---|---|
-| Telemetry (recommended) | `DiagTrack` Disabled; tasks `Customer Experience Improvement Program\Consolidator`, `UsbCeip`, `Feedback\Siuf\DmClient`, `DmClientOnScenarioDownload` off | As WinUtil and Sophia do. Windows Insider builds stop working. Nothing else changes. |
+| Telemetry (recommended) | `DiagTrack` Disabled; tasks `Customer Experience Improvement Program\Consolidator`, `UsbCeip`, `Feedback\Siuf\DmClient`, `DmClientOnScenarioDownload` off | As WinUtil and Sophia do. Windows Insider builds stop working. Nothing else changes. On a PC that an organization manages it is offered but not recommended, as its tools may need it. |
 | Program Compatibility Assistant | `PcaSvc` Disabled | It runs all the time, with about 17 MB of private memory, and only warns about old programs after they ran. |
 | Intel ME WMI provider | `WMIRegistrationService` Disabled | Only company PC management reads it, and its provider logs WMI event 63 at every start. |
 | Location service | `lfsvc` Disabled | Only offered on desktop PCs: the case type in the BIOS (`HKLM\HARDWARE\DESCRIPTION\System\BIOS`, `EnclosureType`) has to be a desktop's and there must be no battery, so a laptop with its battery out isn't taken for one. A laptop needs it for the automatic time zone and Find my device. |

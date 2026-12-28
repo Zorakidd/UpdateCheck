@@ -742,6 +742,11 @@ fn system_type() -> String {
     format!("{}-bit Windows, {machine} processor", if machine == "x86" { "32" } else { "64" })
 }
 
+/// Whether an organization manages the PC, by its domain or its Microsoft Entra ID tenant.
+pub fn is_managed() -> bool {
+    domain().is_some() || entra_tenant().is_some()
+}
+
 fn managed_by() -> String {
     management(domain().as_deref(), entra_tenant().as_deref())
 }

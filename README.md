@@ -132,10 +132,11 @@ so you see at a glance which steps matter this week.
   Task Manager does: they stay installed and still open when you start them. OneDrive is left alone while
   you are signed in to it, since only it can open your files that are online only.
 - **For the whole PC** lists services, scheduled tasks, optional features and old extras of Windows that most PCs
-  never need, where the PC has them: Telemetry (recommended), Program Compatibility Assistant, Intel's ME WMI provider,
-  the location service (only on desktop PCs, as laptops need it for the time zone and Find my device), Windows'
-  AI components (set to start only when a feature asks for them), the search for a mobile data modem, offline
-  maps, Work Folders, SMB Direct, PowerShell 2.0 (recommended), SMB 1.0, Internet Explorer 11 (only on Windows 10),
+  never need, where the PC has them: Telemetry (recommended, except on a PC that an organization manages, which may
+  need it), Program Compatibility Assistant, Intel's ME WMI provider, the location service (only on desktop PCs, as
+  laptops need it for the time zone and Find my device), Windows' AI components (set to start only when a feature
+  asks for them), the search for a mobile data modem, offline maps, Work Folders, SMB Direct, PowerShell 2.0
+  (recommended), SMB 1.0, Internet Explorer 11 (only on Windows 10),
   Steps Recorder, Windows Media Player Legacy and WordPad. They belong to every account, so Windows asks once for
   administrator rights, however many are ticked. Services and tasks are turned off and gone from the tab, and
   **Undo** under Settings > Changes turns them on again. The features and extras are removed, some of them only at

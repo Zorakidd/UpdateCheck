@@ -363,6 +363,17 @@ impl App {
         }
     }
 
+    /// The entry for a part as this PC is offered it. `managed` says whether an organization manages the PC, and is
+    /// only asked for a part that would matter to one.
+    fn offered_part(part: Part, managed: impl FnOnce() -> bool) -> App {
+        let mut app = App::of_part(part);
+        if part.serves_organization() && managed() {
+            app.note.push_str(" Your organization may need it.");
+            app.recommended = false;
+        }
+        app
+    }
+
     /// The entry for OneDrive, where nobody is signed in to it.
     pub fn onedrive() -> App {
         App {
@@ -667,7 +678,7 @@ pub fn scan() -> Result<Scan, String> {
     let mut pc_leaving = Vec::new();
     for (part, state) in services::scan() {
         match state {
-            services::State::On => apps.push(App::of_part(part)),
+            services::State::On => apps.push(App::offered_part(part, pcinfo::is_managed)),
             services::State::Leaving => pc_leaving.push(part),
         }
     }
@@ -2042,6 +2053,21 @@ mod tests {
         values.dedup();
         assert_eq!(values.len(), ADS.len());
         assert!(ADS.iter().all(|(_, _, off)| [0, OPT_OUT].contains(off)));
+    }
+
+    #[test]
+    fn telemetry_is_not_recommended_where_an_organization_may_need_it() {
+        for part in Part::all() {
+            let own = App::offered_part(part, || false);
+            assert_eq!((&own.note, own.recommended), (&part.note().to_owned(), part.recommended()), "{part:?}");
+            let managed = App::offered_part(part, || true);
+            if part.key() == "DiagTrack" {
+                assert!(own.recommended && !managed.recommended);
+                assert_eq!(managed.note, format!("{} Your organization may need it.", part.note()));
+            } else {
+                assert!(managed == own, "{part:?}");
+            }
+        }
     }
 
     #[test]
