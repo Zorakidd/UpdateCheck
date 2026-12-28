@@ -1014,7 +1014,8 @@ pub mod tests {
                 }
             });
             replaced.unwrap();
-            assert_eq!(waits, [5, 10]);
+            // More waits if a real virus scanner looks at it too.
+            assert!(waits.starts_with(&[5, 10]), "{waits:?}");
             assert_eq!(std::fs::read(&path).unwrap(), b"after");
             assert!(!new.exists());
         }
