@@ -477,9 +477,21 @@ pub fn keep_in_view(response: &Response) {
 /// The same for a control at the end of `row`, and for all of the row as long as it fits on the page: it says what the
 /// control does.
 pub fn keep_row_in_view(ui: &Ui, row: Rect, control: &Response) {
-    if row.height() + 2.0 * shade(&control.ctx) < ui.clip_rect().height() {
+    if row_fits(ui, row) {
         follow(control, row);
     }
+}
+
+/// Scrolls to a row that the keyboard has moved to another place.
+pub fn bring_row_into_view(ui: &Ui, row: Rect) {
+    if row_fits(ui, row) {
+        ui.scroll_to_rect(row.expand2(vec2(0.0, shade(ui.ctx()))), None);
+    }
+}
+
+/// Whether all of a row can be seen at once, clear of the shades at the page's edges.
+fn row_fits(ui: &Ui, row: Rect) -> bool {
+    row.height() + 2.0 * shade(ui.ctx()) < ui.clip_rect().height()
 }
 
 /// Scrolls to `rect` if the keyboard has just moved to `control`, and not by a click on it.
@@ -893,6 +905,64 @@ mod tests {
         assert!(focused.left() > row.get().right(), "{focused:?} beside {:?}", row.get());
         assert!(row.get().height() > 2.0 * focused.height(), "{:?}", row.get());
         assert!(page.shrink2(vec2(0.0, shade(&ctx))).contains_rect(row.get()), "{:?} in {page:?}", row.get());
+    }
+
+    #[test]
+    fn a_row_moved_with_the_keyboard_stays_in_view() {
+        // Rows with a button that moves them on, from near one end of a long list to the other.
+        for (row, by) in [(2_usize, 1), (9, -1)] {
+            let ctx = Context::default();
+            install(&ctx);
+            let mut rows: Vec<usize> = (0..12).collect();
+            let mut moved = None;
+            let place = std::cell::Cell::new(Rect::NOTHING);
+            let mut draw = |ui: &mut Ui| {
+                let (mut all, mut change) = (Vec::new(), None);
+                for (at, id) in rows.iter().enumerate() {
+                    let (rect, _) = ui.allocate_exact_size(vec2(400.0, 40.0), Sense::hover());
+                    if moved.take_if(|moved| moved == id).is_some() {
+                        bring_row_into_view(ui, rect);
+                    }
+                    if *id == row {
+                        place.set(rect);
+                    }
+                    let to = at.checked_add_signed(by).filter(|to| *to < rows.len());
+                    let button = Rect::from_min_max(pos2(rect.right() - 60.0, rect.top()), rect.max);
+                    let response = button_at(ui, button, Id::unique(id), "Move", Look::Quiet, to.is_some());
+                    keep_row_in_view(ui, rect, &response);
+                    if response.clicked()
+                        && let Some(to) = to
+                    {
+                        (moved, change) = (Some(*id), Some((at, to)));
+                    }
+                    all.push(response);
+                }
+                if let Some((from, to)) = change {
+                    rows.swap(from, to);
+                }
+                all
+            };
+            let modifiers = egui::Modifiers::NONE;
+            let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            // To the row's button, then to the other end of the list. The first button can't move its row up.
+            let tabs = if by > 0 { row + 1 } else { row };
+            let keys = [vec![egui::Key::Tab; tabs], vec![egui::Key::Space; 9]].concat();
+            let mut at = 0.0;
+            for key in keys {
+                let mut shown = page_frame(&ctx, at, vec![press(key)], &mut draw);
+                for _ in 0..12 {
+                    at += 0.1;
+                    shown = page_frame(&ctx, at, Vec::new(), &mut draw);
+                }
+                let (page, focused) = shown;
+                let focused = focused.expect("a button has the focus");
+                assert!(page.contains_rect(focused), "{focused:?} in {page:?}, {row} {by}");
+                if key == egui::Key::Space {
+                    assert!(place.get().contains_rect(focused), "{focused:?} in {:?}, {row} {by}", place.get());
+                }
+            }
+            assert_eq!(rows[if by > 0 { 11 } else { 0 }], row);
+        }
     }
 
     #[test]

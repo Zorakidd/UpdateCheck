@@ -18,6 +18,8 @@ pub(super) struct SettingsPage {
     /// Whether Add was pressed without a title, which the title field then asks for.
     missing_title: bool,
     focus_title: bool,
+    /// The step just moved with the keyboard, to be brought into view at its new place.
+    moved: Option<String>,
     update: Option<Task<updater::Outcome>>,
     /// What the last look for an update found, and whether it installed one.
     update_text: Option<(String, bool)>,
@@ -40,6 +42,7 @@ impl SettingsPage {
             action: String::new(),
             missing_title: false,
             focus_title: false,
+            moved: None,
             update: None,
             update_text: None,
             update_wanted: None,
@@ -294,6 +297,9 @@ impl App {
         let text_height = title.size().y + 2.0 + what.size().y;
         let height = text_height.max(arrow.y);
         let (rect, texts) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        if self.settings.moved.take_if(|id| *id == step.id).is_some() {
+            ui::bring_row_into_view(ui, rect);
+        }
         texts.widget_info(|| WidgetInfo::labeled(Role::Label, true, ui::spoken(&step.title, what.text())));
         let title_height = title.size().y;
         let y = rect.center().y - text_height / 2.0;
@@ -309,7 +315,7 @@ impl App {
         let response = ui::named_button(ui, up, id.with("up"), "\u{2191}", name, Look::Quiet, index > 0);
         ui::keep_row_in_view(ui, rect, &response);
         if response.on_hover_text("Move up").clicked() {
-            self.actions.push(Action::MoveStep { from: index, to: index - 1 });
+            self.move_step(ui, step, index, index - 1);
         }
         x += arrow.x + 2.0;
         let down = Rect::from_min_size(pos2(x, middle - arrow.y / 2.0), arrow);
@@ -317,7 +323,7 @@ impl App {
         let response = ui::named_button(ui, down, id.with("down"), "\u{2193}", name, Look::Quiet, index + 1 < count);
         ui::keep_row_in_view(ui, rect, &response);
         if response.on_hover_text("Move down").clicked() {
-            self.actions.push(Action::MoveStep { from: index, to: index + 1 });
+            self.move_step(ui, step, index, index + 1);
         }
         x += arrow.x + 2.0;
         let place = Rect::from_min_size(pos2(x, middle - remove.y / 2.0), remove);
@@ -327,6 +333,14 @@ impl App {
         if response.clicked() {
             self.actions.push(Action::RemoveStep(index));
         }
+    }
+
+    /// Moves a step. With the mouse, the page stays as it is, so that nothing jumps away under the pointer.
+    fn move_step(&mut self, ui: &Ui, step: &Step, from: usize, to: usize) {
+        if !ui.input(|input| input.pointer.any_click()) {
+            self.settings.moved = Some(step.id.clone());
+        }
+        self.actions.push(Action::MoveStep { from, to });
     }
 
     fn new_step(&mut self, ui: &mut Ui) {
