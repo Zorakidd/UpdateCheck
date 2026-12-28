@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::changes::{self, Step};
 use crate::elevated;
+use crate::services::{self, Start};
 use crate::system::{self, Hive};
 use crate::tidy::{Control, Group, Item, Preview};
 use crate::{applog, machine, programs, sandbox};
@@ -307,6 +308,9 @@ pub fn apply(rules: &[(&str, &str)], back: bool) -> Result<(), String> {
     let rules = if back { missing.as_slice() } else { rules };
     if rules.is_empty() {
         return Ok(());
+    }
+    if services::start_of("mpssvc") == Some(Start::Disabled) {
+        return Err("Windows Firewall's service is turned off on this PC, so its rules can't be changed.".to_owned());
     }
     let data = data(rules, back)?;
     if sandbox::on() {
