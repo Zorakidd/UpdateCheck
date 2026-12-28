@@ -895,13 +895,15 @@ fn install_with(winget: &str, packages: &[String]) -> String {
 /// The first build with News and interests, version 1909 of Windows 10.
 const FIRST_WITH_NEWS: u32 = 18363;
 
-/// Whether the taskbar has News and interests on it, which only Windows 10 has. In `mode` 2 is off, and it starts out
-/// on. Where the `policy` is 0, it is gone from the taskbar and its menu.
-fn has_news(build: Option<u32>, server: bool, policy: Option<u32>, mode: Option<u32>) -> bool {
+/// Whether the taskbar has News and interests on it, which only Windows 10 has. It starts out on. Turning it off once
+/// made `mode` 2. With the later updates it leaves that alone, and `unpinned` isn't 0 any more. Where the `policy` is
+/// 0, it is gone from the taskbar and its menu.
+fn has_news(build: Option<u32>, server: bool, policy: Option<u32>, mode: Option<u32>, unpinned: Option<u32>) -> bool {
     build.is_some_and(|build| (FIRST_WITH_NEWS..system::WINDOWS_11).contains(&build))
         && !server
         && policy != Some(0)
         && mode != Some(2)
+        && unpinned.unwrap_or(0) == 0
 }
 
 /// Looks at the PC. Takes some milliseconds, and wakes no drive.
@@ -920,11 +922,9 @@ pub fn look() -> Found {
         .collect();
     let policy =
         system::reg_dword(Hive::LocalMachine, r"SOFTWARE\Policies\Microsoft\Windows\Windows Feeds", "EnableFeeds");
-    let mode = system::reg_dword(
-        Hive::CurrentUser,
-        r"Software\Microsoft\Windows\CurrentVersion\Feeds",
-        "ShellFeedsTaskbarViewMode",
-    );
+    let feeds =
+        |name: &str| system::reg_dword(Hive::CurrentUser, r"Software\Microsoft\Windows\CurrentVersion\Feeds", name);
+    let (mode, unpinned) = (feeds("ShellFeedsTaskbarViewMode"), feeds("UnpinReason"));
     let mut graphics: Vec<Vendor> =
         graphics::detect().unwrap_or_default().into_iter().map(|card| card.vendor).collect();
     graphics.dedup();
@@ -941,7 +941,7 @@ pub fn look() -> Found {
     };
     Found {
         tweaks,
-        news: has_news(build, system::is_server(), policy, mode),
+        news: has_news(build, system::is_server(), policy, mode, unpinned),
         programs: apps::installed_names(),
         packages: apps::installed_families(),
         no_store: store::missing(),
@@ -1319,9 +1319,12 @@ mod tests {
             (Some(26100), false, None, Some(0), false),
             (None, false, None, None, false),
         ] {
-            let found = has_news(build, server, policy, mode);
+            let found = has_news(build, server, policy, mode, None);
             assert_eq!(found, expected, "{build:?}, server: {server}, policy {policy:?}, mode {mode:?}");
         }
+        // Turned off with a later update, and on again.
+        assert!(!has_news(Some(19045), false, None, Some(0), Some(1)));
+        assert!(has_news(Some(19045), false, None, Some(0), Some(0)));
         let mut found = found();
         found.tweaks = vec![(Tweak::TaskView, false), (Tweak::StickyKeys, true)];
         let keys = |found: &Found| found.windows().iter().map(|setting| setting.key().to_owned()).collect::<Vec<_>>();

@@ -375,8 +375,8 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `TaskbarGlomLevel` and `MMTaskbarGlomLevel` at `0`, and `TaskbarAl`, `MMTaskbarEnabled`, `TaskbarBadges` and
   `TaskbarFlashing` at `1`. File extensions set `HideFileExt` there to `0`. Each is followed by the
   `WM_SETTINGCHANGE` Settings sends, and none is a policy, so Settings can still change them. News and interests on
-  Windows 10 is only read, from `ShellFeedsTaskbarViewMode` in `HKCU\...\CurrentVersion\Feeds` and the policy
-  `EnableFeeds` in `HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds`. The shortcuts for
+  Windows 10 is only read, from `ShellFeedsTaskbarViewMode` and `UnpinReason` in `HKCU\...\CurrentVersion\Feeds` and
+  the policy `EnableFeeds` in `HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds`. The shortcuts for
   Sticky Keys, Filter Keys and Toggle Keys are the bit `4` of `Flags` in `StickyKeys`, `Keyboard Response` and
   `ToggleKeys` under `HKCU\Control Panel\Accessibility`; the other bits stay, and `SystemParametersInfoW` has Windows
   go by it at once, as [Microsoft's guide for games](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/disabling-shortcut-keys-in-games) does.
