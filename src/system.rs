@@ -1178,6 +1178,22 @@ fn for_cmd(switch: &str, command: &str) -> String {
     format!("/s {switch} \"{command}\"")
 }
 
+/// Whether this account ticked "Use legacy console" in the properties of a console.
+fn has_legacy_console() -> bool {
+    reg_dword(Hive::CurrentUser, "Console", "ForceV2") == Some(0)
+}
+
+/// The program that opens a console for `action`, and its arguments. The host of a window starts no program itself
+/// where the `legacy` console is in use, but there cmd's window is never Windows Terminal either.
+fn console_for(action: &str, legacy: bool) -> (PathBuf, String) {
+    let cmd = system32("cmd.exe");
+    if runs_winget(action) && !legacy {
+        (system32("conhost.exe"), format!("{} /k {action}", cmd.display()))
+    } else {
+        (cmd, for_cmd("/k", action))
+    }
+}
+
 /// Do what a step's Open button promises: open a web address, settings page, file or folder, or else run the
 /// action as a command in a console window that stays open, so its output can be read. Returns that console,
 /// so the window can tell when it has been closed.
@@ -1186,17 +1202,9 @@ pub fn open_action(action: &str) -> Result<Option<Child>, String> {
     if opened_by_the_shell(unquoted(action)) || crate::sandbox::on() {
         return shell_execute("open", unquoted(action), None).map(|()| None).map_err(error_text);
     }
-    let console = system32("cmd.exe");
-    let mut command = if runs_winget(action) {
-        let mut host = Command::new(system32("conhost.exe"));
-        host.raw_arg(format!("{} /k {action}", console.display()));
-        host
-    } else {
-        let mut cmd = Command::new(console);
-        cmd.raw_arg(for_cmd("/k", action));
-        cmd
-    };
-    command
+    let (program, arguments) = console_for(action, has_legacy_console());
+    Command::new(program)
+        .raw_arg(arguments)
         // The console starts in the folder this app is in, often Downloads. Without this, cmd would run a
         // winget.exe or winget.cmd put there instead of the real one.
         .env("NoDefaultCurrentDirectoryInExePath", "1")
@@ -1720,6 +1728,21 @@ mod tests {
     }
 
     #[test]
+    fn the_legacy_console_is_opened_by_cmd_itself() {
+        let (cmd, host) = (system32("cmd.exe"), system32("conhost.exe"));
+        let upgrade = "winget upgrade --all";
+        let hosted = format!("{} /k {upgrade}", cmd.display());
+        for (action, legacy, program, arguments) in [
+            (upgrade, false, &host, hosted.as_str()),
+            (upgrade, true, &cmd, r#"/s /k "winget upgrade --all""#),
+            ("ping 127.0.0.1", false, &cmd, r#"/s /k "ping 127.0.0.1""#),
+            ("ping 127.0.0.1", true, &cmd, r#"/s /k "ping 127.0.0.1""#),
+        ] {
+            assert_eq!(console_for(action, legacy), (program.clone(), arguments.to_owned()), "{action}, {legacy}");
+        }
+    }
+
+    #[test]
     fn a_console_of_windows_own_finds_a_program_in_any_folder() {
         assert_eq!(console_path(Path::new(r"C:\Jo\winget.exe")), r"C:\Jo\winget.exe");
         assert!(runs_winget(&console_path(Path::new(r"C:\A&B\winget.exe"))));
@@ -1729,18 +1752,25 @@ mod tests {
             std::fs::create_dir_all(&folder).unwrap();
             let program = folder.join("winget.cmd");
             std::fs::write(&program, "@echo %1>\"%~dp0ran.txt\"\r\n").unwrap();
-            // Without a window. It wants to read from something, too.
-            let line =
-                format!("--headless {} /c title Test & {} it", system32("cmd.exe").display(), console_path(&program));
-            let mut host = Command::new(system32("conhost.exe"));
-            host.raw_arg(line).stdin(Stdio::piped()).stdout(Stdio::piped());
-            let mut host = host.spawn().unwrap();
-            // It ends early once there is nothing more to read.
-            let input = host.stdin.take();
-            host.wait_with_output().unwrap();
-            drop(input);
-            let ran = std::fs::read_to_string(folder.join("ran.txt"));
-            assert_eq!(ran.unwrap_or_default().trim(), "it", "{name}");
+            let action = format!("title Test & {} it", console_path(&program));
+            let cmd = system32("cmd.exe");
+            // Without a window, and the second one for the legacy console.
+            for (console, line) in [
+                (system32("conhost.exe"), format!("--headless {} /c {action}", cmd.display())),
+                (cmd.clone(), for_cmd("/c", &action)),
+            ] {
+                let mut console = Command::new(console);
+                // It wants to read from something, too.
+                console.raw_arg(line).stdin(Stdio::piped()).stdout(Stdio::piped()).creation_flags(CREATE_NO_WINDOW);
+                let mut console = console.spawn().unwrap();
+                // It ends early once there is nothing more to read.
+                let input = console.stdin.take();
+                console.wait_with_output().unwrap();
+                drop(input);
+                let ran = std::fs::read_to_string(folder.join("ran.txt"));
+                assert_eq!(ran.unwrap_or_default().trim(), "it", "{name}");
+                std::fs::remove_file(folder.join("ran.txt")).unwrap();
+            }
         }
     }
 
