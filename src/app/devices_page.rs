@@ -265,6 +265,7 @@ fn device_row(ui: &mut Ui, device: &Device, id: Id, copied: bool) -> bool {
     }
     let label = if copied { "Copied" } else { "Copy" };
     let copy = ui::named_button(ui, button_rect, id, label, || ui::spoken(label, &device.name), Look::Quiet, true);
+    ui::keep_row_in_view(ui, rect, &copy);
     copy.on_hover_text(format!("Copies \u{201c}{}\u{201d}", devices::line(device))).clicked()
 }
 

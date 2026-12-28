@@ -301,6 +301,7 @@ impl App {
         let up = Rect::from_min_size(pos2(x, middle - arrow.y / 2.0), arrow);
         let name = || ui::spoken("Move up", &step.title);
         let response = ui::named_button(ui, up, id.with("up"), "\u{2191}", name, Look::Quiet, index > 0);
+        ui::keep_row_in_view(ui, rect, &response);
         if response.on_hover_text("Move up").clicked() {
             self.actions.push(Action::MoveStep { from: index, to: index - 1 });
         }
@@ -308,13 +309,16 @@ impl App {
         let down = Rect::from_min_size(pos2(x, middle - arrow.y / 2.0), arrow);
         let name = || ui::spoken("Move down", &step.title);
         let response = ui::named_button(ui, down, id.with("down"), "\u{2193}", name, Look::Quiet, index + 1 < count);
+        ui::keep_row_in_view(ui, rect, &response);
         if response.on_hover_text("Move down").clicked() {
             self.actions.push(Action::MoveStep { from: index, to: index + 1 });
         }
         x += arrow.x + 2.0;
         let place = Rect::from_min_size(pos2(x, middle - remove.y / 2.0), remove);
         let name = || ui::spoken("Remove", &step.title);
-        if ui::named_button(ui, place, id.with("remove"), "Remove", name, Look::Quiet, true).clicked() {
+        let response = ui::named_button(ui, place, id.with("remove"), "Remove", name, Look::Quiet, true);
+        ui::keep_row_in_view(ui, rect, &response);
+        if response.clicked() {
             self.actions.push(Action::RemoveStep(index));
         }
     }
