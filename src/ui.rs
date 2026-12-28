@@ -390,6 +390,10 @@ pub fn named_button(
     enabled: bool,
 ) -> Response {
     let enabled = enabled && ui.is_enabled();
+    if !enabled {
+        // It keeps a click on it, which would otherwise go to the card it lies on.
+        ui.interact(rect, id.with("grayed"), Sense::CLICK);
+    }
     let sense = click_if(ui, id, enabled);
     let response = ui.interact(rect, id, sense);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name()));
@@ -879,6 +883,37 @@ mod tests {
             for _ in 0..4 {
                 assert!(matches!(frame(false, tab).0, None | Some(2)));
             }
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_grayed_button_is_not_one_on_its_card() {
+        let ctx = Context::default();
+        install(&ctx);
+        // Whether a click there counts for the card.
+        let click = |pos: egui::Pos2, enabled: bool| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut clicked = false;
+            for event in [egui::Event::PointerMoved(pos), button(true), button(false)] {
+                let input = egui::RawInput { events: vec![event], ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let card = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 100.0));
+                    clicked |= ui.interact(card, Id::unique("card"), Sense::click()).clicked();
+                    let place = Rect::from_min_size(pos2(200.0, 40.0), vec2(90.0, BUTTON_HEIGHT));
+                    button_at(ui, place, Id::unique("button"), "Clean up", Look::Quiet, enabled);
+                });
+                output.textures_delta.clear();
+            }
+            clicked
+        };
+        for enabled in [true, false] {
+            assert!(click(pos2(50.0, 50.0), enabled), "beside it, {enabled}");
+            assert!(!click(pos2(240.0, 50.0), enabled), "on it, {enabled}");
         }
     }
 
