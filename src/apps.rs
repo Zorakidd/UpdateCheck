@@ -22,7 +22,7 @@ use windows::core::{HRESULT, HSTRING};
 
 use crate::changes::{self, Set};
 use crate::provisioned::{self, Package};
-use crate::services::{self, Part};
+use crate::services::{self, Part, Start};
 use crate::system::{self, Hive};
 use crate::{applog, onedrive, pcinfo, sandbox, startup_apps};
 
@@ -115,7 +115,7 @@ pub const CATALOG: &[Known] = &[
     app("Microsoft.HelpAndTips", "Help + Tips", RETIRED, true),
     app("Microsoft.MovieMoments", "Movie Moments", RETIRED, true),
     // Trials, promotions and games that come with a new PC.
-    app("5A894077.McAfeeSecurity", "McAfee", "Microsoft Defender protects the PC again once it is gone.", true),
+    app("5A894077.McAfeeSecurity", "McAfee", DEFENDER_AGAIN, true),
     app("7EE7776C.LinkedInforWindows", "LinkedIn", "", true),
     app("king.com.", "", "", true),
     app("A278AB0D.", "", "", true),
@@ -621,10 +621,16 @@ pub fn scan() -> Result<Scan, String> {
         } else {
             known.name.to_owned()
         };
+        let (note, recommended) = if known.note == DEFENDER_AGAIN {
+            let (note, recommended) = without_scanner(services::start_of("WinDefend"));
+            (format!("{note} {ALSO_A_PROGRAM}"), recommended)
+        } else {
+            (known.note.to_owned(), known.recommended)
+        };
         apps.push(App {
             name: display,
-            note: known.note.to_owned(),
-            recommended: known.recommended,
+            note,
+            recommended,
             package: name,
             merged: Vec::new(),
             spare: false,
@@ -1420,7 +1426,9 @@ fn steps(name: &str) -> String {
     OPEN_INSTALLED_APPS.replace("{name}", name)
 }
 
-const DEFENDER_AGAIN: &str = "Microsoft Defender protects the PC again once it is gone.";
+const DEFENDER_AGAIN: &str = "Microsoft Defender protects the PC again once it is gone. Keep it if you pay for it.";
+const DEFENDER_OFF: &str = "Microsoft Defender isn't on, so nothing would protect this PC without it.";
+const ALSO_A_PROGRAM: &str = "If McAfee is also listed under Remove in Settings, remove it there too.";
 const NO_FIXES: &str = "It gets no more security updates.";
 const OLD_JAVA: &str = "An old version without security updates. Keep it only if an old program needs it.";
 const ONLY_UPGRADES: &str = "It only upgrades Windows. Windows Update does that too.";
@@ -1490,6 +1498,15 @@ const PROGRAMS: &[(&str, &str)] = &[
     ("DriverUpdate", UNWANTED),
     ("WinZip Driver Updater", UNWANTED),
 ];
+
+/// What to say about removing another virus scanner, and whether to recommend it. Microsoft Defender takes over by
+/// itself, unless it was turned off. While the other one is there, its service only waits to be started.
+fn without_scanner(defender: Option<Start>) -> (&'static str, bool) {
+    match defender {
+        None | Some(Start::Disabled) => (DEFENDER_OFF, false),
+        Some(_) => (DEFENDER_AGAIN, true),
+    }
+}
 
 /// Why an installed program is hardly needed, if it is one of those. The name has to go on with a new word, so
 /// that a program whose name only begins with the same letters isn't meant.
@@ -1574,7 +1591,10 @@ pub fn guides() -> Vec<Guide> {
         });
     }
     for name in installed_names() {
-        if let Some(note) = program_note(&name) {
+        if let Some(mut note) = program_note(&name) {
+            if note == DEFENDER_AGAIN {
+                (note, _) = without_scanner(services::start_of("WinDefend"));
+            }
             guides.push(Guide { steps: steps(&name), name, note });
         }
     }
@@ -1589,6 +1609,16 @@ fn lowercase_first(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_virus_scanner_is_only_recommended_to_go_where_defender_takes_over() {
+        for start in [Start::Auto, Start::DelayedAuto, Start::Manual] {
+            assert_eq!(without_scanner(Some(start)), (DEFENDER_AGAIN, true));
+        }
+        for start in [Some(Start::Disabled), None] {
+            assert_eq!(without_scanner(start), (DEFENDER_OFF, false));
+        }
+    }
 
     fn app(name: &str, package: &str) -> App {
         App {
