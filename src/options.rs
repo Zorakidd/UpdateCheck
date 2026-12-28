@@ -126,7 +126,7 @@ const SWITCHES: [Switch; 6] = [
         id: "highlights",
         name: "Search highlights",
         about: "Pictures and news of the day from Bing in the search box and when you open search.",
-        happens: "Search shows only your own apps, files and past searches when it opens.",
+        happens: "Search no longer shows the pictures and news of the day when it opens.",
         gain: "A calmer search that doesn't load pictures and news from the internet.",
         cost: "Only the pictures and news.",
         place: "Privacy & security > Search permissions",
