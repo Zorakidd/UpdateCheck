@@ -118,7 +118,7 @@ so you see at a glance which steps matter this week.
   Where Windows also keeps an app ready for new accounts, it is taken out there too, for which Windows asks once
   for administrator rights. If you decline, the app still goes from your account. The Microsoft Store has most of
   them if you want one back. It may no longer have those Microsoft has retired, such as Paint 3D; the question
-  names them.
+  names them. If the PC has no Microsoft Store, the question and the list of changes say so instead.
 - **Windows ads** is part of Windows, so ticking it turns off instead, for your account only: ads, tips and
   suggested apps in Start, Settings, File Explorer and the Share window, notices about your account in Start, such
   as to back up to OneDrive, tips on the lock screen, and the games Windows quietly installs, so the removed ones

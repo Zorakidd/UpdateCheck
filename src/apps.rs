@@ -1118,7 +1118,7 @@ fn packages_of(manager: &PackageManager, family: &str) -> windows::core::Result<
 }
 
 /// Remove an app, by the families of its packages, for this account.
-fn remove(manager: &PackageManager, app: &App, families: &[String]) -> Outcome {
+fn remove(manager: &PackageManager, app: &App, families: &[String], no_store: bool) -> Outcome {
     if sandbox::on() {
         return Outcome::Removed;
     }
@@ -1153,7 +1153,7 @@ fn remove(manager: &PackageManager, app: &App, families: &[String]) -> Outcome {
         if !removed {
             return Outcome::NotRemoved(reason);
         }
-        Uninstalled::default().add(&changes::journal(), &format!("part of {}", app.name));
+        Uninstalled::new(no_store).add(&changes::journal(), &format!("part of {}", app.name));
         return Outcome::NotRemoved(format!("Part of it was removed. {reason}"));
     }
     if is_game_bar(&app.package) {
@@ -1164,24 +1164,34 @@ fn remove(manager: &PackageManager, app: &App, families: &[String]) -> Outcome {
 
 /// The apps uninstalled in one go, which are one change. It is written down with the first and grows with each, so
 /// that what is gone is on the list even if Update Check ends before the last one.
-#[derive(Default)]
 struct Uninstalled {
     names: Vec<String>,
     entry: Option<u64>,
+    /// Whether there is no Microsoft Store to get them back from.
+    no_store: bool,
 }
 
 impl Uninstalled {
+    fn new(no_store: bool) -> Uninstalled {
+        Uninstalled { names: Vec::new(), entry: None, no_store }
+    }
+
     fn add(&mut self, journal: &changes::Journal, name: &str) {
         self.names.push(name.to_owned());
         let title = format!("Removed {}", and_list(&self.names));
         if let Some(entry) = self.entry {
             return journal.retitle(entry, &title);
         }
+        let lasting = if self.no_store {
+            "This PC had no Microsoft Store to install apps again from. What was saved only here is gone."
+        } else {
+            "What the Microsoft Store still offers can be installed again from there. What was saved only here is gone."
+        };
         let written = journal.begin(
             &title,
             "Uninstalled for your account, with what was saved there.",
             Vec::new(),
-            Some("What the Microsoft Store still offers can be installed again from there. What was saved only here is gone."),
+            Some(lasting),
         );
         match written {
             Ok(entry) => self.entry = Some(entry),
@@ -1199,7 +1209,7 @@ struct WholePc {
 }
 
 impl WholePc {
-    fn change(apps: &[App]) -> WholePc {
+    fn change(apps: &[App], no_store: bool) -> WholePc {
         let parts: Vec<Part> = apps.iter().filter_map(App::part).collect();
         let families: Vec<String> = apps.iter().flat_map(|app| app.families_for_new().iter().cloned()).collect();
         // Looked up now, as the Store may have brought a newer version of one since the scan.
@@ -1215,7 +1225,7 @@ impl WholePc {
                 _ => gone.extend(known(&package.name).map(|known| listed_name(known, &package.name))),
             }
         }
-        if let Some((title, detail, lasting)) = gone_from_new_accounts(gone) {
+        if let Some((title, detail, lasting)) = gone_from_new_accounts(gone, no_store) {
             changes::journal().note(&title, &detail, &lasting);
         }
         WholePc {
@@ -1239,7 +1249,7 @@ impl WholePc {
 
 /// The title, the detail and the way back of the entry in the list of changes, for the apps that new accounts no longer
 /// get.
-fn gone_from_new_accounts(mut names: Vec<String>) -> Option<(String, String, String)> {
+fn gone_from_new_accounts(mut names: Vec<String>, no_store: bool) -> Option<(String, String, String)> {
     names.sort_by_key(|name| name.to_lowercase());
     names.dedup();
     let them = if names.len() == 1 { "it" } else { "them" };
@@ -1248,21 +1258,23 @@ fn gone_from_new_accounts(mut names: Vec<String>) -> Option<(String, String, Str
         1..=3 => format!("Removed {} for new accounts", and_list(&names)),
         count => format!("Removed {count} apps for new accounts"),
     };
-    Some((
-        title,
-        format!("Windows no longer installs {} in new accounts on this PC.", and_list(&names)),
-        format!("Any account can still install {them} from the Microsoft Store for as long as it offers {them}."),
-    ))
+    let lasting = if no_store {
+        format!("This PC had no Microsoft Store to install {them} again from.")
+    } else {
+        format!("Any account can still install {them} from the Microsoft Store for as long as it offers {them}.")
+    };
+    Some((title, format!("Windows no longer installs {} in new accounts on this PC.", and_list(&names)), lasting))
 }
 
 /// Remove the apps one after another, telling `progress` which one is next, and add what happened to the log each time.
-/// All that needs an administrator goes at the first app that does, so Windows asks only once.
-pub fn remove_all(apps: &[App], progress: impl Fn(usize)) -> Vec<Outcome> {
+/// All that needs an administrator goes at the first app that does, so Windows asks only once. `no_store` is whether
+/// there is no Microsoft Store to get them back from.
+pub fn remove_all(apps: &[App], no_store: bool, progress: impl Fn(usize)) -> Vec<Outcome> {
     let manager = PackageManager::new()
         .map_err(|error| format!("Windows couldn't start removing apps. (error 0x{:08X})", error.code().0 as u32));
     let mut pc: Option<WholePc> = None;
-    let change_pc = || WholePc::change(apps);
-    let mut uninstalled = Uninstalled::default();
+    let change_pc = || WholePc::change(apps, no_store);
+    let mut uninstalled = Uninstalled::new(no_store);
     let mut outcomes = Vec::new();
     start_log(&log_heading(chrono::Local::now().naive_local(), apps.len()));
     for (index, app) in apps.iter().enumerate() {
@@ -1279,7 +1291,7 @@ pub fn remove_all(apps: &[App], progress: impl Fn(usize)) -> Vec<Outcome> {
             (_, Removal::NewAccounts { families, .. }) => pc.get_or_insert_with(change_pc).for_new(families),
             (Ok(manager), Removal::Packages(families)) => {
                 let for_new = app.spare.then(|| pc.get_or_insert_with(change_pc).for_new(families));
-                let here = remove(manager, app, families);
+                let here = remove(manager, app, families, no_store);
                 if here == Outcome::Removed {
                     uninstalled.add(&changes::journal(), &app.name);
                 }
@@ -1921,12 +1933,17 @@ mod tests {
 
     #[test]
     fn the_list_of_changes_names_what_new_accounts_no_longer_get() {
-        let entry = |names: &[&str]| gone_from_new_accounts(names.iter().map(|name| (*name).to_owned()).collect());
+        let entry_of = |names: &[&str], no_store| {
+            gone_from_new_accounts(names.iter().map(|name| (*name).to_owned()).collect(), no_store)
+        };
+        let entry = |names: &[&str]| entry_of(names, false);
         assert_eq!(entry(&[]), None);
         let (title, detail, lasting) = entry(&["Game Bar", "Game Bar"]).unwrap();
         assert_eq!(title, "Removed Game Bar for new accounts");
         assert_eq!(detail, "Windows no longer installs Game Bar in new accounts on this PC.");
         assert!(lasting.starts_with("Any account can still install it from"), "{lasting}");
+        let (_, _, lasting) = entry_of(&["Game Bar"], true).unwrap();
+        assert_eq!(lasting, "This PC had no Microsoft Store to install it again from.");
         let (title, detail, _) = entry(&["Tips", "Clock", "News", "Maps"]).unwrap();
         assert_eq!(title, "Removed 4 apps for new accounts");
         assert!(detail.contains("Clock, Maps, News and Tips"), "{detail}");
@@ -1957,7 +1974,7 @@ mod tests {
     fn each_app_is_written_down_as_soon_as_it_is_gone() {
         let folder = crate::state::tests::temp_dir("apps-uninstalled");
         let journal = changes::Journal(folder.join("changes.json"));
-        let mut uninstalled = Uninstalled::default();
+        let mut uninstalled = Uninstalled::new(false);
         for (name, title) in [
             ("Weather", "Removed Weather"),
             ("Clock", "Removed Weather and Clock"),
@@ -1967,6 +1984,20 @@ mod tests {
             let changes = journal.list().unwrap();
             assert_eq!(changes.len(), 1, "one change for all of them");
             assert_eq!(changes[0].title, title);
+        }
+    }
+
+    #[test]
+    fn the_list_of_changes_names_the_store_only_where_there_is_one() {
+        for (no_store, back) in [
+            (false, "What the Microsoft Store still offers can be installed again from there."),
+            (true, "This PC had no Microsoft Store to install apps again from."),
+        ] {
+            let folder = crate::state::tests::temp_dir(&format!("apps-way-back-{no_store}"));
+            let journal = changes::Journal(folder.join("changes.json"));
+            Uninstalled::new(no_store).add(&journal, "Weather");
+            let expected = format!("{back} What was saved only here is gone.");
+            assert_eq!(journal.list().unwrap()[0].lasting.as_deref(), Some(expected.as_str()));
         }
     }
 

@@ -418,7 +418,8 @@ enum Dialog {
     /// That winget is needed, and why there still is none.
     WingetMissing(winget::Missing),
     RestoreDefaults,
-    RemoveApps(Vec<apps::App>),
+    /// Whether to remove these apps, and whether there is no Microsoft Store to get them back from.
+    RemoveApps(Vec<apps::App>, bool),
     UndoChange(Box<changes::Change>),
     /// Whether to turn these on or off.
     Tidy {
@@ -1287,7 +1288,7 @@ impl App {
             },
             Action::AskRemoveApps(apps) => {
                 if !apps.is_empty() {
-                    self.push_dialog(Dialog::RemoveApps(apps));
+                    self.push_dialog(Dialog::RemoveApps(apps, self.no_store == Some(true)));
                 }
             }
             Action::AskUndoChange(change) => self.push_dialog(Dialog::UndoChange(change)),
@@ -1322,9 +1323,9 @@ impl App {
                     self.refresh_checks(false);
                 }
             }
-            Dialog::RemoveApps(apps) => {
+            Dialog::RemoveApps(apps, no_store) => {
                 if answer == Some(0) {
-                    self.start_removal(apps);
+                    self.start_removal(apps, no_store);
                 }
             }
             Dialog::UndoChange(change) => {
@@ -2061,7 +2062,7 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             focus: 0,
             ..Default::default()
         },
-        Dialog::RemoveApps(apps) => {
+        Dialog::RemoveApps(apps, no_store) => {
             let count = apps.len();
             // Parts of Windows are turned off instead.
             let switches: Vec<apps::Switch> = apps.iter().filter_map(apps::App::switch).collect();
@@ -2082,7 +2083,16 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             let (retired, others): (Vec<_>, Vec<_>) =
                 apps.iter().filter(|app| app.is_package()).partition(|app| app.is_retired());
             let mut notes = Vec::new();
-            if !others.is_empty() {
+            let without_store = |what: &str| format!("This PC has no Microsoft Store, so you may not get {what} back.");
+            let packages = retired.len() + others.len();
+            if *no_store && packages > 0 {
+                notes.push(without_store(match packages {
+                    1 if count == 1 => "it",
+                    1 => "the removed app",
+                    all if all == count => "them",
+                    _ => "the removed apps",
+                }));
+            } else if !others.is_empty() {
                 let them = if others.len() == 1 { "it" } else { "them" };
                 let which = if retired.is_empty() { "removed" } else { "other" };
                 let again = match others.len() {
@@ -2094,7 +2104,7 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                     "You can install {again} again from the Microsoft Store for as long as it offers {them}."
                 ));
             }
-            if !retired.is_empty() {
+            if !retired.is_empty() && !no_store {
                 let names: Vec<&str> = retired.iter().map(|app| app.name.as_str()).collect();
                 let (is, them) = if names.len() == 1 { ("is", "it") } else { ("are", "them") };
                 notes.insert(
@@ -2176,9 +2186,13 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 // The note on the Store above is only on this account's apps.
                 if !apps.iter().any(apps::App::is_package) {
                     let them = if for_new.len() == 1 { "it" } else { "them" };
-                    new_notes.push(format!(
-                        "Any account can still install {them} from the Microsoft Store for as long as it offers {them}."
-                    ));
+                    new_notes.push(match no_store {
+                        true => without_store(them),
+                        false => format!(
+                            "Any account can still install {them} from the Microsoft Store for as long as it offers \
+                             {them}."
+                        ),
+                    });
                 }
             }
             DialogText {
@@ -2521,7 +2535,7 @@ mod tests {
         let settings = state::Settings::default();
         let text = dialog_text(&Dialog::RestoreDefaults, &settings);
         assert_eq!(text.buttons[text.focus].0, "Cancel");
-        let text = dialog_text(&Dialog::RemoveApps(Vec::new()), &settings);
+        let text = dialog_text(&Dialog::RemoveApps(Vec::new(), false), &settings);
         assert_eq!(text.buttons[text.focus].0, "Cancel");
     }
 
@@ -2608,7 +2622,7 @@ mod tests {
         let settings = state::Settings::default();
         let notes = |packages: &[&str]| {
             let apps = packages.iter().map(|package| apps::App::listed(package, false)).collect();
-            let body = dialog_text(&Dialog::RemoveApps(apps), &settings).body;
+            let body = dialog_text(&Dialog::RemoveApps(apps, false), &settings).body;
             body.split_once("\n\n").unwrap().1.to_owned()
         };
         let (weather, paint, cortana) = ("Microsoft.BingWeather", "Microsoft.MSPaint", "Microsoft.549981C3F5F10");
@@ -2624,8 +2638,32 @@ mod tests {
     }
 
     #[test]
+    fn without_the_store_no_app_is_said_to_come_back_from_it() {
+        use crate::services::Part;
+        let body = |apps| dialog_text(&Dialog::RemoveApps(apps, true), &state::Settings::default()).body;
+        let app = |package| apps::App::listed(package, false);
+        let (weather, paint) = ("Microsoft.BingWeather", "Microsoft.MSPaint");
+        let telemetry = || apps::App::of_part(Part::all().next().unwrap());
+        for (apps, what) in [
+            (vec![app(weather)], "it"),
+            (vec![app(paint)], "it"),
+            (vec![app(weather), app(paint)], "them"),
+            (vec![app(weather), telemetry()], "the removed app"),
+            (vec![app(weather), app(paint), telemetry()], "the removed apps"),
+            // It goes from this account and from new ones.
+            (vec![apps::App::listed(weather, true)], "it"),
+        ] {
+            let body = body(apps);
+            let note = format!("This PC has no Microsoft Store, so you may not get {what} back.");
+            assert!(body.contains(&note) && body.matches("Store").count() == 1, "{body}");
+        }
+        // What doesn't come from the Store has nothing to do with it.
+        assert!(!body(vec![telemetry()]).contains("Store"));
+    }
+
+    #[test]
     fn removing_onedrive_says_that_files_stay() {
-        let text = dialog_text(&Dialog::RemoveApps(vec![apps::App::onedrive()]), &state::Settings::default());
+        let text = dialog_text(&Dialog::RemoveApps(vec![apps::App::onedrive()], false), &state::Settings::default());
         assert_eq!(text.title, "Remove Microsoft OneDrive?");
         assert_eq!(text.buttons[0].0, "Remove");
         // The Microsoft Store has nothing to do with it.
@@ -2640,19 +2678,21 @@ mod tests {
         use crate::services::Part;
         let settings = state::Settings::default();
         let part = |key: &str| apps::App::of_part(Part::all().find(|part| part.key() == key).unwrap());
-        let text = dialog_text(&Dialog::RemoveApps(vec![part("DiagTrack")]), &settings);
+        let text = dialog_text(&Dialog::RemoveApps(vec![part("DiagTrack")], false), &settings);
         assert_eq!(text.title, "Turn off Telemetry?");
         assert_eq!(text.buttons[0].0, "Turn off");
         let notes = "Telemetry is for every account on this PC, so Windows asks once for administrator rights. Undo \
                      under Settings > Changes in this account turns Telemetry on again.";
         assert_eq!(text.body, format!("\u{2022} Telemetry\n\n{notes}"));
-        let text = dialog_text(&Dialog::RemoveApps(vec![part("DiagTrack"), part("WorkFolders-Client")]), &settings);
+        let text =
+            dialog_text(&Dialog::RemoveApps(vec![part("DiagTrack"), part("WorkFolders-Client")], false), &settings);
         assert_eq!(text.title, "Remove 2 apps?");
         let notes = "Telemetry and Work Folders are for every account on this PC, so Windows asks once for \
                      administrator rights. Undo under Settings > Changes in this account turns Telemetry on again. \
                      Windows Features in Control Panel installs Work Folders again.";
         assert_eq!(text.body, format!("\u{2022} Telemetry (turned off)\n\u{2022} Work Folders\n\n{notes}"));
-        let body = dialog_text(&Dialog::RemoveApps(vec![part("WordPad"), part("StepsRecorder")]), &settings).body;
+        let body =
+            dialog_text(&Dialog::RemoveApps(vec![part("WordPad"), part("StepsRecorder")], false), &settings).body;
         assert!(body.ends_with(
             "Optional features in Windows Settings installs WordPad and Steps Recorder again for as long as Microsoft \
              offers them."
@@ -2664,7 +2704,7 @@ mod tests {
         use crate::services::Part;
         let settings = state::Settings::default();
         let notes = |apps: Vec<apps::App>| {
-            let body = dialog_text(&Dialog::RemoveApps(apps), &settings).body;
+            let body = dialog_text(&Dialog::RemoveApps(apps, false), &settings).body;
             body.split_once("\n\n").unwrap().1.to_owned()
         };
         let weather = || apps::App::listed("Microsoft.BingWeather", true);

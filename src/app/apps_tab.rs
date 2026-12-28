@@ -72,6 +72,8 @@ impl App {
             return;
         }
         self.apps.scanning = Some(Task::spawn(&self.ctx, "app scan", apps::scan));
+        // Whether removed apps can come back from it.
+        self.look_for_store();
     }
 
     /// Forgets what the last scan found, and looks again where the window shows it.
@@ -158,7 +160,7 @@ impl App {
         }
     }
 
-    pub(super) fn start_removal(&mut self, chosen: Vec<apps::App>) {
+    pub(super) fn start_removal(&mut self, chosen: Vec<apps::App>, no_store: bool) {
         if self.apps.removal.is_some() || chosen.is_empty() {
             return;
         }
@@ -168,7 +170,7 @@ impl App {
         at.store(0, Ordering::Relaxed);
         let ctx = self.ctx.clone();
         self.apps.removal = Some(Task::spawn(&self.ctx, "app removal", move || {
-            apps::remove_all(&chosen, |index| {
+            apps::remove_all(&chosen, no_store, |index| {
                 at.store(index, Ordering::Relaxed);
                 ctx.request_repaint();
             })
