@@ -12,7 +12,7 @@ use crate::{applog, apps};
 enum Windows {
     Ten,
     Eleven,
-    /// Set up in a country where search goes by a switch of its own for web results.
+    /// Set up in a country where Settings has a switch for web results, and search goes by it.
     ElevenInEurope,
 }
 
@@ -101,7 +101,7 @@ const USER_POLICIES: [&str; 3] =
     ["RestrictImplicitTextCollection", "RestrictImplicitInkCollection", SUGGESTIONS_POLICY];
 const FEEDBACK_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\DataCollection";
 
-/// What web results cost on Windows 11 besides, as long as they are off.
+/// What web results cost on Windows 11 outside Europe besides, as long as they are off.
 const MANAGED: &str = "Until you turn this back on, Settings says under Privacy & security > Search that some \
                        settings are managed by your organization, even if you have none, and keeps Search highlights \
                        off.";
@@ -193,14 +193,15 @@ const SWITCHES: [Switch; 6] = [
                sign in again.",
         place: "Privacy & security > Search",
         values: &[
-            // The switch Settings has been getting since the summer of 2026, a few PCs at a time, and the one it has in
-            // Europe. Where Settings has neither, search doesn't go by them.
-            value(SEARCH, "IsWebSuggestionsEnabled", 0, Some(1)),
+            // The switch Settings has been getting outside Europe since the summer of 2026, a few PCs at a time.
+            Value { windows: &[Windows::Ten, Windows::Eleven], ..value(SEARCH, "IsWebSuggestionsEnabled", 0, Some(1)) },
+            // The one it has in Europe. Elsewhere Windows 11 doesn't go by it.
             Value {
                 windows: &[Windows::Ten, Windows::ElevenInEurope],
                 ..value(SEARCH, "IsGlobalWebSearchProviderToggleEnabled", 0, Some(1))
             },
-            // What search goes by everywhere. It is no policy, but on Windows 11 Settings takes a 0 for one.
+            // What search goes by everywhere. It is no policy, but Windows 11 may take a 0 for one and lock a page of
+            // Settings.
             value(WEB_SEARCH, WEB_SEARCH_ON, 0, None),
         ],
         // Allowed, it leaves the matter to the user.
@@ -272,7 +273,7 @@ impl Switch {
             fact: kept.unwrap_or_default().to_owned(),
             group: match self.id {
                 "speech" => Group::Choice,
-                "web-results" if windows != Windows::Ten => Group::Choice,
+                "web-results" if windows == Windows::Eleven => Group::Choice,
                 "launches" => Group::Keep,
                 _ => Group::Off,
             },
@@ -291,7 +292,7 @@ impl Switch {
 
     fn cost(&self, windows: Windows) -> String {
         match self.id {
-            "web-results" if windows != Windows::Ten => format!("{} {MANAGED}", self.cost),
+            "web-results" if windows == Windows::Eleven => format!("{} {MANAGED}", self.cost),
             _ => self.cost.to_owned(),
         }
     }
@@ -302,7 +303,9 @@ impl Switch {
         match self.id {
             "highlights" if windows_10 => "Right-click the taskbar to find it under Search.".to_owned(),
             "web-results" if windows_10 => "Windows 10 has no switch of its own for it.".to_owned(),
-            "web-results" => "Not every Windows 11 has a switch of its own for it yet.".to_owned(),
+            "web-results" if windows == Windows::Eleven => {
+                "Not every Windows 11 has a switch of its own for it yet.".to_owned()
+            }
             // Windows 11 has given the page another name.
             "launches" if windows_10 => "In Settings it is under Privacy > General.".to_owned(),
             _ if windows_10 => {
@@ -319,8 +322,11 @@ impl Switch {
             value: value.to_owned(),
             to: to.map(RegData::dword),
         };
+        // In Europe the switch Settings has is enough, and there it brings web results back as well.
+        let needless = |value: &Value| !on && windows == Windows::ElevenInEurope && value.value == WEB_SEARCH_ON;
         let mut sets: Vec<Set> = self
             .values(windows)
+            .filter(|value| !needless(value))
             .map(|value| set(value.key, value.value, if on { value.on } else { Some(value.off) }))
             .collect();
         if self.id == "web-results" && !on && read(WEB_SEARCH, CORTANA) == Some(1) {
@@ -483,12 +489,19 @@ mod tests {
                 assert!(!web.on(windows, |_, value| others_missing(value)), "{} without the others", off.value);
             }
         }
-        // Outside Europe search still finds websites with this one off, so there it is neither read nor written.
-        let toggle = "IsGlobalWebSearchProviderToggleEnabled";
-        for (windows, counts) in [(Windows::Ten, true), (Windows::Eleven, false), (Windows::ElevenInEurope, true)] {
-            assert_eq!(web.on(windows, |_, value| (value == toggle).then_some(0)), !counts, "{windows:?}");
+        // Search still finds websites with the switch of the other region off, so it is neither read nor written.
+        let (elsewhere, europe) = ("IsWebSuggestionsEnabled", "IsGlobalWebSearchProviderToggleEnabled");
+        for (windows, switch, counts) in [
+            (Windows::Ten, elsewhere, true),
+            (Windows::Ten, europe, true),
+            (Windows::Eleven, elsewhere, true),
+            (Windows::Eleven, europe, false),
+            (Windows::ElevenInEurope, elsewhere, false),
+            (Windows::ElevenInEurope, europe, true),
+        ] {
+            assert_eq!(web.on(windows, |_, value| (value == switch).then_some(0)), !counts, "{windows:?} {switch}");
             let sets = web.sets(false, windows, |_, _| None);
-            assert_eq!(sets.iter().any(|set| set.value == toggle), counts, "{windows:?}");
+            assert_eq!(sets.iter().any(|set| set.value == switch), counts, "{windows:?} {switch}");
         }
     }
 
@@ -556,20 +569,27 @@ mod tests {
                 "In Settings it is under Privacy & security > Speech.",
             ]
         );
+        let web = SWITCHES.iter().find(|switch| switch.id == "web-results").unwrap();
+        assert_eq!(web.found_at(Windows::ElevenInEurope), "In Settings it is under Privacy & security > Search.");
     }
 
     #[test]
-    fn web_results_lock_a_page_of_settings_only_on_windows_11() {
+    fn web_results_lock_a_page_of_settings_only_on_windows_11_outside_europe() {
         let web = SWITCHES.iter().find(|switch| switch.id == "web-results").unwrap();
         let [ten, eleven, europe] = Windows::ALL.map(|windows| web.item(None, true, windows));
-        assert!(ten.recommended() && !ten.preview.cost.contains("your organization"));
-        for eleven in [eleven, europe] {
-            assert!(!eleven.recommended() && eleven.preview.cost.contains("your organization"));
+        for free in [ten, europe] {
+            assert!(free.recommended() && !free.preview.cost.contains("your organization"));
         }
-        // Back on, nothing is left of the value that locks it.
+        assert!(!eleven.recommended() && eleven.preview.cost.contains("your organization"));
         for windows in Windows::ALL {
-            let sets = web.sets(true, windows, |_, _| None);
-            assert_eq!(sets.into_iter().find(|set| set.value == WEB_SEARCH_ON).unwrap().to, None);
+            let locking = |on| {
+                let sets = web.sets(on, windows, |_, _| None);
+                sets.into_iter().find(|set| set.value == WEB_SEARCH_ON).map(|set| set.to)
+            };
+            let off = (windows != Windows::ElevenInEurope).then(|| Some(RegData::dword(0)));
+            assert_eq!(locking(false), off, "{windows:?}");
+            // Back on, nothing is left of it, whoever wrote it.
+            assert_eq!(locking(true), Some(None), "{windows:?}");
         }
     }
 
