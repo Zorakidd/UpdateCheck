@@ -938,6 +938,17 @@ impl App {
         }
     }
 
+    /// Goes on where the app's own files are now, which a move of the user's folders can take along. What was saved
+    /// while they were copied is saved again.
+    fn follow_own_files(&mut self) {
+        let path = state::data_file();
+        if path != self.path {
+            self.place_file = self.place_file.take().map(|_| path.with_file_name("window.json"));
+            self.path = path;
+            self.save();
+        }
+    }
+
     fn push_dialog(&mut self, dialog: Dialog) {
         if self.dialogs.is_empty() {
             self.dialog_focus_pending = true;

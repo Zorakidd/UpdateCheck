@@ -6,6 +6,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{
     DateTime, Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Timelike,
@@ -550,13 +551,29 @@ pub fn data_file() -> PathBuf {
     if let Some(folder) = crate::sandbox::folder() {
         return folder.join("state.json");
     }
-    static DEFAULT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    DEFAULT
-        .get_or_init(|| {
+    in_use()
+        .get_or_insert_with(|| {
             let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
             default_file(profile.as_deref(), crate::system::downloads_dir)
         })
         .clone()
+}
+
+/// The default file once it was looked for, so that all the app keeps stays together while it runs.
+fn in_use() -> MutexGuard<'static, Option<PathBuf>> {
+    static IN_USE: Mutex<Option<PathBuf>> = Mutex::new(None);
+    IN_USE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Goes on with `copy` in place of `original`, as the next start will. A file `UPDATE_CHECK_DATA` names stays.
+pub fn go_on_with(copy: &Path, original: &Path) {
+    replace_in_use(&mut in_use(), copy, original);
+}
+
+fn replace_in_use(in_use: &mut Option<PathBuf>, copy: &Path, original: &Path) {
+    if in_use.as_deref() == Some(original) {
+        *in_use = Some(copy.to_owned());
+    }
 }
 
 /// The file in the account's own Downloads folder if it is there, as it stays there when the folder moves to
@@ -963,6 +980,18 @@ pub mod tests {
         std::fs::create_dir_all(own.parent().unwrap()).unwrap();
         std::fs::write(&own, "{}").unwrap();
         assert_eq!(default_file(), own);
+    }
+
+    #[test]
+    fn only_the_default_file_moves_along() {
+        let (original, copy) = (Path::new(r"D:\a\state.json"), Path::new(r"E:\a\state.json"));
+        let after = |mut in_use: Option<PathBuf>| {
+            replace_in_use(&mut in_use, copy, original);
+            in_use
+        };
+        assert_eq!(after(Some(original.to_owned())), Some(copy.to_owned()));
+        // Never looked for, as the file in use is one that was named.
+        assert_eq!(after(None), None);
     }
 
     #[test]

@@ -438,7 +438,7 @@ fn what_stays() -> Vec<PathBuf> {
 }
 
 /// The app looks for its own files in the Downloads folder of the account's own folder first, and then where Downloads
-/// is. If they are at neither place after a move, they are copied to the new one.
+/// is. If they are at neither place after a move, they are copied to the new one, which it uses from then on.
 fn take_own_files_along(from: &[Place], to: &[Place]) {
     let data = state::data_file();
     let Some(folder) = data.parent() else { return };
@@ -457,8 +457,12 @@ fn take_own_files_along(from: &[Place], to: &[Place]) {
             }
             Ok(())
         });
-        if let Err(error) = copied {
-            applog::warning("folders", format!("Couldn't copy the app's own files: {error}"));
+        match copied {
+            Ok(()) => {
+                state::go_on_with(&new.join(data.file_name().unwrap_or_default()), &data);
+                applog::begin_again();
+            }
+            Err(error) => applog::warning("folders", format!("Couldn't copy the app's own files: {error}")),
         }
     }
 }

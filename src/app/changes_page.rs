@@ -72,6 +72,7 @@ impl App {
             self.changes.list = Some(list);
         }
         if let Some(result) = finished(&mut self.changes.undoing) {
+            self.follow_own_files();
             match result.unwrap_or_else(|| Err("Undoing it stopped unexpectedly.".to_owned())) {
                 Ok(text) => self.changes.result = Some(text),
                 Err(error) => {

@@ -674,6 +674,7 @@ impl Journal {
         if change.undone.is_some() {
             return Err("It is undone already.".to_owned());
         }
+        let is_in_use = self.0 == journal().0;
         let now = now_of(&change.steps.iter().collect::<Vec<_>>());
         // Steps back at what they were before count as undone; others were changed to something new.
         let (mut standing, mut unread, mut changed) = (Vec::new(), Vec::new(), 0);
@@ -724,7 +725,9 @@ impl Journal {
         }
         applog::info("changes", format!("Undid {:?} of {}", change.title, change.at.format("%Y-%m-%d %H:%M")));
         let text = undone(changed, &notes, unread.len());
-        self.update(|changes| {
+        // The user's folders can have taken the list along.
+        let list = if is_in_use { journal() } else { self.clone() };
+        list.update(|changes| {
             if let Some(change) = changes.iter_mut().find(|change| change.id == id) {
                 if unread.is_empty() {
                     change.undone = Some(state::local_now());

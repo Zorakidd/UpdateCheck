@@ -199,6 +199,7 @@ impl App {
                 self.dialogs.pop_front();
                 self.dialog_focus_pending = !self.dialogs.is_empty();
             }
+            self.follow_own_files();
             match result {
                 Some(Made { title, ticks, says, result: Ok(()) }) => {
                     applog::info("setup", format!("Finished with {title}."));

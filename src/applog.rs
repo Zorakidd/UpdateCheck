@@ -60,6 +60,13 @@ fn write(level: Level, target: &str, message: impl Display) {
     append(&mut writer, &log_file(), &line);
 }
 
+/// Finds the log anew at the next message, once it is at another place.
+pub fn begin_again() {
+    if let Ok(mut writer) = WRITER.lock() {
+        *writer = None;
+    }
+}
+
 /// Add the line, after starting the log anew if it has grown past the limit: when the app starts, and while it
 /// runs too, as it may for weeks.
 fn append(log: &mut Option<Log>, path: &Path, line: &str) {
