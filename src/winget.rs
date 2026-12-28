@@ -3,10 +3,13 @@
 //! Asked for it, Windows does the same within a second or two, for this account alone and without administrator rights.
 //! Microsoft describes it at https://learn.microsoft.com/windows/package-manager/winget/.
 
-use windows::Management::Deployment::{DeploymentOptions, PackageManager};
+use std::io;
+use std::path::PathBuf;
+
+use windows::Management::Deployment::{DeploymentOptions, PackageManager, PackageTypes};
 use windows::core::HSTRING;
 
-use crate::{sandbox, system};
+use crate::{applog, sandbox, store, system};
 
 /// App Installer's package family, the same on every PC.
 const APP_INSTALLER: &str = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe";
@@ -14,32 +17,122 @@ const APP_INSTALLER: &str = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe";
 /// App Installer in Microsoft Store, for a PC that doesn't have it, or has one from before winget.
 pub const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1";
 
-/// Under this name a sandbox pretends that winget is `MISSING`, or that Windows can't set it up either.
+/// Microsoft's page about winget, which also says how to get it without the Store.
+const ABOUT: &str = "https://learn.microsoft.com/windows/package-manager/winget/";
+
+/// The page of Settings closest to App execution aliases among those with an address Microsoft names, on Windows 10
+/// and 11 alike.
+const APPS_IN_SETTINGS: &str = "ms-settings:appsfeatures";
+
+/// Under this name a sandbox pretends that winget is `MISSING`, or that Windows can't set it up either, or sets it up
+/// without there being a winget to run.
 const PRETENDED: &str = "winget";
 const MISSING: &str = "missing";
 const NOT_TO_BE_HAD: &str = "not to be had";
+const SWITCHED_OFF: &str = "switched off";
+
+/// Why there is no winget even after Windows was asked to set it up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// Windows couldn't, or App Installer is from before winget, and there is no Microsoft Store to get it from.
+    NoStore,
+    /// Windows couldn't, or App Installer is from before winget.
+    NotSetUp,
+    /// Windows did, yet there is none to run: it may be switched off under App execution aliases.
+    SwitchedOff,
+}
+
+/// Why there is none, for the window, and what Windows said, for the log.
+pub type Failure = (Missing, String);
+
+impl Missing {
+    /// What the dialog's buttons but the last open, from left to right.
+    pub fn ways_on(self) -> &'static [&'static str] {
+        match self {
+            Missing::NoStore => &[ABOUT],
+            Missing::NotSetUp => &[STORE_PAGE, ABOUT],
+            Missing::SwitchedOff => &[APPS_IN_SETTINGS, ABOUT],
+        }
+    }
+}
 
 /// Whether there is no winget to run yet. A sandbox never runs it, and only says it's missing where that is pretended.
 pub fn missing() -> bool {
     if sandbox::on() {
-        return sandbox::pretended(PRETENDED).is_some_and(|text| text == MISSING || text == NOT_TO_BE_HAD);
+        return sandbox::pretended(PRETENDED)
+            .is_some_and(|text| [MISSING, NOT_TO_BE_HAD, SWITCHED_OFF].contains(&text.as_str()));
     }
     system::winget().is_none()
 }
 
 /// Has Windows set winget up for this account, and waits until that is done.
-pub fn set_up() -> Result<(), String> {
-    if sandbox::on() {
+pub fn set_up() -> Result<(), Failure> {
+    let registered = if sandbox::on() {
         // Long enough to see that the window says so meanwhile.
         std::thread::sleep(std::time::Duration::from_secs(2));
-        if sandbox::pretended(PRETENDED).is_some_and(|text| text == NOT_TO_BE_HAD) {
-            return Err("it is pretended not to be had".to_owned());
+        match sandbox::pretended(PRETENDED).as_deref() {
+            Some(NOT_TO_BE_HAD) => Err("it is pretended not to be had".to_owned()),
+            Some(SWITCHED_OFF) => Ok(()),
+            _ => {
+                sandbox::pretend(PRETENDED, "here");
+                Ok(())
+            }
         }
-        sandbox::pretend(PRETENDED, "here");
-        return Ok(());
+    } else {
+        register().map_err(|error| format!("{} (error 0x{:08X})", error.message(), error.code().0 as u32))
+    };
+    outcome(registered, missing(), brings_winget, store::missing)
+}
+
+/// What came of having Windows set App Installer up. Whether App Installer brings winget and whether there is a
+/// Microsoft Store are only looked up if they matter.
+fn outcome(
+    registered: Result<(), String>,
+    missing: bool,
+    brings_winget: impl FnOnce() -> bool,
+    no_store: impl FnOnce() -> bool,
+) -> Result<(), Failure> {
+    let error = match registered {
+        Ok(()) if !missing => return Ok(()),
+        Ok(()) if brings_winget() => {
+            return Err((Missing::SwitchedOff, "App Installer is set up, but there is no winget to run".to_owned()));
+        }
+        Ok(()) => "App Installer is set up, but is from before winget".to_owned(),
+        Err(error) => error,
+    };
+    Err((if no_store() { Missing::NoStore } else { Missing::NotSetUp }, error))
+}
+
+/// Whether the App Installer set up for this account comes with winget, which the first ones didn't. Where that can't
+/// be read, it is taken to.
+fn brings_winget() -> bool {
+    if sandbox::on() {
+        return true;
     }
-    register().map_err(|error| format!("{} (error 0x{:08X})", error.message(), error.code().0 as u32))?;
-    if missing() { Err("App Installer is set up, but has no winget".to_owned()) } else { Ok(()) }
+    manifest().map_or_else(
+        |error| {
+            applog::warning("winget", format!("Couldn't look into App Installer: {error}"));
+            true
+        },
+        |manifest| names_winget(&manifest),
+    )
+}
+
+/// What App Installer says about itself to Windows.
+fn manifest() -> io::Result<String> {
+    let packages = PackageManager::new()?.FindPackagesByUserSecurityIdPackageFamilyNameWithPackageTypes(
+        &HSTRING::new(),
+        &HSTRING::from(APP_INSTALLER),
+        PackageTypes::Main,
+    )?;
+    let package = packages.into_iter().next().ok_or(io::ErrorKind::NotFound)?;
+    let folder = PathBuf::from(package.InstalledPath()?.to_os_string());
+    std::fs::read_to_string(folder.join("AppxManifest.xml"))
+}
+
+/// Whether a manifest has the alias that winget is run by.
+fn names_winget(manifest: &str) -> bool {
+    manifest.to_ascii_lowercase().contains("alias=\"winget.exe\"")
 }
 
 fn register() -> windows::core::Result<()> {
@@ -54,4 +147,40 @@ fn register() -> windows::core::Result<()> {
     let result = operation.join()?;
     operation.ErrorCode()?.ok()?;
     result.ExtendedErrorCode()?.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_installer_from_before_winget_is_told_from_later_ones() {
+        assert!(names_winget(r#"<desktop:ExecutionAlias Alias="winget.exe"/>"#));
+        assert!(names_winget(r#"<desktop:ExecutionAlias Alias="WinGet.exe" />"#));
+        assert!(!names_winget(r#"<Application Id="App" Executable="AppInstaller.exe" EntryPoint="App">"#));
+    }
+
+    #[test]
+    fn what_is_in_the_way_decides_where_to_go_on() {
+        let failed = || Err("not found".to_owned());
+        for (registered, missing, brings_winget, no_store, expected) in [
+            (Ok(()), false, true, false, None),
+            // The Store has nothing to do with it once an App Installer with winget is set up.
+            (Ok(()), true, true, false, Some((Missing::SwitchedOff, "ms-settings:"))),
+            (Ok(()), true, true, true, Some((Missing::SwitchedOff, "ms-settings:"))),
+            // One from before winget has to be updated.
+            (Ok(()), true, false, false, Some((Missing::NotSetUp, "ms-windows-store:"))),
+            (Ok(()), true, false, true, Some((Missing::NoStore, "https://learn.microsoft.com/"))),
+            (failed(), true, true, false, Some((Missing::NotSetUp, "ms-windows-store:"))),
+            (failed(), true, true, true, Some((Missing::NoStore, "https://learn.microsoft.com/"))),
+        ] {
+            let why = outcome(registered, missing, || brings_winget, || no_store).err().map(|(why, _)| why);
+            assert_eq!(why, expected.map(|(why, _)| why));
+            if let Some((why, first)) = expected {
+                assert!(why.ways_on()[0].starts_with(first), "{why:?}");
+                // Whatever stands in the way of the first, Microsoft's page is there too.
+                assert_eq!(why.ways_on().last(), Some(&ABOUT), "{why:?}");
+            }
+        }
+    }
 }

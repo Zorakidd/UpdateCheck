@@ -28,7 +28,8 @@ and `UPDATE_CHECK_TAB` opens a tab by its name (`Apps`, `PC info`), or a page: `
 reads. The temp folder, `state.json` and an `AppData` folder for what Free up space cleans up are in there too,
 the folders with the user's files are in `Profile`, a drive they are moved to is a folder in `Drives`,
 steps as administrator and removing apps are only pretended, and nothing else is opened. It runs beside a copy that
-is already open. Delete the folder to start over.
+is already open. Delete the folder to start over. Text values under `Software\UpdateCheck-sandbox` pretend what this PC
+isn't: `winget` can be `missing`, `not to be had` or `switched off`, and `store` can be `missing`.
 
 The tests marked `#[ignore]` read this PC (its apps, devices, temp folder, what starts with Windows and
 what the setup would offer), ask Windows Update or NVIDIA's lookup, or run the USB reset script for a disk

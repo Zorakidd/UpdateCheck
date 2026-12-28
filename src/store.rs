@@ -1,10 +1,12 @@
-//! The Microsoft Store's own settings. It keeps them in its app data, which Windows lets the user's other programs
-//! read and write. A setting that isn't there is as the Store comes, turned on.
+//! Whether there is a Microsoft Store, which some versions of Windows come without, and its own settings. It keeps them
+//! in its app data, which Windows lets the user's other programs read and write. A setting that isn't there is as the
+//! Store comes, turned on.
 
 use std::io;
 
 use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Management::Core::ApplicationDataManager;
+use windows::Management::Deployment::{PackageManager, PackageTypes};
 use windows::Storage::{ApplicationData, ApplicationDataContainer, ApplicationDataCreateDisposition};
 use windows::core::{HRESULT, HSTRING, Interface};
 use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
@@ -12,6 +14,28 @@ use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use crate::{applog, sandbox};
 
 const FAMILY: &str = "Microsoft.WindowsStore_8wekyb3d8bbwe";
+
+/// Whether this account has no Microsoft Store, for sure: where Windows can't say, it is taken to be there. A sandbox
+/// can pretend that "store" is "missing". Asks Windows, so not for the window's thread.
+pub fn missing() -> bool {
+    if sandbox::pretended("store").is_some_and(|text| text == "missing") {
+        return true;
+    }
+    let installed = installed().unwrap_or_else(|error| {
+        applog::warning("store", format!("Couldn't find out whether there is a Microsoft Store: {error}"));
+        true
+    });
+    !installed
+}
+
+fn installed() -> windows::core::Result<bool> {
+    let packages = PackageManager::new()?.FindPackagesByUserSecurityIdPackageFamilyNameWithPackageTypes(
+        &HSTRING::new(),
+        &HSTRING::from(FAMILY),
+        PackageTypes::Main,
+    )?;
+    Ok(packages.into_iter().next().is_some())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
@@ -133,6 +157,8 @@ mod tests {
     #[test]
     #[ignore]
     fn look_at_this_pcs_store() {
+        let started = std::time::Instant::now();
+        println!("missing {:?} in {:?}", missing(), started.elapsed());
         for setting in Setting::ALL {
             let started = std::time::Instant::now();
             println!("{} {:?} in {:?}", setting.name(), read(setting), started.elapsed());

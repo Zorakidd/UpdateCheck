@@ -415,8 +415,8 @@ enum Dialog {
     AskReminder,
     /// That this version of Windows no longer gets updates, told once.
     SupportEnded(support::Ended),
-    /// That winget is needed, and that Windows couldn't set it up.
-    WingetMissing,
+    /// That winget is needed, and why there still is none.
+    WingetMissing(winget::Missing),
     RestoreDefaults,
     RemoveApps(Vec<apps::App>),
     UndoChange(Box<changes::Change>),
@@ -632,7 +632,7 @@ pub struct App {
     /// The consoles Open buttons started, such as winget's.
     consoles: Vec<Console>,
     /// Setting winget up where Windows hasn't yet, for what needs it.
-    winget_setup: Option<Task<(AfterWinget, Result<(), String>)>>,
+    winget_setup: Option<Task<(AfterWinget, Result<(), winget::Failure>)>>,
     dialogs: VecDeque<Dialog>,
     dialog_focus_pending: bool,
     /// How many dialogs are done with.
@@ -1139,11 +1139,11 @@ impl App {
                     AfterWinget::Install(packages) => self.install_apps(packages),
                 }
             }
-            Some((_, Err(error))) => {
+            Some((_, Err((why, error)))) => {
                 applog::warning("winget", format!("Windows couldn't set winget up: {error}"));
-                self.push_dialog(Dialog::WingetMissing);
+                self.push_dialog(Dialog::WingetMissing(why));
             }
-            None => self.push_dialog(Dialog::WingetMissing),
+            None => self.push_dialog(Dialog::WingetMissing(winget::Missing::NotSetUp)),
         }
     }
 
@@ -1290,9 +1290,9 @@ impl App {
                     self.actions.push(Action::OpenUrl(support::WINDOWS_UPDATE.to_owned()));
                 }
             }
-            Dialog::WingetMissing => {
-                if answer == Some(0) {
-                    let target = winget::STORE_PAGE.to_owned();
+            Dialog::WingetMissing(why) => {
+                if let Some(target) = answer.and_then(|index| why.ways_on().get(index)) {
+                    let target = (*target).to_owned();
                     self.actions.push(Action::OpenForStep { target, step: pending::WINGET });
                 }
             }
@@ -1915,15 +1915,39 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             buttons: vec![("Open Windows Update".to_owned(), Look::Primary), ("Close".to_owned(), Look::Secondary)],
             ..Default::default()
         },
-        Dialog::WingetMissing => DialogText {
-            title: "winget isn't on this PC yet".to_owned(),
-            body: "This needs winget, Windows' own tool for installing and updating apps. It comes with App \
-                   Installer, and Windows couldn't set that up just now.\n\nGet or update App Installer in Microsoft \
-                   Store, then try again."
-                .to_owned(),
-            buttons: vec![("Open Microsoft Store".to_owned(), Look::Primary), ("Close".to_owned(), Look::Secondary)],
-            ..Default::default()
-        },
+        Dialog::WingetMissing(why) => {
+            let (title, rest, first) = match why {
+                winget::Missing::NoStore => (
+                    "winget isn't on this PC yet",
+                    "It comes from Microsoft Store, which this PC doesn't have.\n\nMicrosoft's page about winget says \
+                     how else to get it. Try again after that.",
+                    None,
+                ),
+                winget::Missing::NotSetUp => (
+                    "winget isn't on this PC yet",
+                    "It comes with App Installer, but Windows couldn't set it up just now.\n\nGet or update App \
+                     Installer in Microsoft Store, then try again. If the Store is blocked, Microsoft's page about \
+                     winget says how else to get it.",
+                    Some("Open Microsoft Store"),
+                ),
+                winget::Missing::SwitchedOff => (
+                    "winget may be switched off",
+                    "App Installer, which it comes with, is set up, but Windows still finds no winget.\n\nSearch \
+                     Settings for App execution aliases, turn winget on there, then try again. If it isn't listed, \
+                     Microsoft's page about winget says how to get it.",
+                    Some("Open Settings"),
+                ),
+            };
+            let page = ("Open Microsoft's page".to_owned(), if first.is_some() { Look::Quiet } else { Look::Primary });
+            let mut buttons: Vec<_> = first.map(|label| (label.to_owned(), Look::Primary)).into_iter().collect();
+            buttons.extend([page, ("Close".to_owned(), Look::Secondary)]);
+            DialogText {
+                title: title.to_owned(),
+                body: format!("This needs winget, Windows' own tool for installing and updating apps. {rest}"),
+                buttons,
+                ..Default::default()
+            }
+        }
         Dialog::Tidy { area, items, on } => {
             let (title, button) = tidy_page::question(*area, items, *on);
             let lasting = !on && items.iter().any(|item| item.preview.lasting);
@@ -2475,13 +2499,40 @@ mod tests {
     #[test]
     fn removing_apps_starts_on_cancel() {
         let settings = state::Settings::default();
-        let text = dialog_text(&Dialog::WingetMissing, &settings);
-        assert_eq!(text.buttons[0].0, "Open Microsoft Store");
-        assert!(winget::STORE_PAGE.starts_with("ms-windows-store:"));
         let text = dialog_text(&Dialog::RestoreDefaults, &settings);
         assert_eq!(text.buttons[text.focus].0, "Cancel");
         let text = dialog_text(&Dialog::RemoveApps(Vec::new()), &settings);
         assert_eq!(text.buttons[text.focus].0, "Cancel");
+    }
+
+    #[test]
+    fn a_missing_winget_has_a_way_on_whatever_is_in_the_way() {
+        use winget::Missing::{NoStore, NotSetUp, SwitchedOff};
+        let page = "Open Microsoft's page";
+        for (why, expected) in [
+            (NoStore, vec![page, "Close"]),
+            (NotSetUp, vec!["Open Microsoft Store", page, "Close"]),
+            (SwitchedOff, vec!["Open Settings", page, "Close"]),
+        ] {
+            let text = dialog_text(&Dialog::WingetMissing(why), &state::Settings::default());
+            let labels: Vec<&str> = text.buttons.iter().map(|(label, _)| label.as_str()).collect();
+            assert_eq!(labels, expected);
+            // Each but Close opens something, and only the first stands out.
+            assert_eq!(why.ways_on().len(), labels.len() - 1, "{why:?}");
+            let bold = text.buttons.iter().filter(|(_, look)| *look == Look::Primary).count();
+            assert!(bold == 1 && text.buttons[0].1 == Look::Primary, "{why:?}");
+
+            // They fit beside each other.
+            let ctx = dialog_context();
+            let mut widths = 0.0;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let sizes = text.buttons.iter().map(|(label, look)| ui::button_size(ui, label, *look).x);
+                widths = sizes.sum::<f32>() + ui.spacing().item_spacing.x * (labels.len() - 1) as f32;
+            })
+            .textures_delta
+            .clear();
+            assert!(widths > 100.0 && widths <= 380.0, "{why:?} {widths}");
+        }
     }
 
     #[test]
