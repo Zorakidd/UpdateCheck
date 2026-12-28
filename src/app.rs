@@ -426,6 +426,30 @@ fn scroll_key(ctx: &egui::Context) -> Option<Key> {
     ctx.input_mut(|input| SCROLL_KEYS.into_iter().find(|key| input.consume_key(Modifiers::NONE, *key)))
 }
 
+/// What the keyboard was on before a dialog took it. egui forgets that, and Tab would then start over at the top.
+#[derive(Default)]
+struct KeyboardBefore(Option<Id>);
+
+impl KeyboardBefore {
+    /// To be called before a dialog takes the keyboard. One right after another leaves it as it is.
+    fn note(&mut self, ctx: &egui::Context) {
+        ctx.memory(|memory| {
+            if memory.top_modal_layer().is_none() {
+                self.0 = memory.focused();
+            }
+        });
+    }
+
+    /// To be called in a frame without a dialog, once the page is drawn: until then egui keeps the keyboard from all that
+    /// was behind the last one.
+    fn give_back(&mut self, ctx: &egui::Context) {
+        if let Some(id) = self.0.take() {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            ctx.request_repaint();
+        }
+    }
+}
+
 enum Dialog {
     Message {
         title: String,
@@ -702,6 +726,7 @@ pub struct App {
     winget_setup: Option<WingetSetup>,
     dialogs: VecDeque<Dialog>,
     dialog_focus_pending: bool,
+    keyboard_before: KeyboardBefore,
     /// How many dialogs are done with.
     dialogs_answered: u32,
     dialog_scrolled: Scrolled,
@@ -787,6 +812,7 @@ impl App {
             winget_setup: None,
             dialogs: VecDeque::new(),
             dialog_focus_pending: false,
+            keyboard_before: KeyboardBefore::default(),
             dialogs_answered: 0,
             dialog_scrolled: Scrolled::default(),
             actions: Vec::new(),
@@ -1642,10 +1668,13 @@ impl App {
     }
 
     fn dialog(&mut self, ctx: &egui::Context) {
-        let Some(dialog) = self.dialogs.front() else { return };
+        let Some(dialog) = self.dialogs.front() else { return self.keyboard_before.give_back(ctx) };
         let text = dialog_text(dialog, &self.state.settings);
         let id = dialog_id(dialog, self.dialogs_answered);
         let focus = std::mem::take(&mut self.dialog_focus_pending);
+        if focus {
+            self.keyboard_before.note(ctx);
+        }
         let delta = scroll_key(ctx).map(|key| self.dialog_scrolled.delta(key));
         let ShownDialog { modal, picks, scrolled } = show_dialog(ctx, id, &text, focus, delta);
         self.dialog_scrolled = scrolled;
@@ -2628,6 +2657,46 @@ mod tests {
             }
             assert_eq!(width, dialog, "in a window of {window}");
         }
+    }
+
+    #[test]
+    fn the_keyboard_is_back_where_it_was_once_the_dialogs_are_closed() {
+        let ctx = dialog_context();
+        let text = message("That didn't work", 1);
+        let mut before = KeyboardBefore::default();
+        // One frame of a window with two buttons, and the dialog over it. Returns which button the keyboard is on.
+        let mut frame = |dialog: Option<(&str, bool)>, key: Option<Key>| {
+            let modifiers = Modifiers::NONE;
+            let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(760.0, 700.0));
+            let events = key.map(press).into_iter().collect();
+            let input = egui::RawInput { screen_rect: Some(window), events, ..Default::default() };
+            let mut buttons = Vec::new();
+            let mut output = ctx.run_ui(input, |ui| {
+                buttons = ["Open", "Clean up"].map(|label| ui::button(ui, label, Look::Quiet).id).to_vec();
+                let Some((name, opens)) = dialog else { return before.give_back(ui.ctx()) };
+                if opens {
+                    before.note(ui.ctx());
+                }
+                show_dialog(ui.ctx(), Id::unique(name), &text, opens, None);
+            });
+            output.textures_delta.clear();
+            let focused = ctx.memory(|memory| memory.focused());
+            buttons.iter().position(|button| Some(*button) == focused)
+        };
+        // Opened with the mouse, so there is nothing to give back.
+        assert_eq!(frame(None, None), None);
+        assert_eq!(frame(Some(("one", true)), None), None);
+        assert_eq!(frame(Some(("one", false)), Some(Key::Enter)), None);
+        assert_eq!([frame(None, None), frame(None, None)], [None, None]);
+        // With the keyboard, and a second dialog follows on the first.
+        assert_eq!(frame(None, Some(Key::Tab)), Some(0));
+        assert_eq!(frame(None, Some(Key::Tab)), Some(1));
+        assert_eq!(frame(Some(("two", true)), Some(Key::Enter)), None);
+        assert_eq!(frame(Some(("two", false)), Some(Key::Enter)), None);
+        assert_eq!(frame(Some(("three", true)), None), None);
+        assert_eq!(frame(Some(("three", false)), Some(Key::Escape)), None);
+        assert_eq!([frame(None, None), frame(None, None), frame(None, None)], [Some(1); 3]);
     }
 
     #[test]
