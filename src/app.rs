@@ -581,8 +581,8 @@ impl Registry {
 enum AfterWinget {
     /// Opening this step of the checklist.
     Step(String),
-    /// Installing these packages.
-    Install(Vec<String>),
+    /// Installing the apps ticked on the Set up tab by then.
+    Install,
 }
 
 /// The checklist as it was before a step was removed or the default steps restored.
@@ -1136,7 +1136,7 @@ impl App {
                 applog::info("winget", "winget is set up.");
                 match then {
                     AfterWinget::Step(id) => self.open_step(&id),
-                    AfterWinget::Install(packages) => self.install_apps(packages),
+                    AfterWinget::Install => self.install_apps(),
                 }
             }
             Some((_, Err((why, error)))) => {

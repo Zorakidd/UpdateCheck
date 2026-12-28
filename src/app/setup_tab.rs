@@ -354,16 +354,7 @@ impl App {
 
     /// The winget packages of the apps ticked and not installed, by name.
     fn chosen_setup_apps(&self) -> Vec<(&'static str, String)> {
-        let Some(lists) = &self.setup.lists else { return Vec::new() };
-        lists
-            .apps
-            .iter()
-            .filter(|offer| !offer.installed && self.setup.selected.contains(offer.key))
-            .filter_map(|offer| match &offer.source {
-                Source::Winget(package) => Some((offer.name, package.clone())),
-                Source::Page(_) => None,
-            })
-            .collect()
+        self.setup.lists.as_ref().map_or_else(Vec::new, |lists| ticked(&lists.apps, &self.setup.selected))
     }
 
     /// The Set up tab's footer, which installs what is ticked and stays in view however far the list scrolls.
@@ -374,13 +365,18 @@ impl App {
         let (title, text) = install_note(&names, self.registry.winget_missing, ready);
         let enabled = ready && !chosen.is_empty();
         if super::button_row(ui, Id::unique("install-apps"), &title, text, INSTALL, Look::Primary, enabled).clicked() {
-            self.install_apps(chosen.into_iter().map(|(_, package)| package).collect());
+            self.install_apps();
         }
     }
 
-    pub(super) fn install_apps(&mut self, packages: Vec<String>) {
+    /// Installs what is ticked now, which may have changed since the click if winget had to be set up first.
+    pub(super) fn install_apps(&mut self) {
+        let packages: Vec<String> = self.chosen_setup_apps().into_iter().map(|(_, package)| package).collect();
+        if packages.is_empty() {
+            return;
+        }
         if winget::missing() {
-            self.set_up_winget(AfterWinget::Install(packages));
+            self.set_up_winget(AfterWinget::Install);
             return;
         }
         let command = setup::install_command(&packages);
@@ -556,6 +552,17 @@ fn status_row(
     ui::named_button(ui, place, id, label, || ui::spoken(label, title), look, enabled).clicked()
 }
 
+/// The names and winget packages of the apps in `selected` that aren't installed.
+fn ticked(apps: &[Offer], selected: &BTreeSet<String>) -> Vec<(&'static str, String)> {
+    apps.iter()
+        .filter(|offer| !offer.installed && selected.contains(offer.key))
+        .filter_map(|offer| match &offer.source {
+            Source::Winget(package) => Some((offer.name, package.clone())),
+            Source::Page(_) => None,
+        })
+        .collect()
+}
+
 /// What the footer says about the apps ticked, by their names, and what winget does with them. `winget_missing` is
 /// whether it has to be set up first, and `ready` whether that isn't being done right now.
 fn install_note(chosen: &[&str], winget_missing: bool, ready: bool) -> (String, &'static str) {
@@ -578,6 +585,28 @@ fn install_note(chosen: &[&str], winget_missing: bool, ready: bool) -> (String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_ticked_when_it_starts_gets_installed() {
+        let app = |key, source| Offer { key, name: key, note: "", source, installed: false };
+        let package = |id: &str| Source::Winget(id.to_owned());
+        let mut apps = vec![
+            app("steam", package("Valve.Steam")),
+            app("discord", package("Discord.Discord")),
+            app("vlc", package("VideoLAN.VLC")),
+            app("driver", Source::Page("https://example.com")),
+        ];
+        let packages = |apps: &[Offer], selected: &[&str]| -> Vec<String> {
+            let selected = selected.iter().map(|key| (*key).to_owned()).collect();
+            ticked(apps, &selected).into_iter().map(|(_, package)| package).collect()
+        };
+        assert_eq!(packages(&apps, &["discord", "steam"]), ["Valve.Steam", "Discord.Discord"]);
+        // One unticked and one ticked while winget was being set up.
+        assert_eq!(packages(&apps, &["discord", "vlc", "driver"]), ["Discord.Discord", "VideoLAN.VLC"]);
+        apps[1].installed = true;
+        assert_eq!(packages(&apps, &["discord", "vlc"]), ["VideoLAN.VLC"]);
+        assert!(packages(&apps, &[]).is_empty());
+    }
 
     #[test]
     fn the_footer_says_when_winget_has_to_be_set_up_first() {
