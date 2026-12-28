@@ -197,9 +197,10 @@ rest you tick off yourself.
   with their free space, and **Move files** moves Documents, Downloads, Music, Pictures and Videos there, with
   everything in them. Windows and most programs save there from then on. A program that remembers the old folder, such
   as a browser or one that records videos, has to be shown the new one. Every file is copied first and deleted at the
-  old place only once all are there, so nothing is lost if you cancel or something goes wrong. The desktop, folders in
-  OneDrive or at a place you chose yourself, and Update Check's own folder stay where they are. USB drives aren't
-  offered, as your files would be gone whenever one is unplugged. Undo moves everything back.
+  old place only once all are there, so nothing is lost if you cancel or something goes wrong. If you restart or shut
+  down the PC meanwhile, Windows says that your files are still being moved, and you can go back and wait. The desktop,
+  folders in OneDrive or at a place you chose yourself, and Update Check's own folder stay where they are. USB drives
+  aren't offered, as your files would be gone whenever one is unplugged. Undo moves everything back.
   The developer build also has **File extensions**, which shows files with their full names in File Explorer.
 - **Apps**: Discord, Firefox in your Windows language, Spotify, Steam and Ubisoft Connect, plus Razer Synapse
   or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install

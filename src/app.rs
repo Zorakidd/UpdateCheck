@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use eframe::egui_wgpu::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
 use eframe::egui_wgpu::{self, wgpu};
 use egui::{
     Align2, Color32, CornerRadius, Frame, Id, Key, Margin, Modifiers, Rect, Role, ScrollArea, Sense, Shadow, Stroke,
@@ -215,9 +216,10 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool, update: bool) ->
 struct Shown(Rc<RefCell<Option<App>>>);
 
 impl eframe::App for Shown {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if let Some(app) = self.0.borrow_mut().as_mut() {
             app.logic(ctx);
+            app.hold_up_restart(frame);
         }
     }
 
@@ -595,6 +597,8 @@ pub struct App {
     /// Where the window was when the last frame was drawn, and the file to keep that in, but for a test.
     place: Option<Place>,
     place_file: Option<PathBuf>,
+    /// Keeps Windows from restarting in the middle of a move of the user's files.
+    hold_up: Option<folders::HoldUp>,
     page: Page,
     tab: Tab,
     search: Arc<SharedSearch>,
@@ -685,6 +689,7 @@ impl App {
             path,
             place: None,
             place_file: None,
+            hold_up: None,
             page: Page::Main,
             tab: Tab::Checklist,
             search,
@@ -1583,6 +1588,18 @@ impl App {
             Some(("Still changing a setting", "Wait a moment until it is done."))
         } else {
             None
+        }
+    }
+
+    /// Has Windows ask before it restarts while the user's files are moved, and no longer than that.
+    fn hold_up_restart(&mut self, frame: &eframe::Frame) {
+        if folders::progress().is_none() {
+            self.hold_up = None;
+        } else if self.hold_up.is_none()
+            && let Ok(window) = frame.window_handle()
+            && let RawWindowHandle::Win32(window) = window.as_raw()
+        {
+            self.hold_up = Some(folders::HoldUp::new(window.hwnd.get() as _));
         }
     }
 

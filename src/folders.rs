@@ -12,18 +12,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
-use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Storage::FileSystem::{
     CopyFileExW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY,
     FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_SYSTEM,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES, GetDriveTypeW, GetLogicalDrives, MoveFileExW,
     SetFileAttributesW,
 };
+use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalDocuments, FOLDERID_LocalDownloads, FOLDERID_LocalMusic,
-    FOLDERID_LocalPictures, FOLDERID_LocalVideos, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos,
-    KF_FLAG_CREATE, KF_FLAG_DONT_VERIFY, KF_FLAG_INIT, SHSetKnownFolderPath,
+    DefSubclassProc, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalDocuments, FOLDERID_LocalDownloads,
+    FOLDERID_LocalMusic, FOLDERID_LocalPictures, FOLDERID_LocalVideos, FOLDERID_Music, FOLDERID_Pictures,
+    FOLDERID_Profile, FOLDERID_Videos, KF_FLAG_CREATE, KF_FLAG_DONT_VERIFY, KF_FLAG_INIT, RemoveWindowSubclass,
+    SHSetKnownFolderPath, SetWindowSubclass,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_NCDESTROY, WM_QUERYENDSESSION};
 use windows_sys::core::GUID;
 
 use crate::system::{self, Hive, wide};
@@ -373,6 +376,58 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         *running() = None;
+    }
+}
+
+/// Has Windows ask before it restarts or shuts down, for as long as this lives. It names the app and says that files
+/// are being moved, and the user can wait or go on anyway.
+pub struct HoldUp {
+    window: HWND,
+}
+
+impl HoldUp {
+    /// Windows takes this only from the thread that made the window. Without it, a restart cuts the move off.
+    pub fn new(window: HWND) -> Self {
+        let reason = wide("Your files are still being moved.");
+        // SAFETY: both calls only take a window, and refuse one that is gone or another thread's. The reason ends with
+        // a zero and is copied, and `answer` lives as long as the program.
+        unsafe {
+            ShutdownBlockReasonCreate(window, reason.as_ptr());
+            SetWindowSubclass(window, Some(answer), 0, 0);
+        }
+        Self { window }
+    }
+}
+
+impl Drop for HoldUp {
+    fn drop(&mut self) {
+        // SAFETY: as in `new`. A window that is gone has taken both with it.
+        unsafe {
+            RemoveWindowSubclass(self.window, Some(answer), 0);
+            ShutdownBlockReasonDestroy(self.window);
+        }
+    }
+}
+
+/// Gets the window's messages first: says no to the end of the session while files are being moved, and passes on
+/// everything else.
+unsafe extern "system" fn answer(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_QUERYENDSESSION && progress().is_some() {
+        return 0;
+    }
+    // SAFETY: the arguments are the ones Windows called this with, for a window of this thread.
+    unsafe {
+        if message == WM_NCDESTROY {
+            RemoveWindowSubclass(window, Some(answer), id);
+        }
+        DefSubclassProc(window, message, wparam, lparam)
     }
 }
 
@@ -899,7 +954,11 @@ fn delete_empty(folder: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::ptr::{null, null_mut};
     use std::time::Duration;
+
+    use windows_sys::Win32::System::Shutdown::ShutdownBlockReasonQuery;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SendMessageW};
 
     use super::*;
     use crate::state::tests::{TestDir, temp_dir};
@@ -915,6 +974,59 @@ mod tests {
 
     fn read(root: &Path, at: &str) -> String {
         fs::read_to_string(root.join(at)).unwrap()
+    }
+
+    #[test]
+    fn a_restart_waits_only_while_files_are_moved() {
+        // Never shown.
+        // SAFETY: the class is one of Windows' own, the strings end with a zero, and nothing else is pointed to.
+        let window = unsafe {
+            CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                wide("").as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        };
+        assert!(!window.is_null());
+        // SAFETY: the window is this thread's, and the message has nothing to point to.
+        let may_end = || unsafe { SendMessageW(window, WM_QUERYENDSESSION, 0, 0) } != 0;
+        let reason = || {
+            let mut text = [0; 100];
+            let mut length = 100;
+            // SAFETY: `length` says how much room `text` has.
+            let given = unsafe { ShutdownBlockReasonQuery(window, text.as_mut_ptr(), &raw mut length) } != 0;
+            given.then(|| String::from_utf16_lossy(&text[..length as usize]).trim_end_matches('\0').to_owned())
+        };
+        assert!(may_end());
+
+        let move_ = Running::start().unwrap();
+        let hold_up = HoldUp::new(window);
+        assert!(!may_end());
+        assert_eq!(reason().as_deref(), Some("Your files are still being moved."));
+        // The move is over a moment before the window takes that in.
+        drop(move_);
+        assert!(may_end());
+
+        let move_ = Running::start().unwrap();
+        assert!(!may_end());
+        drop(hold_up);
+        assert!(may_end());
+        assert_eq!(reason(), None);
+
+        // The window going away first does no harm.
+        let hold_up = HoldUp::new(window);
+        // SAFETY: the window is this thread's and isn't used afterwards.
+        assert!(unsafe { DestroyWindow(window) } != 0);
+        drop((hold_up, move_));
     }
 
     /// Everything in a folder, sorted, folders with a backslash at the end.
