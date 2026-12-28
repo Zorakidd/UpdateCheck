@@ -28,6 +28,11 @@ pub fn missing() -> bool {
     !installed
 }
 
+/// Whether a step's action opens a page of the Microsoft Store.
+pub fn opened_by(action: &str) -> bool {
+    action.trim().trim_matches('"').to_ascii_lowercase().starts_with("ms-windows-store:")
+}
+
 fn installed() -> windows::core::Result<bool> {
     let packages = PackageManager::new()?.FindPackagesByUserSecurityIdPackageFamilyNameWithPackageTypes(
         &HSTRING::new(),
@@ -151,6 +156,16 @@ mod tests {
             assert_eq!(Setting::from_name(setting.name()), Some(setting));
         }
         assert_eq!(Setting::from_name("Others"), None);
+    }
+
+    #[test]
+    fn steps_that_open_the_store_are_told_from_others() {
+        for action in ["ms-windows-store://downloadsandupdates", " \"MS-Windows-Store://home\" "] {
+            assert!(opened_by(action), "{action}");
+        }
+        for action in ["", "winget upgrade --all", "ms-settings:windowsupdate", "https://apps.microsoft.com"] {
+            assert!(!opened_by(action), "{action}");
+        }
     }
 
     /// Reads this PC's, which changes nothing: cargo nextest run --run-ignored only look_at_this_pcs_store --no-capture

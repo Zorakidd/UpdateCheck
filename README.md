@@ -98,6 +98,8 @@ so you see at a glance which steps matter this week.
   up, or takes longer than two minutes, the app offers App Installer in Microsoft Store, which winget comes with, and
   Microsoft's page about winget for a PC whose Store is missing or blocked. If winget is only switched off, it says
   where to turn it on.
+- Without the Microsoft Store, which some versions of Windows come without, the step for its apps says so and has no
+  **Open**.
 - winget lists some upgrades that `winget upgrade --all` then skips, such as one whose new version comes
   with another kind of installer. Whatever is still there once winget is through without an error stays named
   under Desktop apps but no longer counts, so the step can be ticked off. A newer version counts again. After an
@@ -209,9 +211,9 @@ rest you tick off yourself.
 - **Apps**: Discord, Firefox in your Windows language, Spotify, Steam and Ubisoft Connect, plus Razer Synapse
   or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install
   selected** has winget install them one after another in a window of its own.
-- **App settings**: what to set in the Microsoft Store, and in AMD Software, Firefox, NVIDIA App, Razer Synapse and
-  Steam once they are installed. **Turn off** ends the Store's Video autoplay and Personalized experiences, best with the
-  Store closed, and NVIDIA's notifications about rewards.
+- **App settings**: what to set in the Microsoft Store if the PC has it, and in AMD Software, Firefox, NVIDIA App, Razer
+  Synapse and Steam once they are installed. **Turn off** ends the Store's Video autoplay and Personalized
+  experiences, best with the Store closed, and NVIDIA's notifications about rewards.
   Firefox's **Change** needs Firefox closed. It turns on strict tracking protection, HTTPS only and the signal
   that asks websites not to sell your data. Usage data, sponsored shortcuts, stories and suggestions, Firefox
   Suggest and search suggestions in the address bar go off, so the search engine no longer gets what you type

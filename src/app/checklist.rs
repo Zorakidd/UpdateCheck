@@ -19,7 +19,7 @@ use crate::services::Start;
 use crate::state::{self, State, Step};
 use crate::tidy::{Area, Control, Item};
 use crate::ui::{self, Look, Palette};
-use crate::{cleanup, system, update_services};
+use crate::{cleanup, store, system, update_services};
 
 /// Where a card's text begins, right of its check box.
 const LEFT: f32 = 46.0;
@@ -253,7 +253,8 @@ impl App {
         };
         // From right to left.
         let mut presses = Vec::new();
-        if !step.action.trim().is_empty() || step.id == state::APPS_STEP {
+        let opens = !step.action.trim().is_empty() || step.id == state::APPS_STEP;
+        if opens && !self.lacks_store(step) {
             presses.push(("Open", Press::Open));
         } else if step.id == state::FIREWALL_STEP && self.firewall_needs_attention() {
             presses.push(("Open", Press::Firewall));
@@ -373,6 +374,11 @@ impl App {
         }
     }
 
+    /// Whether the step opens the Microsoft Store, which this PC doesn't have.
+    fn lacks_store(&self, step: &Step) -> bool {
+        self.no_store == Some(true) && store::opened_by(&step.action)
+    }
+
     fn winget_for(&self, step: &Step) -> Winget {
         winget_for(&step.action, self.registry.winget_missing, self.winget_setup.is_some())
     }
@@ -408,6 +414,8 @@ impl App {
             if let Some(date) = self.pending.last_installed(id) {
                 parts.push((format!("last installed {}", ui::on(date, today)), Tone::Plain));
             }
+        } else if self.lacks_store(step) {
+            parts.push(("this PC has no Microsoft Store".to_owned(), Tone::Plain));
         } else if id == state::STORAGE_STEP {
             if let Some((drive, free, _)) = &self.storage {
                 let low = *free < LOW_SPACE;

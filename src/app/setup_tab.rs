@@ -284,8 +284,10 @@ impl App {
             }
         });
 
-        ui::section(ui, "App settings", 18.0);
-        card_of(ui, app_settings, |ui, setting| setting_row(ui, setting, setup_done, enabled, &mut clicked));
+        if !app_settings.is_empty() {
+            ui::section(ui, "App settings", 18.0);
+            card_of(ui, app_settings, |ui, setting| setting_row(ui, setting, setup_done, enabled, &mut clicked));
+        }
 
         let Clicked { set, choose, raise, place, toggle, open } = clicked;
         if let Some(tweak) = set {

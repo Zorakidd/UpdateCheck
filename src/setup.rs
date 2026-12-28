@@ -584,6 +584,8 @@ pub struct Found {
     /// The package families of the Store apps installed for this account, such as
     /// SpotifyAB.SpotifyMusic_zpdnekdrzrea0.
     pub packages: Vec<String>,
+    /// Whether there is no Microsoft Store.
+    pub no_store: bool,
     pub graphics: Vec<Vendor>,
     pub processor: Option<Vendor>,
     /// The instance IDs of the devices present, such as USB\VID_1532&PID_0E03\….
@@ -802,14 +804,16 @@ impl Found {
         if installed("firefox") {
             settings.extend([Tweak::Firefox, Tweak::UblockOrigin].into_iter().filter_map(|tweak| self.made(tweak)));
         }
-        settings.push(self.made(Tweak::Store).unwrap_or_else(|| {
-            Setting::ByHand(Guide {
-                key: STORE,
-                title: "Microsoft Store",
-                text: "Turn off Video autoplay and Personalized experiences.",
-                open: Some("ms-windows-store://settings".to_owned()),
-            })
-        }));
+        if !self.no_store {
+            settings.push(self.made(Tweak::Store).unwrap_or_else(|| {
+                Setting::ByHand(Guide {
+                    key: STORE,
+                    title: "Microsoft Store",
+                    text: "Turn off Video autoplay and Personalized experiences.",
+                    open: Some("ms-windows-store://settings".to_owned()),
+                })
+            }));
+        }
         if let Some(exe) = self.vendor_app(Vendor::Nvidia) {
             let rewards = self.made(Tweak::NvidiaRewards);
             let text = if rewards.is_some() {
@@ -900,6 +904,7 @@ pub fn look() -> Found {
         tweaks,
         programs: apps::installed_names(),
         packages: apps::installed_families(),
+        no_store: store::missing(),
         graphics,
         processor,
         devices: devices::present_ids().unwrap_or_default(),
@@ -1183,6 +1188,9 @@ mod tests {
         found.tweaks = vec![(Tweak::Firefox, false), (Tweak::UblockOrigin, false), (Tweak::Steam, true)];
         let keys = |found: &Found| found.app_settings().iter().map(Setting::key).collect::<Vec<_>>();
         assert_eq!(keys(&found), ["store-settings"]);
+        found.no_store = true;
+        assert!(keys(&found).is_empty());
+        found.no_store = false;
         found.programs = vec!["Steam".into(), "Mozilla Firefox (x64 de)".into()];
         found.vendor_apps =
             vec![(Vendor::Nvidia, PathBuf::from(r"C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe"))];

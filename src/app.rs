@@ -40,7 +40,7 @@ use crate::services::{self, Kind, Start};
 use crate::state::{self, Now, State, Step};
 use crate::tidy::{self, Area};
 use crate::ui::{self, Look};
-use crate::{applog, apps, autostart, changes, folders, sound, support, system, update_services, winget};
+use crate::{applog, apps, autostart, changes, folders, sound, store, support, system, update_services, winget};
 
 use apps_tab::AppsPage;
 use changes_page::ChangesPage;
@@ -617,6 +617,9 @@ pub struct App {
     /// What Windows' Security Center said, once it was asked.
     protection: Option<Protection>,
     protection_look: Option<Task<Protection>>,
+    /// Whether there is no Microsoft Store, once that was looked up.
+    no_store: Option<bool>,
+    store_look: Option<Task<bool>>,
     /// Whether the app starts with Windows, or is about to while a change is made.
     autostart: bool,
     /// Whether Task Manager keeps it from that, looked up when the settings open.
@@ -706,6 +709,8 @@ impl App {
             registry: Registry::read(),
             protection: None,
             protection_look: None,
+            no_store: None,
+            store_look: None,
             autostart: autostart::enabled(),
             autostart_held_back: false,
             autostart_change: None,
@@ -786,7 +791,19 @@ impl App {
             self.look_at(Area::Firewall);
         }
         self.look_at_protection();
+        // It hardly ever goes, but a PC without it may have got it since.
+        let look = recheck || self.no_store != Some(false);
+        if look && self.state.steps.iter().any(|step| store::opened_by(&step.action)) {
+            self.look_for_store();
+        }
         self.pending.refresh(ids.iter().map(String::as_str), recheck);
+    }
+
+    /// Looks whether there is a Microsoft Store.
+    fn look_for_store(&mut self) {
+        if self.store_look.is_none() {
+            self.store_look = Some(Task::spawn(&self.ctx, "store", store::missing));
+        }
     }
 
     /// Asks Windows' Security Center about virus protection and the firewall, if the checklist has a step for them.
@@ -1595,6 +1612,9 @@ impl App {
         }
         if let Some(found) = finished(&mut self.protection_look) {
             self.protection = Some(found.unwrap_or(Protection::UNKNOWN));
+        }
+        if let Some(missing) = finished(&mut self.store_look) {
+            self.no_store = Some(missing.unwrap_or(false));
         }
         self.tick_steps_with_nothing_waiting();
         self.collect_winget();
