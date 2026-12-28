@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::{Local, TimeDelta};
 
 use crate::changes::Change;
-use crate::elevated::{self, PREAMBLE, Ran};
+use crate::elevated::{self, CHECK, PREAMBLE, Ran};
 use crate::tidy::{Control, Group, Item, Preview};
 use crate::{applog, changes, cleanup, machine, sandbox, system};
 
@@ -84,10 +84,11 @@ pub fn run() -> Result<String, String> {
         let pretended = sandbox::pretended("old updates").and_then(|size| size.parse().ok());
         (Ok(Ran::Done(SUCCESS, String::new())), pretended.unwrap_or(0))
     } else {
-        let ran = elevated::run("windows", LIMIT, |_| format!("{PREAMBLE}{WORK}"));
+        let ran = elevated::run("windows", LIMIT, |_| format!("{PREAMBLE}{CHECK}{WORK}"));
         (ran, free().saturating_sub(before))
     };
     let code = match ran {
+        Ok(Ran::Done(elevated::RESTRICTED, _)) => return Err(machine::NOT_ALLOWED.to_owned()),
         Ok(Ran::Done(code, _)) => code,
         Ok(Ran::Cancelled) => return Err(machine::NO_RIGHTS.to_owned()),
         Ok(Ran::TimedOut(_)) => return Err(machine::STILL_RUNNING.to_owned()),
@@ -171,7 +172,7 @@ mod tests {
             assert!(work.contains(from), "{from}");
             work = work.replace(from, &to);
         }
-        let script = format!("{PREAMBLE}{work}");
+        let script = format!("{PREAMBLE}{CHECK}{work}");
         let args = ["-NoProfile", "-NonInteractive", "-Command", &script];
         let output = system::run_hidden(&system::powershell(), &args, Duration::from_secs(60)).unwrap();
         let said = [output.stdout, output.stderr].map(|text| String::from_utf8_lossy(&text).into_owned()).concat();
@@ -265,7 +266,7 @@ mod tests {
 
     #[test]
     fn the_script_fits_on_the_command_line() {
-        let script = format!("{PREAMBLE}{WORK}");
+        let script = format!("{PREAMBLE}{CHECK}{WORK}");
         assert!(!script.contains('"') && script.len() < elevated::LONGEST_SCRIPT, "{}", script.len());
     }
 }

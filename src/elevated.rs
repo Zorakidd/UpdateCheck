@@ -37,6 +37,12 @@ pub fn quote(text: &str) -> String {
 /// modules come from Windows' own folder only.
 pub const PREAMBLE: &str = r"$env:PSModulePath=$PSHOME+'\Modules';";
 
+/// Ends the script with the code `RESTRICTED` before it does anything where App Control for Business has PowerShell run
+/// it in Constrained Language Mode, also for administrators: hardly any .NET call works there, so nothing it does would.
+pub const CHECK: &str = "if($ExecutionContext.SessionState.LanguageMode-ne0){exit 77};";
+/// None of Windows' own error codes.
+pub const RESTRICTED: u32 = 77;
+
 /// PowerShell's command line for the script, which is one word in double quotes, so spaces in it stay as they
 /// are. The script has no double quotes of its own.
 pub fn parameters(script: &str) -> String {
@@ -105,8 +111,8 @@ impl Data {
 /// writes a line for each thing it does with `W`.
 pub fn with_data(work: &str, data: &Data, message_file: &Path) -> String {
     format!(
-        "{PREAMBLE}$m={};function W($c){{[IO.File]::AppendAllText($m,''+$c+[char]10)}};$b=[IO.File]::ReadAllBytes({});\
-         if([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -ne '{}'){{exit 3}};\
+        "{PREAMBLE}{CHECK}$m={};function W($c){{[IO.File]::AppendAllText($m,''+$c+[char]10)}};$b=[IO.File]::ReadAllBytes({});\
+         if([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b))-ne'{}'){{exit 3}};\
          $d=[Text.Encoding]::UTF8.GetString($b)|ConvertFrom-Json;{work}",
         quote(&message_file.to_string_lossy()),
         quote(&data.path.to_string_lossy()),
@@ -191,6 +197,24 @@ mod tests {
     fn the_script_is_one_word_on_the_command_line() {
         assert_eq!(parameters("exit 0"), r#"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "exit 0""#);
         assert!(!PREAMBLE.contains('"'));
+    }
+
+    /// Real PowerShell, limited as App Control limits it, but without administrator rights.
+    #[test]
+    fn a_restricted_script_ends_before_it_does_anything() {
+        let folder = crate::state::tests::temp_dir("restricted-script");
+        let file = folder.join("said.txt");
+        let data = Data::new(&folder, "test", b"[1]").unwrap();
+        let script = with_data("foreach($r in $d){W $r}", &data, &file);
+        assert!(CHECK.ends_with(&format!("{{exit {RESTRICTED}}};")));
+        let run = |script: &str| {
+            let args = ["-NoProfile", "-NonInteractive", "-Command", script];
+            system::run_hidden(&system::powershell(), &args, Duration::from_secs(60)).unwrap().code
+        };
+        let restricted = format!("$ExecutionContext.SessionState.LanguageMode='ConstrainedLanguage';{script}");
+        assert_eq!((run(&restricted), file.exists()), (Some(RESTRICTED as i32), false));
+        assert_eq!(run(&script), Some(0));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "1\n");
     }
 
     #[test]

@@ -14,8 +14,8 @@ use serde_json::Value;
 use crate::applog;
 use crate::apps::Outcome;
 use crate::changes::{self, Change, Journal, Step};
-use crate::elevated::Ran;
-use crate::machine::{self, NO_RIGHTS, STILL_RUNNING};
+use crate::elevated::{self, Ran};
+use crate::machine::{self, NO_RIGHTS, NOT_ALLOWED, STILL_RUNNING};
 use crate::programs;
 use crate::provisioned::{self, Package};
 use crate::razer;
@@ -692,6 +692,7 @@ fn outcome(code: Option<i64>, feature: bool, unfinished: &str) -> Outcome {
 /// Why the script wrote nothing about anything it was to do: none if it ran.
 fn not_run(ran: &Result<Ran, String>) -> Option<String> {
     match ran {
+        Ok(Ran::Done(elevated::RESTRICTED, _)) => Some(NOT_ALLOWED.to_owned()),
         Ok(Ran::Done(..) | Ran::TimedOut(_)) => None,
         Ok(Ran::Cancelled) => Some(NO_RIGHTS.to_owned()),
         Err(error) => Some(format!("Windows couldn't start: {error}")),
@@ -1090,6 +1091,8 @@ mod tests {
         assert_eq!(outcomes(&plans, &Ok(Ran::Done(0, format!("5\n0\n{message}"))), 2, false), expected);
         let cancelled = outcomes(&plans[2..4], &Ok(Ran::Cancelled), 0, false);
         assert_eq!(cancelled, [Outcome::NotRemoved(NO_RIGHTS.to_owned()), Outcome::NotRemoved(NO_RIGHTS.to_owned())]);
+        let restricted = outcomes(&plans[2..3], &Ok(Ran::Done(elevated::RESTRICTED, String::new())), 0, false);
+        assert_eq!(restricted, [Outcome::NotRemoved(NOT_ALLOWED.to_owned())]);
         assert_eq!(code_text(-2146498548), "0x800F080C");
         assert_eq!(code_text(3010), "3010");
     }

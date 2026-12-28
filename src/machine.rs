@@ -12,6 +12,9 @@ use crate::services::{self, Start};
 use crate::{applog, delivery, firewall, sandbox, tweaks};
 
 pub const NO_RIGHTS: &str = "Nothing changed: Windows didn't get administrator rights.";
+/// PowerShell runs no more than simple commands on this PC, which App Control for Business can see to.
+pub const NOT_ALLOWED: &str =
+    "Nothing changed: Windows doesn't let this app's scripts run on this PC. An organization may be in charge of that.";
 /// What a script writes for a firewall rule that isn't to be removed after all.
 pub const LEFT_ALONE: i64 = -1;
 pub const STILL_RUNNING: &str = "Windows is still working on it. Look again in a few minutes.";
@@ -70,18 +73,18 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
 /// names mustn't be aliases, which PowerShell runs first. `X` runs one of Windows' own programs. `D` looks at what it
 /// has set, as Windows gives no code for that.
 const WORK: &str = "$w=[Environment]::SystemDirectory;\
-    function X($p){& ($w+'\\'+$p+'.exe') @args|Out-Null;$LASTEXITCODE}\
+    function X($p){&($w+'\\'+$p+'.exe') @args >$null;$LASTEXITCODE}\
     function S($n,$t,$g){X sc config $n start= $t;if($g){$null=X sc $g $n}}\
     function T($p,$s){X schtasks /Change /TN $p $s}\
     function F($o,$n){X Dism /Online /NoRestart /Quiet $o $n}\
     function D($m){$o=@{Namespace='root/Microsoft/Windows/DeliveryOptimization';\
     ClassName='MSFT_DeliveryOptimizationConfig'};\
-    $null=Invoke-CimMethod @o -MethodName SetDownloadMode -Arguments @{downloadMode=[byte]$m};\
-    if((Get-CimInstance @o).DownloadMode -eq $m){0}else{1}}\
+    $null=Invoke-CimMethod @o -Method SetDownloadMode -Arg @{downloadMode=[byte]$m};\
+    [int]((Get-CimInstance @o).DownloadMode -ne $m)}\
     function V($k,$n,$t,$v){$a='delete',$k,'/v',$n,'/f';if($t){$a[0]='add';$a+='/t',$t};if($v){$a+='/d',$v};X reg @a}\
     function B($o,$v){$a='/deletevalue','{current}',$o;if($v){$a[0]='/set';$a+=$v};X bcdedit @a}\
     function N($v){X netsh interface tcp set global ('autotuninglevel='+$v)}\
-    foreach($r in $d){$a=@($r.with);W (& $r.do @a)}";
+    foreach($r in $d){$a=@($r.with);W(&$r.do @a)}";
 
 /// The call of a service: how it is to start, and what `sc` is to do with it now, such as "stop", or nothing.
 pub fn service(name: &str, start: Start, verb: &str) -> Value {
@@ -138,6 +141,7 @@ pub struct Failed {
 fn refused(ran: &Result<Ran, String>, steps: &[&Step]) -> Vec<Step> {
     let all = || steps.iter().copied().cloned().collect();
     match ran {
+        Ok(Ran::Done(elevated::RESTRICTED, _)) => all(),
         Ok(Ran::Done(_, message)) => {
             steps.iter().zip(codes(message)).filter(|(_, code)| *code != 0).map(|(step, _)| (*step).clone()).collect()
         }
@@ -149,6 +153,7 @@ fn refused(ran: &Result<Ran, String>, steps: &[&Step]) -> Vec<Step> {
 /// Whether every one of `count` calls went well, from the lines the script wrote.
 pub fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
     let message = match ran {
+        Ok(Ran::Done(elevated::RESTRICTED, _)) => return Err(NOT_ALLOWED.to_owned()),
         Ok(Ran::Done(_, message)) => message,
         Ok(Ran::Cancelled) => return Err(NO_RIGHTS.to_owned()),
         Ok(Ran::TimedOut(_)) => return Err(STILL_RUNNING.to_owned()),
@@ -261,6 +266,7 @@ mod tests {
         assert!(refused(Ok(Ran::Done(0, "0\r\n".to_owned()))).is_empty(), "the script may have ended in the middle");
         assert!(refused(Ok(Ran::TimedOut(String::new()))).is_empty());
         assert_eq!(refused(Ok(Ran::Cancelled)), steps());
+        assert_eq!(refused(Ok(Ran::Done(elevated::RESTRICTED, String::new()))), steps());
         assert_eq!(refused(Err("no".to_owned())), steps());
     }
 
@@ -281,6 +287,8 @@ mod tests {
         assert!(done("0\n-1\n").unwrap_err().contains("stays"));
         assert!(done("0\n5\n").unwrap_err().contains("error 5"));
         assert_eq!(finished(Ok(Ran::Cancelled), 1), Err(NO_RIGHTS.to_owned()));
+        let restricted = Ok(Ran::Done(elevated::RESTRICTED, String::new()));
+        assert_eq!(finished(restricted, 1), Err(NOT_ALLOWED.to_owned()));
     }
 
     #[test]
@@ -370,8 +378,7 @@ mod tests {
         calls.push(boot_option("useplatformclock", "yes"));
         calls.push(receive_window("normal"));
         let echo = "$e={[Console]::Out.WriteLine('<'+($args -join '|')+'>');$global:LASTEXITCODE=0};";
-        let swaps =
-            [("|Out-Null", ""), ("& ($w+'\\'+$p+'.exe')", "&$e $p"), ("$w=[Environment]::SystemDirectory;", echo)];
+        let swaps = [(" >$null", ""), ("&($w+'\\'+$p+'.exe')", "&$e $p"), ("$w=[Environment]::SystemDirectory;", echo)];
         let (codes, said) = run(&Value::Array(calls), &swaps);
         assert_eq!(codes, ["0"; 9], "{said}");
         let said: Vec<&str> = said.lines().map(str::trim).collect();

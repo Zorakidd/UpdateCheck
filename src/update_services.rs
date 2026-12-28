@@ -82,7 +82,7 @@ pub fn run() -> Result<String, String> {
         let calls = calls(&off);
         let count = calls.len();
         machine::finished(machine::run("updates", LIMIT, calls), count).map_err(|error| match error.as_str() {
-            machine::NO_RIGHTS | machine::STILL_RUNNING => error,
+            machine::NO_RIGHTS | machine::NOT_ALLOWED | machine::STILL_RUNNING => error,
             _ => format!("{error} {BLOCKER}"),
         })?;
     }
