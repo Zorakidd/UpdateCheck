@@ -1557,9 +1557,9 @@ fn region_code(geo_id: i32) -> Option<String> {
     (length > 1).then(|| system::from_wide(&buffer))
 }
 
-/// The region the PC was set up for, which decides whether Edge can be uninstalled; changing the region
-/// afterwards doesn't. Falls back on the region chosen in Settings.
-fn device_region() -> Option<String> {
+/// The region the PC was set up for, which decides whether Edge can be uninstalled and search goes by its own switch for
+/// web results; changing the region afterwards doesn't. Falls back on the region chosen in Settings.
+pub fn device_region() -> Option<String> {
     let key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel\DeviceRegion";
     system::reg_dword(Hive::LocalMachine, key, "DeviceRegion")
         .and_then(|id| region_code(id as i32))

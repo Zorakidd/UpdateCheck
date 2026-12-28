@@ -260,10 +260,8 @@ impl App {
         let p = ui::palette(ui.ctx());
         ui::text(ui, area.intro(), ui::regular(13.0), p.muted);
         ui.add_space(14.0);
-        // What a policy keeps on isn't turned off, though there is no switch for it.
-        let nothing_left = area == Area::Privacy
-            && self.recommended_in(area).is_empty()
-            && matches!(self.found_in(area), Some(Ok(items)) if items.iter().all(|item| item.fact != options::KEPT_ON));
+        let nothing_left =
+            area == Area::Privacy && matches!(self.found_in(area), Some(Ok(items)) if recommended_is_off(items));
         let done = self.tidied(area).or(nothing_left.then_some("Everything recommended is turned off."));
         if let Some(text) = done {
             ui::text(ui, text, ui::bold(13.0), p.success_text);
@@ -327,6 +325,11 @@ pub(super) fn total(items: &[Item]) -> u64 {
 /// isn't left over: it was never tried.
 fn left_of(cleaned: &[String], items: &[Item]) -> u64 {
     items.iter().filter(|item| cleaned.contains(&item.id)).map(Item::size).sum()
+}
+
+/// Whether nothing is left on that is better off. What a policy keeps on isn't turned off, though it has no switch.
+fn recommended_is_off(items: &[Item]) -> bool {
+    items.iter().all(|item| !item.recommended() && (item.group != Group::Off || item.fact != options::KEPT_ON))
 }
 
 /// A line between two rows of a card.
@@ -457,6 +460,20 @@ mod tests {
         assert!(frame(false, egui::Key::Space));
         assert!(frame(true, egui::Key::Space));
         assert!(frame(false, egui::Key::Space));
+    }
+
+    #[test]
+    fn only_what_is_recommended_has_to_be_off() {
+        let kept_on = |group| Item { fact: options::KEPT_ON.to_owned(), group, ..item("policy", Control::Fixed) };
+        let switch = |on, group| Item { group, ..item("switch", Control::Switch(on)) };
+        for (items, off) in [
+            (vec![switch(false, Group::Off), switch(true, Group::Choice), switch(true, Group::Keep)], true),
+            (vec![switch(true, Group::Off)], false),
+            (vec![switch(false, Group::Off), kept_on(Group::Off)], false),
+            (vec![switch(false, Group::Off), kept_on(Group::Choice)], true),
+        ] {
+            assert_eq!(recommended_is_off(&items), off, "{items:?}");
+        }
     }
 
     #[test]

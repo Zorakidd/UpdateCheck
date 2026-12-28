@@ -7,6 +7,36 @@ use crate::system::{self, Hive, RegData};
 use crate::tidy::{Control, Group, Item, Preview};
 use crate::{applog, apps};
 
+/// What the switches differ by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Windows {
+    Ten,
+    Eleven,
+    /// Set up in a country where search goes by a switch of its own for web results.
+    ElevenInEurope,
+}
+
+impl Windows {
+    const ALL: [Windows; 3] = [Windows::Ten, Windows::Eleven, Windows::ElevenInEurope];
+
+    fn here() -> Self {
+        if system::is_windows_10() {
+            Self::Ten
+        } else if apps::device_region().is_some_and(|region| has_web_switch(&region)) {
+            Self::ElevenInEurope
+        } else {
+            Self::Eleven
+        }
+    }
+}
+
+/// Whether search on Windows 11 goes by its own switch for web results there: in the European Economic Area,
+/// Switzerland and the overseas regions of France, as listed in Windows' `IntegratedServicesRegionPolicySet.json`.
+fn has_web_switch(region: &str) -> bool {
+    let others = ["CH", "GF", "GP", "MQ", "RE", "YT"];
+    apps::in_eea(region) || others.iter().any(|other| other.eq_ignore_ascii_case(region.trim()))
+}
+
 /// A value under HKEY_CURRENT_USER, or wherever `policy_value` looks for a policy: what it is when the switch is off,
 /// and when it is on. `None` is no value.
 struct Value {
@@ -14,16 +44,12 @@ struct Value {
     value: &'static str,
     off: u32,
     on: Option<u32>,
-    /// Whether only Windows 10 goes by it.
-    only_10: bool,
+    /// Which Windows goes by it.
+    windows: &'static [Windows],
 }
 
 const fn value(key: &'static str, value: &'static str, off: u32, on: Option<u32>) -> Value {
-    Value { key, value, off, on, only_10: false }
-}
-
-const fn value_10(key: &'static str, name: &'static str, off: u32, on: Option<u32>) -> Value {
-    Value { only_10: true, ..value(key, name, off, on) }
+    Value { key, value, off, on, windows: &Windows::ALL }
 }
 
 /// Which of a switch's values say whether it is on.
@@ -59,13 +85,18 @@ const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Adva
 const TYPING: &str = r"Software\Microsoft\InputPersonalization";
 const FEEDBACK: &str = r"Software\Microsoft\Siuf\Rules";
 const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\SearchSettings";
+const WEB_SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\Search";
+const WEB_SEARCH_ON: &str = "BingSearchEnabled";
 /// Named the same below HKEY_LOCAL_MACHINE.
 const SPEECH: &str = r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy";
 const TYPING_POLICY: &str = r"SOFTWARE\Policies\Microsoft\InputPersonalization";
 const SEARCH_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\Windows Search";
 const WEB_POLICY: &str = "ConnectedSearchUseWeb";
+const EXPLORER_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\Explorer";
+const SUGGESTIONS_POLICY: &str = "DisableSearchBoxSuggestions";
 /// The policies an organization can set for a user as well as for the PC.
-const USER_POLICIES: [&str; 2] = ["RestrictImplicitTextCollection", "RestrictImplicitInkCollection"];
+const USER_POLICIES: [&str; 3] =
+    ["RestrictImplicitTextCollection", "RestrictImplicitInkCollection", SUGGESTIONS_POLICY];
 const FEEDBACK_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\DataCollection";
 
 /// What web results cost on Windows 11 besides, as long as they are off.
@@ -76,6 +107,8 @@ const MANAGED: &str = "Until you turn this back on, Settings says under Privacy 
 /// What is said beside a switch a policy sets. The PC needn't be an organization's: some guides set policies too.
 const KEPT_OFF: &str = "A policy on this PC keeps this off.";
 pub const KEPT_ON: &str = "A policy on this PC keeps this on.";
+/// The same for the highlights of search.
+const NO_WEB: &str = "Off as long as web results in search are off.";
 
 const SWITCHES: [Switch; 6] = [
     // Microsoft names these values in "Manage connections from Windows operating system components".
@@ -138,7 +171,10 @@ const SWITCHES: [Switch; 6] = [
         values: &[
             value(SEARCH, "IsDynamicSearchBoxEnabled", 0, Some(1)),
             // The picture in the search box of the taskbar. The taskbar's menu writes both.
-            value_10(r"Software\Microsoft\Windows\CurrentVersion\Feeds\DSB", "ShowDynamicContent", 0, Some(1)),
+            Value {
+                windows: &[Windows::Ten],
+                ..value(r"Software\Microsoft\Windows\CurrentVersion\Feeds\DSB", "ShowDynamicContent", 0, Some(1))
+            },
         ],
         policy: &[value(SEARCH_POLICY, "EnableDynamicContentInWSB", 0, None)],
         decides: Decides::All,
@@ -156,11 +192,14 @@ const SWITCHES: [Switch; 6] = [
         place: "Privacy & security > Search",
         values: &[
             // The switch Settings has been getting since the summer of 2026, a few PCs at a time, and the one it has in
-            // the European Economic Area. Where Settings has neither, search doesn't go by them.
+            // Europe. Where Settings has neither, search doesn't go by them.
             value(SEARCH, "IsWebSuggestionsEnabled", 0, Some(1)),
-            value(SEARCH, "IsGlobalWebSearchProviderToggleEnabled", 0, Some(1)),
-            // What search goes by there. It is no policy, but on Windows 11 Settings takes a 0 for one.
-            value(r"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", 0, None),
+            Value {
+                windows: &[Windows::Ten, Windows::ElevenInEurope],
+                ..value(SEARCH, "IsGlobalWebSearchProviderToggleEnabled", 0, Some(1))
+            },
+            // What search goes by everywhere. It is no policy, but on Windows 11 Settings takes a 0 for one.
+            value(WEB_SEARCH, WEB_SEARCH_ON, 0, None),
         ],
         policy: &[value(SEARCH_POLICY, WEB_POLICY, 0, Some(1))],
         decides: Decides::Any,
@@ -183,17 +222,17 @@ const SWITCHES: [Switch; 6] = [
 
 impl Switch {
     /// The values this Windows goes by.
-    fn values(&self, windows_10: bool) -> impl Iterator<Item = &'static Value> {
-        self.values.iter().filter(move |value| windows_10 || !value.only_10)
+    fn values(&self, windows: Windows) -> impl Iterator<Item = &'static Value> {
+        self.values.iter().filter(move |value| value.windows.contains(&windows))
     }
 
     /// Whether it is on. A value that isn't there is what Windows takes it for.
-    fn on(&self, windows_10: bool, read: impl Fn(&str, &str) -> Option<u32>) -> bool {
+    fn on(&self, windows: Windows, read: impl Fn(&str, &str) -> Option<u32>) -> bool {
         let on = |value: &Value| match read(value.key, value.value) {
             Some(now) => now != value.off,
             None => self.on_by_default,
         };
-        let mut values = self.values(windows_10);
+        let mut values = self.values(windows);
         match self.decides {
             Decides::All => values.any(on),
             Decides::First => values.next().is_some_and(on),
@@ -203,6 +242,10 @@ impl Switch {
 
     /// Whether a policy keeps it off or on. None where the user decides.
     fn kept(&self, read: impl Fn(&str, &str) -> Option<u32>) -> Option<bool> {
+        if self.id == "web-results" && read(EXPLORER_POLICY, SUGGESTIONS_POLICY).is_some_and(|now| now != 0) {
+            // The one most guides set. It is enough by itself.
+            return Some(false);
+        }
         let all = |to: fn(&Value) -> Option<u32>| {
             let set = |value: &Value| to(value).is_some_and(|to| read(value.key, value.value) == Some(to));
             !self.policy.is_empty() && self.policy.iter().all(set)
@@ -216,32 +259,24 @@ impl Switch {
         }
     }
 
-    fn item(&self, windows_10: bool) -> Item {
-        let read = |key: &str, value: &str| setting(key, |hive| system::reg_dword(hive, key, value));
-        self.shown(self.kept(read_policy), self.on(windows_10, read), windows_10)
-    }
-
-    fn shown(&self, kept: Option<bool>, on: bool, windows_10: bool) -> Item {
-        let (control, fact) = match kept {
-            Some(on) => (Control::Fixed, if on { KEPT_ON } else { KEPT_OFF }),
-            None => (Control::Switch(on), ""),
-        };
+    /// `kept` says what keeps it the way it is, if not the user.
+    fn item(&self, kept: Option<&str>, on: bool, windows: Windows) -> Item {
         Item {
             id: self.id.to_owned(),
             name: self.name.to_owned(),
             about: self.about.to_owned(),
-            control,
-            fact: fact.to_owned(),
+            control: if kept.is_some() { Control::Fixed } else { Control::Switch(on) },
+            fact: kept.unwrap_or_default().to_owned(),
             group: match self.id {
                 "speech" => Group::Choice,
-                "web-results" if !windows_10 => Group::Choice,
+                "web-results" if windows != Windows::Ten => Group::Choice,
                 "launches" => Group::Keep,
                 _ => Group::Off,
             },
             preview: Preview {
                 happens: self.happens.to_owned(),
                 gain: self.gain.to_owned(),
-                cost: self.cost(windows_10),
+                cost: self.cost(windows),
                 back: "The same switch here, or Undo under Settings > Changes. Nothing is deleted from your files."
                     .to_owned(),
                 on: "Windows does this again.".to_owned(),
@@ -251,15 +286,16 @@ impl Switch {
         }
     }
 
-    fn cost(&self, windows_10: bool) -> String {
+    fn cost(&self, windows: Windows) -> String {
         match self.id {
-            "web-results" if !windows_10 => format!("{} {MANAGED}", self.cost),
+            "web-results" if windows != Windows::Ten => format!("{} {MANAGED}", self.cost),
             _ => self.cost.to_owned(),
         }
     }
 
     /// Where to find it in Windows. Settings calls the group Privacy on Windows 10, and has none of the two for search.
-    fn found_at(&self, windows_10: bool) -> String {
+    fn found_at(&self, windows: Windows) -> String {
+        let windows_10 = windows == Windows::Ten;
         match self.id {
             "highlights" if windows_10 => "Right-click the taskbar to find it under Search.".to_owned(),
             "web-results" if windows_10 => "Windows 10 has no switch of its own for it.".to_owned(),
@@ -273,13 +309,13 @@ impl Switch {
         }
     }
 
-    fn sets(&self, on: bool, windows_10: bool) -> Vec<Set> {
+    fn sets(&self, on: bool, windows: Windows) -> Vec<Set> {
         let set = |value: &Value| Set {
             key: value.key.to_owned(),
             value: value.value.to_owned(),
             to: if on { value.on } else { Some(value.off) }.map(RegData::dword),
         };
-        self.values(windows_10).map(set).collect()
+        self.values(windows).map(set).collect()
     }
 }
 
@@ -308,22 +344,46 @@ fn has_web_policy(edition: &str) -> bool {
 }
 
 pub fn items() -> Vec<Item> {
-    let windows_10 = system::is_windows_10();
-    SWITCHES.iter().map(|switch| switch.item(windows_10)).collect()
+    let value = |key: &str, value: &str| setting(key, |hive| system::reg_dword(hive, key, value));
+    items_by(Windows::here(), value, read_policy)
+}
+
+/// The switches with these values and policies.
+fn items_by(
+    windows: Windows,
+    value: impl Fn(&str, &str) -> Option<u32>,
+    policy: impl Fn(&str, &str) -> Option<u32>,
+) -> Vec<Item> {
+    let without_web = windows != Windows::Ten && without_web(&value, &policy);
+    let item = |switch: &Switch| {
+        let kept = match switch.kept(&policy) {
+            Some(on) => Some(if on { KEPT_ON } else { KEPT_OFF }),
+            None if switch.id == "highlights" && without_web => Some(NO_WEB),
+            None => None,
+        };
+        switch.item(kept, switch.on(windows, &value), windows)
+    };
+    SWITCHES.iter().map(item).collect()
+}
+
+/// Whether search stays off the web altogether. Windows 11 then shows no highlights either and locks their switch.
+fn without_web(value: impl Fn(&str, &str) -> Option<u32>, policy: impl Fn(&str, &str) -> Option<u32>) -> bool {
+    value(WEB_SEARCH, WEB_SEARCH_ON) == Some(0)
+        || SWITCHES.iter().any(|switch| switch.id == "web-results" && switch.kept(&policy) == Some(false))
 }
 
 /// Turns the switches on or off. Returns what to say about it.
 pub fn run(items: &[Item], on: bool) -> Result<String, String> {
-    turn(&changes::journal(), items, on, system::is_windows_10())
+    turn(&changes::journal(), items, on, Windows::here())
 }
 
-fn turn(journal: &Journal, items: &[Item], on: bool, windows_10: bool) -> Result<String, String> {
+fn turn(journal: &Journal, items: &[Item], on: bool, windows: Windows) -> Result<String, String> {
     let word = if on { "on" } else { "off" };
     let (mut done, mut failed) = (Vec::new(), Vec::new());
     for switch in SWITCHES.iter().filter(|switch| items.iter().any(|item| item.id == switch.id)) {
         let detail = if on { switch.about } else { switch.happens };
         let title = format!("Turned {word}: {}", switch.name);
-        match changes::all(journal.set(&title, detail, &switch.sets(on, windows_10))) {
+        match changes::all(journal.set(&title, detail, &switch.sets(on, windows))) {
             Ok(()) => done.push(switch),
             Err(error) => {
                 applog::warning("options", format!("Couldn't turn {word} {}: {error}", switch.name));
@@ -335,7 +395,7 @@ fn turn(journal: &Journal, items: &[Item], on: bool, windows_10: bool) -> Result
         return Err(format!("Windows didn't let Update Check turn {word} {}.", apps::and_list(&failed)));
     }
     Ok(match done.as_slice() {
-        [one] => format!("Turned {word}: {}. {}", one.name, one.found_at(windows_10)),
+        [one] => format!("Turned {word}: {}. {}", one.name, one.found_at(windows)),
         all => format!("Turned {word} {} things. Undo is under Settings > Changes.", all.len()),
     })
 }
@@ -346,32 +406,32 @@ mod tests {
 
     #[test]
     fn a_switch_is_on_as_windows_takes_its_values() {
-        for (switch, windows_10) in SWITCHES.iter().flat_map(|switch| [(switch, true), (switch, false)]) {
+        for (switch, windows) in SWITCHES.iter().flat_map(|switch| Windows::ALL.map(|windows| (switch, windows))) {
             let name = switch.id;
-            assert_eq!(switch.on(windows_10, |_, _| None), switch.on_by_default, "{name} without values");
+            assert_eq!(switch.on(windows, |_, _| None), switch.on_by_default, "{name} without values");
             let set = |key: &str, value: &str| {
-                switch.values(windows_10).find(|set| (set.key, set.value) == (key, value)).unwrap()
+                switch.values(windows).find(|set| (set.key, set.value) == (key, value)).unwrap()
             };
-            assert!(!switch.on(windows_10, |key, value| Some(set(key, value).off)), "{name} turned off");
-            assert!(switch.on(windows_10, |key, value| set(key, value).on), "{name} turned on");
+            assert!(!switch.on(windows, |key, value| Some(set(key, value).off)), "{name} turned off");
+            assert!(switch.on(windows, |key, value| set(key, value).on), "{name} turned on");
         }
     }
 
     #[test]
     fn the_picture_in_the_search_box_goes_only_on_windows_10() {
         let highlights = SWITCHES.iter().find(|switch| switch.id == "highlights").unwrap();
-        let written = |on, windows_10| {
-            let sets = highlights.sets(on, windows_10);
+        let written = |on, windows| {
+            let sets = highlights.sets(on, windows);
             sets.into_iter().map(|set| (set.value, set.to)).collect::<Vec<_>>()
         };
         let box_set = |number| ("IsDynamicSearchBoxEnabled".to_owned(), Some(RegData::dword(number)));
         let picture = |number| ("ShowDynamicContent".to_owned(), Some(RegData::dword(number)));
-        assert_eq!(written(false, true), [box_set(0), picture(0)]);
-        assert_eq!(written(true, true), [box_set(1), picture(1)]);
-        assert_eq!(written(false, false), [box_set(0)]);
+        assert_eq!(written(false, Windows::Ten), [box_set(0), picture(0)]);
+        assert_eq!(written(true, Windows::Ten), [box_set(1), picture(1)]);
+        assert_eq!(written(false, Windows::Eleven), [box_set(0)]);
         // Off in Settings, but the picture is still there.
         let left = |_: &str, value: &str| (value == "IsDynamicSearchBoxEnabled").then_some(0);
-        assert!(highlights.on(true, left) && !highlights.on(false, left));
+        assert!(highlights.on(Windows::Ten, left) && !highlights.on(Windows::Eleven, left));
     }
 
     #[test]
@@ -389,7 +449,7 @@ mod tests {
     fn no_requests_for_feedback_is_off_however_often_they_would_come() {
         let feedback = SWITCHES.iter().find(|switch| switch.id == "feedback").unwrap();
         let on = |count: Option<u32>, period: Option<u32>| {
-            feedback.on(false, |_, value| if value == "NumberOfSIUFInPeriod" { count } else { period })
+            feedback.on(Windows::Eleven, |_, value| if value == "NumberOfSIUFInPeriod" { count } else { period })
         };
         assert!(!on(Some(0), None) && !on(Some(0), Some(0)));
         assert!(on(None, None) && on(Some(1), None) && on(None, Some(100_000_000)));
@@ -398,18 +458,66 @@ mod tests {
     #[test]
     fn web_results_are_off_whichever_switch_turned_them_off() {
         let web = SWITCHES.iter().find(|switch| switch.id == "web-results").unwrap();
-        for off in web.values {
-            let set = |value: &str| if value == off.value { Some(0) } else { Some(1) };
-            assert!(!web.on(false, |_, value| set(value)), "{} alone", off.value);
-            assert!(!web.on(false, |_, value| set(value).filter(|&now| now == 0)), "{} without the others", off.value);
+        for windows in Windows::ALL {
+            for off in web.values(windows) {
+                let set = |value: &str| if value == off.value { Some(0) } else { Some(1) };
+                assert!(!web.on(windows, |_, value| set(value)), "{} alone", off.value);
+                let others_missing = |value: &str| set(value).filter(|&now| now == 0);
+                assert!(!web.on(windows, |_, value| others_missing(value)), "{} without the others", off.value);
+            }
+        }
+        // Outside Europe search still finds websites with this one off, so there it is neither read nor written.
+        let toggle = "IsGlobalWebSearchProviderToggleEnabled";
+        for (windows, counts) in [(Windows::Ten, true), (Windows::Eleven, false), (Windows::ElevenInEurope, true)] {
+            assert_eq!(web.on(windows, |_, value| (value == toggle).then_some(0)), !counts, "{windows:?}");
+            assert_eq!(web.sets(false, windows).iter().any(|set| set.value == toggle), counts, "{windows:?}");
+        }
+    }
+
+    #[test]
+    fn search_has_a_switch_for_web_results_in_europe() {
+        for region in ["DE", "at", "IS", "LI", "NO", "CH", "ch ", "GF", "GP", "MQ", "RE", "YT"] {
+            assert!(has_web_switch(region), "{region}");
+        }
+        for region in ["US", "GB", "TR", "PF", "NC", "", "D"] {
+            assert!(!has_web_switch(region), "{region}");
+        }
+    }
+
+    #[test]
+    fn windows_11_has_no_highlights_while_search_stays_off_the_web() {
+        let highlights = |windows, now: Option<u32>, off: &str, policy: &str| {
+            let value = |_: &str, value: &str| match value {
+                "IsDynamicSearchBoxEnabled" => now,
+                _ => (value == off).then_some(0),
+            };
+            let set =
+                |_: &str, value: &str| (value == policy).then_some(if value == SUGGESTIONS_POLICY { 1 } else { 0 });
+            items_by(windows, value, set).into_iter().find(|item| item.id == "highlights").unwrap()
+        };
+        for now in [None, Some(0), Some(1)] {
+            let own = Control::Switch(now != Some(0));
+            for (off, policy) in [(WEB_SEARCH_ON, ""), ("", WEB_POLICY), ("", SUGGESTIONS_POLICY)] {
+                for windows in [Windows::Eleven, Windows::ElevenInEurope] {
+                    let item = highlights(windows, now, off, policy);
+                    assert!(item.control == Control::Fixed && item.fact == NO_WEB, "{now:?} {off}{policy}");
+                    assert!(!item.recommended(), "{now:?} {off}{policy}");
+                }
+                // Windows 10 has its own two values for them.
+                assert_eq!(highlights(Windows::Ten, Some(1), off, policy).control, Control::Switch(true));
+            }
+            let item = highlights(Windows::Eleven, now, "", "");
+            assert!(item.control == own && item.fact.is_empty() && item.recommended() == (now != Some(0)), "{now:?}");
+            // Their own policy says more.
+            assert_eq!(highlights(Windows::Eleven, now, WEB_SEARCH_ON, "EnableDynamicContentInWSB").fact, KEPT_OFF);
         }
     }
 
     #[test]
     fn where_a_switch_is_goes_by_the_windows() {
-        let found_at = |windows_10| SWITCHES.iter().map(|switch| switch.found_at(windows_10)).collect::<Vec<_>>();
+        let found_at = |windows| SWITCHES.iter().map(|switch| switch.found_at(windows)).collect::<Vec<_>>();
         assert_eq!(
-            found_at(true),
+            found_at(Windows::Ten),
             [
                 "In Settings it is under Privacy > Inking & typing personalization.",
                 "In Settings it is under Privacy > General.",
@@ -420,7 +528,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            found_at(false),
+            found_at(Windows::Eleven),
             [
                 "In Settings it is under Privacy & security > Inking & typing personalization.",
                 "In Settings it is under Privacy & security > Recommendations & offers.",
@@ -435,12 +543,16 @@ mod tests {
     #[test]
     fn web_results_lock_a_page_of_settings_only_on_windows_11() {
         let web = SWITCHES.iter().find(|switch| switch.id == "web-results").unwrap();
-        let [ten, eleven] = [true, false].map(|windows_10| web.shown(None, true, windows_10));
+        let [ten, eleven, europe] = Windows::ALL.map(|windows| web.item(None, true, windows));
         assert!(ten.recommended() && !ten.preview.cost.contains("your organization"));
-        assert!(!eleven.recommended() && eleven.preview.cost.contains("your organization"));
+        for eleven in [eleven, europe] {
+            assert!(!eleven.recommended() && eleven.preview.cost.contains("your organization"));
+        }
         // Back on, nothing is left of the value that locks it.
-        let bing = web.sets(true, false).into_iter().find(|set| set.value == "BingSearchEnabled").unwrap();
-        assert_eq!(bing.to, None);
+        for windows in Windows::ALL {
+            let bing = web.sets(true, windows).into_iter().find(|set| set.value == WEB_SEARCH_ON).unwrap();
+            assert_eq!(bing.to, None);
+        }
     }
 
     #[test]
@@ -463,6 +575,10 @@ mod tests {
             ("highlights", &[("EnableDynamicContentInWSB", 1)], None),
             ("web-results", &[("ConnectedSearchUseWeb", 0)], Some(false)),
             ("web-results", &[("ConnectedSearchUseWeb", 1)], Some(true)),
+            ("web-results", &[("DisableSearchBoxSuggestions", 1)], Some(false)),
+            ("web-results", &[("DisableSearchBoxSuggestions", 2)], Some(false)),
+            ("web-results", &[("DisableSearchBoxSuggestions", 0)], None),
+            ("web-results", &[("DisableSearchBoxSuggestions", 1), ("ConnectedSearchUseWeb", 1)], Some(false)),
             // Another switch's.
             ("web-results", &[("EnableDynamicContentInWSB", 0)], None),
             ("feedback", &[("DoNotShowFeedbackNotifications", 1)], Some(false)),
@@ -477,12 +593,13 @@ mod tests {
     }
 
     #[test]
-    fn the_policy_for_typing_may_be_the_users() {
+    fn some_policies_may_be_the_users() {
         for (id, pc, user, expected) in [
             ("typing", None, Some(1), Some(false)),
             ("typing", None, Some(0), Some(true)),
             ("typing", Some(1), Some(0), Some(false)),
             ("typing", Some(1), None, Some(false)),
+            ("web-results", None, Some(1), Some(false)),
             // Windows has these for the whole PC only.
             ("speech", None, Some(0), None),
             ("highlights", None, Some(0), None),
@@ -513,12 +630,14 @@ mod tests {
 
     #[test]
     fn what_a_policy_keeps_has_no_switch() {
-        let shown = |kept| SWITCHES[3].shown(kept, true, false);
-        let item = shown(Some(false));
+        let highlights = |policy: Option<u32>| {
+            let set = |_: &str, value: &str| policy.filter(|_| value == "EnableDynamicContentInWSB");
+            items_by(Windows::Eleven, |_, _| None, set).swap_remove(3)
+        };
+        let item = highlights(Some(0));
         assert!(item.control == Control::Fixed && !item.on() && !item.recommended());
         assert_eq!(item.fact, KEPT_OFF);
-        assert_eq!(shown(Some(true)).fact, KEPT_ON);
-        let own = shown(None);
+        let own = highlights(None);
         assert!(own.control == Control::Switch(true) && own.recommended() && own.fact.is_empty());
     }
 
