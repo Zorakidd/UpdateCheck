@@ -9,13 +9,14 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui::{Id, Rect, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 
+use super::checklist::{capitalized, winget_text};
 use super::{Action, AfterWinget, App, Console, Dialog, Page, Tab, Task, finished};
 use crate::display::Display;
 use crate::folders::{self, Progress, Whereabouts};
 use crate::setup::{self, Found, Guide, Offer, Setting, Source, Tweak};
 use crate::sound::{Device, Kind};
 use crate::ui::{self, Look};
-use crate::{applog, changes, system, winget};
+use crate::{app_installer, applog, changes, system, winget};
 
 /// What the consoles and pages the tab opens are filed under, so the tab looks again once they are done.
 pub(super) const SETUP: &str = "setup";
@@ -363,10 +364,16 @@ impl App {
     pub(super) fn setup_footer(&mut self, ui: &mut Ui) {
         let chosen = self.chosen_setup_apps();
         let names: Vec<&str> = chosen.iter().map(|(name, _)| *name).collect();
-        let ready = self.winget_setup.is_none();
-        let (title, text) = install_note(&names, self.registry.winget_missing, ready);
-        let enabled = ready && !chosen.is_empty();
-        if super::button_row(ui, Id::unique("install-apps"), &title, text, INSTALL, Look::Primary, enabled).clicked() {
+        let progress = self.winget_progress();
+        let busy = self.winget_setup.as_ref().map(|_| capitalized(&winget_text(progress)));
+        let enabled = busy.is_none() && !chosen.is_empty();
+        let (title, text) = install_note(&names, self.registry.winget_missing, busy);
+        let id = Id::unique("install-apps");
+        if progress.is_some_and(app_installer::Progress::stoppable) {
+            if super::button_row(ui, id, &title, &text, "Cancel", Look::Secondary, true).clicked() {
+                self.actions.push(Action::CancelWinget);
+            }
+        } else if super::button_row(ui, id, &title, &text, INSTALL, Look::Primary, enabled).clicked() {
             self.install_apps();
         }
     }
@@ -566,22 +573,22 @@ fn ticked(apps: &[Offer], selected: &BTreeSet<String>) -> Vec<(&'static str, Str
 }
 
 /// What the footer says about the apps ticked, by their names, and what winget does with them. `winget_missing` is
-/// whether it has to be set up first, and `ready` whether that isn't being done right now.
-fn install_note(chosen: &[&str], winget_missing: bool, ready: bool) -> (String, &'static str) {
+/// whether it has to be set up first, and `busy` what to say while that is being done.
+fn install_note(chosen: &[&str], winget_missing: bool, busy: Option<String>) -> (String, String) {
     let title = match chosen {
         [] => "Nothing selected".to_owned(),
         [name] => format!("{name} selected"),
         _ => format!("{} apps selected", chosen.len()),
     };
     let text = match (chosen.len(), winget_missing) {
-        _ if !ready => "Getting winget ready\u{2026}",
+        _ if busy.is_some() => "",
         (0, _) => "Tick the apps you want above.",
         (1, false) => "winget installs it in a window of its own.",
         (1, true) => "Sets winget up first, which then installs it in a window of its own.",
         (_, false) => "winget installs them one after another, in a window of its own.",
         (_, true) => "Sets winget up first, which then installs them one after another, in a window of its own.",
     };
-    (title, text)
+    (title, busy.unwrap_or_else(|| text.to_owned()))
 }
 
 #[cfg(test)]
@@ -612,7 +619,7 @@ mod tests {
 
     #[test]
     fn the_footer_says_when_winget_has_to_be_set_up_first() {
-        let text = |chosen: &[&str], winget_missing| install_note(chosen, winget_missing, true);
+        let text = |chosen: &[&str], winget_missing| install_note(chosen, winget_missing, None);
         assert_eq!(text(&[], true), text(&[], false));
         assert_eq!(text(&["Steam"], false).0, "Steam selected");
         assert_eq!(text(&["Steam", "Discord"], false).0, "2 apps selected");
@@ -621,6 +628,8 @@ mod tests {
             assert!(text(chosen, true).1.starts_with("Sets winget up first"));
         }
         // Meanwhile it says nothing else, whatever is ticked.
-        assert_eq!(install_note(&["Steam"], true, false).1, install_note(&[], true, false).1);
+        for chosen in [&["Steam"][..], &[]] {
+            assert_eq!(install_note(chosen, true, Some("Getting winget ready".to_owned())).1, "Getting winget ready");
+        }
     }
 }

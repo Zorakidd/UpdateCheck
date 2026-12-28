@@ -5,6 +5,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod app;
+mod app_installer;
 mod applog;
 mod apps;
 mod autostart;

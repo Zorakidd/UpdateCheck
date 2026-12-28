@@ -96,10 +96,13 @@ so you see at a glance which steps matter this week.
   apps counts again as soon as winget is through, even while its window stays open.
 - After an account's first sign-in it can take Windows some minutes to set winget up. Until then Desktop apps says so,
   and **Open** has Windows do it first, which takes a second or two and no administrator rights. **Install selected**
-  on the Set up tab does the same. The app counts the upgrades as soon as winget is there. If Windows can't set it
-  up, or takes longer than two minutes, the app offers App Installer in Microsoft Store, which winget comes with, and
-  Microsoft's page about winget for a PC whose Store is missing or blocked. If winget is only switched off, it says
-  where to turn it on.
+  on the Set up tab does the same. The app counts the upgrades as soon as winget is there. If winget is only
+  switched off, it says where to turn it on.
+- A fresh Windows 10 comes with an App Installer from before winget, and some PCs have none. The app then offers **Get
+  App Installer**: Windows gets it from Microsoft Store, about 210 MB, without the Store opening and without signing
+  in there. The step and the Set up tab say how far it is, and **Cancel** stops it until Windows begins to install it.
+  After that, the app goes on with what you were about to do. If it doesn't work, it says why, and where else to get
+  App Installer. Closing the app doesn't stop Windows.
 - Without the Microsoft Store, which some versions of Windows come without, the step for its apps says so and has no
   **Open**.
 - winget lists some upgrades that `winget upgrade --all` then skips, such as one whose new version comes
@@ -290,8 +293,8 @@ time you open the window, as far as its size has room for the text. It opens lar
 ## Privacy
 
 - No account, no ads, no telemetry.
-- The app itself contacts only GitHub, at most once a day to look for its own updates, and NVIDIA's driver
-  search if your PC has NVIDIA graphics. winget and Windows Update reach their own servers as usual.
+- The app itself contacts only GitHub, at most once a day to look for its own updates, and NVIDIA's driver search if
+  your PC has NVIDIA graphics. winget, Windows Update and Microsoft Store reach their own servers as usual.
 - Your checklist and the logs stay on your PC, in the folder `UpdateCheck` in your Downloads folder.
 
 ## Uninstall
@@ -390,8 +393,11 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   **Install selected** runs `winget install --id <package> --exact --source winget
   --accept-package-agreements --accept-source-agreements` for each app in a console, as the signed-in user, after
   registering `Microsoft.DesktopAppInstaller_8wekyb3d8bbwe` for the account if there is no winget yet; installers that
-  need administrator rights ask through UAC. Whether the tab shows is kept as `setup_tab` under `settings` in the
-  checklist file, and what was ticked off by hand as `setup_done`.
+  need administrator rights ask through UAC. If registering doesn't bring winget, and the user chooses **Get App
+  Installer**, Windows' `AppInstallManager` updates that package, or installs `9NBLGGH4NNS1` from Microsoft Store if
+  there is none to update. The Store's own background service does it, for the signed-in user and without administrator
+  rights; Microsoft reserves the class for its own apps, so Windows may refuse. Whether the tab shows is kept as
+  `setup_tab` under `settings` in the checklist file, and what was ticked off by hand as `setup_done`.
 - **Network.** Requests go through WinHTTP with the PC's proxy settings and Windows' certificate store.
 - **Updates.** Each release is built from this repository's code by GitHub Actions. The app installs a new
   version only after checking it against the SHA-256 digest GitHub publishes for the download.

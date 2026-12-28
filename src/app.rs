@@ -32,6 +32,7 @@ use egui::{
     SystemTheme, ThemePreference, Ui, UiBuilder, ViewportCommand, WidgetInfo, WindowLevel, pos2, vec2,
 };
 
+use crate::app_installer::Progress;
 use crate::display::Display;
 use crate::graphics::{DriverChecks, Vendor, VendorApp};
 use crate::pending::{self, PendingChecks, SharedSearch, Status};
@@ -433,8 +434,14 @@ enum Dialog {
     AskReminder,
     /// That this version of Windows no longer gets updates, told once.
     SupportEnded(support::Ended),
-    /// That winget is needed, and why there still is none.
-    WingetMissing(winget::Missing),
+    /// That winget is needed and may be switched off.
+    WingetSwitchedOff,
+    /// Whether to get App Installer, which brings the winget that is needed, or why that failed.
+    GetWinget {
+        missing: winget::Missing,
+        trouble: Option<winget::Trouble>,
+        then: AfterWinget,
+    },
     RestoreDefaults,
     /// Whether to remove these apps, and whether there is no Microsoft Store to get them back from.
     RemoveApps(Vec<apps::App>, bool),
@@ -516,6 +523,8 @@ enum Action {
     AskRemoveApps(Vec<apps::App>),
     AskUndoChange(Box<changes::Change>),
     AskTidy(Area, Vec<tidy::Item>, bool),
+    /// Stop getting App Installer.
+    CancelWinget,
 }
 
 /// What a console is doing.
@@ -607,6 +616,35 @@ enum AfterWinget {
     Install,
 }
 
+/// Having Windows get winget ready, one way or the other.
+struct WingetSetup {
+    then: AfterWinget,
+    /// Empty once what came of it was taken in.
+    task: Option<Task<WingetEnd>>,
+    /// Set while Windows gets App Installer, rather than setting up the one there is.
+    getting: Option<Getting>,
+}
+
+/// Windows getting App Installer from Microsoft Store.
+struct Getting {
+    progress: Arc<Mutex<Progress>>,
+    cancel: Sender<()>,
+}
+
+/// What came of getting winget ready.
+enum WingetEnd {
+    SetUp(Result<(), winget::Failure>),
+    /// Why there was none before, and what came of getting it.
+    Got(winget::Missing, winget::Got),
+}
+
+/// What follows from that.
+enum AfterSetup {
+    GoOn(AfterWinget),
+    Show(Dialog),
+    Nothing,
+}
+
 /// The checklist as it was before a step was removed or the default steps restored.
 struct Undo {
     text: String,
@@ -658,8 +696,8 @@ pub struct App {
     stale: Vec<Stale>,
     /// The consoles Open buttons started, such as winget's.
     consoles: Vec<Console>,
-    /// Setting winget up where Windows hasn't yet, for what needs it.
-    winget_setup: Option<Task<(AfterWinget, Result<(), winget::Failure>)>>,
+    /// Getting winget ready where Windows hasn't yet, for what needs it.
+    winget_setup: Option<WingetSetup>,
     dialogs: VecDeque<Dialog>,
     dialog_focus_pending: bool,
     /// How many dialogs are done with.
@@ -1161,31 +1199,59 @@ impl App {
     fn set_up_winget(&mut self, then: AfterWinget) {
         if self.winget_setup.is_none() {
             applog::info("winget", "There is no winget yet. Having Windows set it up.");
-            self.winget_setup = Some(Task::spawn(&self.ctx, "winget", move || (then, winget::set_up())));
+            let task = Task::spawn(&self.ctx, "winget", || WingetEnd::SetUp(winget::set_up()));
+            self.winget_setup = Some(WingetSetup { then, task: Some(task), getting: None });
         }
     }
 
+    /// Has Windows get App Installer from Microsoft Store, and goes on with what needs winget after that. It goes on
+    /// without the app too, if the window is closed meanwhile.
+    fn get_winget(&mut self, missing: winget::Missing, then: AfterWinget) {
+        if self.winget_setup.is_some() {
+            return;
+        }
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        let (cancel, cancelled) = channel();
+        let (shared, ctx) = (Arc::clone(&progress), self.ctx.clone());
+        let show = move |now| {
+            *shared.lock().unwrap_or_else(PoisonError::into_inner) = now;
+            ctx.request_repaint();
+        };
+        let task = Task::spawn(&self.ctx, "winget", move || WingetEnd::Got(missing, winget::get(&cancelled, show)));
+        self.winget_setup = Some(WingetSetup { then, task: Some(task), getting: Some(Getting { progress, cancel }) });
+    }
+
+    /// How far Windows is with App Installer, while it gets that.
+    fn winget_progress(&self) -> Option<Progress> {
+        let getting = self.winget_setup.as_ref()?.getting.as_ref()?;
+        Some(*getting.progress.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     fn collect_winget(&mut self) {
-        let Some(outcome) = finished(&mut self.winget_setup) else { return };
+        let Some(end) = self.winget_setup.as_mut().and_then(|setup| finished(&mut setup.task)) else { return };
+        let Some(WingetSetup { then, .. }) = self.winget_setup.take() else { return };
+        let end = end.unwrap_or_else(|| {
+            WingetEnd::SetUp(Err((winget::Missing::NotSetUp, "it ended without an answer".to_owned())))
+        });
+        match &end {
+            WingetEnd::SetUp(Ok(())) => applog::info("winget", "winget is set up."),
+            WingetEnd::SetUp(Err((_, error))) => {
+                applog::warning("winget", format!("Windows couldn't set winget up: {error}"));
+            }
+            WingetEnd::Got(..) => {}
+        }
+        let next = after_setup(then, end);
         let came = self.read_registry();
         // Opening the step for upgrades looks them up once winget is through with them.
-        let upgrades = matches!(&outcome, Some((AfterWinget::Step(id), Ok(()))) if id == pending::WINGET);
+        let upgrades = matches!(&next, AfterSetup::GoOn(AfterWinget::Step(id)) if id == pending::WINGET);
         if came && !upgrades {
             self.look_for_upgrades();
         }
-        match outcome {
-            Some((then, Ok(()))) => {
-                applog::info("winget", "winget is set up.");
-                match then {
-                    AfterWinget::Step(id) => self.open_step(&id),
-                    AfterWinget::Install => self.install_apps(),
-                }
-            }
-            Some((_, Err((why, error)))) => {
-                applog::warning("winget", format!("Windows couldn't set winget up: {error}"));
-                self.push_dialog(Dialog::WingetMissing(why));
-            }
-            None => self.push_dialog(Dialog::WingetMissing(winget::Missing::NotSetUp)),
+        match next {
+            AfterSetup::GoOn(AfterWinget::Step(id)) => self.open_step(&id),
+            AfterSetup::GoOn(AfterWinget::Install) => self.install_apps(),
+            AfterSetup::Show(dialog) => self.push_dialog(dialog),
+            AfterSetup::Nothing => {}
         }
     }
 
@@ -1317,6 +1383,11 @@ impl App {
             }
             Action::AskUndoChange(change) => self.push_dialog(Dialog::UndoChange(change)),
             Action::AskTidy(area, items, on) => self.ask_tidy(area, items, on),
+            Action::CancelWinget => {
+                if let Some(getting) = self.winget_setup.as_ref().and_then(|setup| setup.getting.as_ref()) {
+                    let _ = getting.cancel.send(());
+                }
+            }
         }
     }
 
@@ -1332,10 +1403,18 @@ impl App {
                     self.actions.push(Action::OpenUrl(support::WINDOWS_UPDATE.to_owned()));
                 }
             }
-            Dialog::WingetMissing(why) => {
-                if let Some(target) = answer.and_then(|index| why.ways_on().get(index)) {
-                    let target = (*target).to_owned();
-                    self.actions.push(Action::OpenForStep { target, step: pending::WINGET });
+            Dialog::WingetSwitchedOff => {
+                let ways = winget::Missing::SwitchedOff.ways_on();
+                if let Some(target) = answer.and_then(|index| ways.get(index)) {
+                    self.open_for_winget(target);
+                }
+            }
+            Dialog::GetWinget { missing, trouble, then } => {
+                let ways = ways_to_winget(missing, trouble.as_ref());
+                match answer.and_then(|index| ways.get(index)) {
+                    Some((_, _, WayToWinget::Get)) => self.get_winget(missing, then),
+                    Some((_, _, WayToWinget::Open(target))) => self.open_for_winget(target),
+                    Some((_, _, WayToWinget::Close)) | None => {}
                 }
             }
             Dialog::RestoreDefaults => {
@@ -1374,6 +1453,11 @@ impl App {
             }
             Dialog::KeepRate { .. } => self.keep_rate(answer == Some(0)),
         }
+    }
+
+    /// Opens a page where the user may get winget.
+    fn open_for_winget(&mut self, target: &str) {
+        self.actions.push(Action::OpenForStep { target: target.to_owned(), step: pending::WINGET });
     }
 
     // --- Drawing ----------------------------------------------------------------------------------------
@@ -1949,6 +2033,92 @@ fn show_dialog(ctx: &egui::Context, id: Id, text: &DialogText, focus: bool, delt
     ShownDialog { modal, picks, scrolled }
 }
 
+/// Whether to go on once winget was set up or got, or what to tell the user instead.
+fn after_setup(then: AfterWinget, end: WingetEnd) -> AfterSetup {
+    use winget::{Got, Missing};
+    let get = |missing, trouble, then| AfterSetup::Show(Dialog::GetWinget { missing, trouble, then });
+    match end {
+        WingetEnd::SetUp(Ok(())) | WingetEnd::Got(_, Got::Here) => AfterSetup::GoOn(then),
+        WingetEnd::SetUp(Err((Missing::SwitchedOff, _))) | WingetEnd::Got(_, Got::SwitchedOff) => {
+            AfterSetup::Show(Dialog::WingetSwitchedOff)
+        }
+        WingetEnd::SetUp(Err((missing, _))) => get(missing, None, then),
+        WingetEnd::Got(missing, Got::Failed(trouble)) => get(missing, Some(trouble), then),
+        WingetEnd::Got(_, Got::Cancelled) => AfterSetup::Nothing,
+        WingetEnd::Got(_, Got::StillAtIt) => {
+            let later = match then {
+                AfterWinget::Step(_) => "open the step again later",
+                AfterWinget::Install => "choose Install selected again later",
+            };
+            AfterSetup::Show(Dialog::Message {
+                title: "Windows is still getting App Installer".to_owned(),
+                body: format!(
+                    "It hasn't got any further for 10 minutes, so Update Check no longer waits for it. Windows goes \
+                     on by itself. Just {later}."
+                ),
+            })
+        }
+    }
+}
+
+/// What a button of the dialog about getting winget does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WayToWinget {
+    Get,
+    Open(&'static str),
+    Close,
+}
+
+/// The buttons of the dialog about getting winget, from left to right. `trouble` is what went wrong, once that was tried.
+fn ways_to_winget(
+    missing: winget::Missing,
+    trouble: Option<&winget::Trouble>,
+) -> Vec<(&'static str, Look, WayToWinget)> {
+    let mut ways = Vec::new();
+    match trouble {
+        None => ways.push(("Get App Installer", Look::Primary, WayToWinget::Get)),
+        // It has to be turned on first.
+        Some(winget::Trouble::UpdatesOff(_)) => return vec![("Close", Look::Primary, WayToWinget::Close)],
+        Some(_) => ways.push(("Try again", Look::Primary, WayToWinget::Get)),
+    }
+    if let Some(winget::Trouble::Other(_)) = trouble {
+        ways.extend(missing.ways_on().iter().map(|&target| {
+            // Short, so all four fit beside each other.
+            let label = if target == winget::STORE_PAGE { "Open Store" } else { "Microsoft's page" };
+            (label, Look::Quiet, WayToWinget::Open(target))
+        }));
+    }
+    ways.push(("Close", Look::Secondary, WayToWinget::Close));
+    ways
+}
+
+/// What the dialog about getting winget says.
+fn about_getting_winget(missing: winget::Missing, trouble: Option<&winget::Trouble>) -> String {
+    match trouble {
+        None => "This needs winget, Windows' own tool for installing and updating apps. It comes with App Installer \
+                 from Microsoft.\n\nWindows can get that from Microsoft Store now, about 210 MB. The Store doesn't \
+                 open, and you don't have to sign in. After that, Update Check goes on with what you were about to do."
+            .to_owned(),
+        Some(winget::Trouble::Offline) => {
+            "Windows couldn't reach Microsoft Store, so check your internet connection and try again.".to_owned()
+        }
+        Some(winget::Trouble::UpdatesOff(off)) => format!(
+            "winget comes with App Installer, which Windows gets through Windows Update. But {}.\n\nChoose Turn on at \
+             Windows Update in the checklist, then try again.",
+            update_services::said(off)
+        ),
+        Some(winget::Trouble::Other(reason)) => {
+            let else_from = if missing.ways_on().contains(&winget::STORE_PAGE) {
+                "You can also get App Installer in Microsoft Store yourself. If the Store is blocked, Microsoft's page \
+                 about winget says how else to get it."
+            } else {
+                "Microsoft's page about winget says how else to get it."
+            };
+            format!("{reason}\n\n{else_from}")
+        }
+    }
+}
+
 fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
     let ok = || vec![("OK".to_owned(), Look::Primary)];
     match dialog {
@@ -1977,36 +2147,26 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             buttons: vec![("Open Windows Update".to_owned(), Look::Primary), ("Close".to_owned(), Look::Secondary)],
             ..Default::default()
         },
-        Dialog::WingetMissing(why) => {
-            let (title, rest, first) = match why {
-                winget::Missing::NoStore => (
-                    "winget isn't on this PC yet",
-                    "It comes from Microsoft Store, which this PC doesn't have.\n\nMicrosoft's page about winget says \
-                     how else to get it. Try again after that.",
-                    None,
-                ),
-                winget::Missing::NotSetUp => (
-                    "winget isn't on this PC yet",
-                    "It comes with App Installer, but Windows couldn't set it up just now.\n\nGet or update App \
-                     Installer in Microsoft Store, then try again. If the Store is blocked, Microsoft's page about \
-                     winget says how else to get it.",
-                    Some("Open Microsoft Store"),
-                ),
-                winget::Missing::SwitchedOff => (
-                    "winget may be switched off",
-                    "App Installer, which it comes with, is set up, but Windows still finds no winget.\n\nSearch \
-                     Settings for App execution aliases, turn winget on there, then try again. If it isn't listed, \
-                     Microsoft's page about winget says how to get it.",
-                    Some("Open Settings"),
-                ),
-            };
-            let page = ("Open Microsoft's page".to_owned(), if first.is_some() { Look::Quiet } else { Look::Primary });
-            let mut buttons: Vec<_> = first.map(|label| (label.to_owned(), Look::Primary)).into_iter().collect();
-            buttons.extend([page, ("Close".to_owned(), Look::Secondary)]);
+        Dialog::WingetSwitchedOff => DialogText {
+            title: "winget may be switched off".to_owned(),
+            body: "This needs winget, Windows' own tool for installing and updating apps. App Installer, which it \
+                   comes with, is set up, but Windows still finds no winget.\n\nSearch Settings for App execution \
+                   aliases, turn winget on there, then try again. If it isn't listed, Microsoft's page about winget \
+                   says how to get it."
+                .to_owned(),
+            buttons: vec![
+                ("Open Settings".to_owned(), Look::Primary),
+                ("Open Microsoft's page".to_owned(), Look::Quiet),
+                ("Close".to_owned(), Look::Secondary),
+            ],
+            ..Default::default()
+        },
+        Dialog::GetWinget { missing, trouble, .. } => {
+            let ways = ways_to_winget(*missing, trouble.as_ref());
             DialogText {
-                title: title.to_owned(),
-                body: format!("This needs winget, Windows' own tool for installing and updating apps. {rest}"),
-                buttons,
+                title: "winget isn't on this PC yet".to_owned(),
+                body: about_getting_winget(*missing, trouble.as_ref()),
+                buttons: ways.into_iter().map(|(label, look, _)| (label.to_owned(), look)).collect(),
                 ..Default::default()
             }
         }
@@ -2655,19 +2815,28 @@ mod tests {
     #[test]
     fn a_missing_winget_has_a_way_on_whatever_is_in_the_way() {
         use winget::Missing::{NoStore, NotSetUp, SwitchedOff};
-        let page = "Open Microsoft's page";
-        for (why, expected) in [
-            (NoStore, vec![page, "Close"]),
-            (NotSetUp, vec!["Open Microsoft Store", page, "Close"]),
-            (SwitchedOff, vec!["Open Settings", page, "Close"]),
+        use winget::Trouble::{Offline, Other, UpdatesOff};
+        let get = |missing, trouble| Dialog::GetWinget { missing, trouble, then: AfterWinget::Install };
+        let other = || Some(Other("Windows couldn't get App Installer. Access is denied. (error 0x80070005)".into()));
+        let page = "Microsoft's page";
+        for (dialog, expected, says) in [
+            (get(NoStore, None), vec!["Get App Installer", "Close"], "about 210 MB"),
+            (get(NotSetUp, None), vec!["Get App Installer", "Close"], "about 210 MB"),
+            (get(NotSetUp, Some(Offline)), vec!["Try again", "Close"], "internet connection"),
+            (get(NoStore, Some(Offline)), vec!["Try again", "Close"], "internet connection"),
+            (get(NotSetUp, Some(UpdatesOff(vec!["wuauserv"]))), vec!["Close"], "Windows Update is turned off"),
+            (get(NotSetUp, Some(UpdatesOff(vec!["BITS"]))), vec!["Close"], "part of Windows Update is turned off"),
+            (get(NoStore, other()), vec!["Try again", page, "Close"], "0x80070005"),
+            (get(NotSetUp, other()), vec!["Try again", "Open Store", page, "Close"], "0x80070005"),
+            (Dialog::WingetSwitchedOff, vec!["Open Settings", "Open Microsoft's page", "Close"], "aliases"),
         ] {
-            let text = dialog_text(&Dialog::WingetMissing(why), &state::Settings::default());
+            let text = dialog_text(&dialog, &state::Settings::default());
             let labels: Vec<&str> = text.buttons.iter().map(|(label, _)| label.as_str()).collect();
             assert_eq!(labels, expected);
-            // Each but Close opens something, and only the first stands out.
-            assert_eq!(why.ways_on().len(), labels.len() - 1, "{why:?}");
+            assert!(text.body.contains(says), "{}", text.body);
+            // Only the first stands out.
             let bold = text.buttons.iter().filter(|(_, look)| *look == Look::Primary).count();
-            assert!(bold == 1 && text.buttons[0].1 == Look::Primary, "{why:?}");
+            assert!(bold == 1 && text.buttons[0].1 == Look::Primary, "{labels:?}");
 
             // They fit beside each other.
             let ctx = dialog_context();
@@ -2678,7 +2847,57 @@ mod tests {
             })
             .textures_delta
             .clear();
-            assert!(widths > 100.0 && widths <= 380.0, "{why:?} {widths}");
+            assert!(widths > 50.0 && widths <= 380.0, "{labels:?} {widths}");
+        }
+        // The buttons of the last one open what they say. Those of the others do as `ways_to_winget` has it.
+        assert_eq!(SwitchedOff.ways_on().len(), 2);
+        let opened = |missing| -> Vec<WayToWinget> {
+            ways_to_winget(missing, other().as_ref()).into_iter().map(|(.., way)| way).collect()
+        };
+        let ways = |missing: winget::Missing| missing.ways_on().iter().map(|&target| WayToWinget::Open(target));
+        for missing in [NoStore, NotSetUp] {
+            let all: Vec<WayToWinget> =
+                [WayToWinget::Get].into_iter().chain(ways(missing)).chain([WayToWinget::Close]).collect();
+            assert_eq!(opened(missing), all);
+        }
+    }
+
+    #[test]
+    fn what_needs_winget_goes_on_once_it_is_there() {
+        use winget::{Got, Missing, Trouble};
+        let failed = |missing| WingetEnd::SetUp(Err((missing, "not found".to_owned())));
+        let got = |got| WingetEnd::Got(Missing::NotSetUp, got);
+        let step = || AfterWinget::Step(pending::WINGET.to_owned());
+        for end in [|| WingetEnd::SetUp(Ok(())), || WingetEnd::Got(Missing::NoStore, Got::Here)] {
+            assert!(
+                matches!(after_setup(step(), end()), AfterSetup::GoOn(AfterWinget::Step(id)) if id == pending::WINGET)
+            );
+            assert!(matches!(after_setup(AfterWinget::Install, end()), AfterSetup::GoOn(AfterWinget::Install)));
+        }
+
+        // The dialog keeps what to go on with, whether it offers to get winget or to try again.
+        for (end, expected, tried) in [
+            (failed(Missing::NotSetUp), Missing::NotSetUp, false),
+            (failed(Missing::NoStore), Missing::NoStore, false),
+            (got(Got::Failed(Trouble::Offline)), Missing::NotSetUp, true),
+        ] {
+            let AfterSetup::Show(Dialog::GetWinget { missing, trouble, then }) = after_setup(step(), end) else {
+                panic!("no offer");
+            };
+            assert_eq!((missing, trouble.is_some()), (expected, tried));
+            assert!(matches!(then, AfterWinget::Step(id) if id == pending::WINGET));
+        }
+        for end in [failed(Missing::SwitchedOff), got(Got::SwitchedOff)] {
+            assert!(matches!(after_setup(step(), end), AfterSetup::Show(Dialog::WingetSwitchedOff)));
+        }
+        assert!(matches!(after_setup(step(), got(Got::Cancelled)), AfterSetup::Nothing));
+
+        // Where to go on later is where it was started.
+        for (then, says) in [(step(), "open the step again"), (AfterWinget::Install, "Install selected")] {
+            let AfterSetup::Show(Dialog::Message { body, .. }) = after_setup(then, got(Got::StillAtIt)) else {
+                panic!("no message");
+            };
+            assert!(body.contains(says), "{body}");
         }
     }
 

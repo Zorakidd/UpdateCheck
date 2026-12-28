@@ -29,11 +29,12 @@ reads. The temp folder, `state.json` and an `AppData` folder for what Free up sp
 the folders with the user's files are in `Profile`, a drive they are moved to is a folder in `Drives`,
 steps as administrator and removing apps are only pretended, and nothing else is opened. It runs beside a copy that
 is already open. Delete the folder to start over. Text values under `Software\UpdateCheck-sandbox` pretend what this PC
-isn't: `winget` can be `missing`, `not to be had` or `switched off`, and `store` can be `missing`.
+isn't: `winget` can be `missing`, `not to be had`, `switched off`, `old` (App Installer has to be got from the Store
+first) or `offline` (and that fails without a connection), and `store` can be `missing`.
 
 The tests marked `#[ignore]` read this PC (its apps, devices, temp folder, what starts with Windows and
-what the setup would offer), ask Windows Update or NVIDIA's lookup, or run the USB reset script for a disk
-that doesn't exist, so it stops at its first check. Run one by name, for example
+what the setup would offer), ask Windows Update, Microsoft Store or NVIDIA's lookup, or run the USB reset
+script for a disk that doesn't exist, so it stops at its first check. Run one by name, for example
 `cargo test dry_run -- --ignored`.
 
 The icon, [icon.ico](assets/icon.ico), is drawn by `uv run --no-project --with pillow python tools/make_icon.py`.

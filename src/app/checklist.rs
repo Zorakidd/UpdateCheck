@@ -12,6 +12,7 @@ use egui::{
 };
 
 use super::{Action, App, Page, tidy_page};
+use crate::app_installer::Progress;
 use crate::graphics::{Card, DriverStatus, Vendor};
 use crate::pending::{self, Status};
 use crate::protection::Health;
@@ -56,6 +57,8 @@ const FIREWALL_PAGE: &str = "windowsdefender://network";
 /// What a button on a step's card does.
 enum Press {
     Open,
+    /// Stops getting App Installer, which the step's winget comes with.
+    CancelWinget,
     CleanUp(Area, Vec<Item>),
     Folders,
     /// Turns on what Windows Update needs.
@@ -264,7 +267,11 @@ impl App {
         // From right to left.
         let mut presses = Vec::new();
         let opens = !step.action.trim().is_empty() || step.id == state::APPS_STEP;
-        if opens && !self.lacks_store(step) {
+        let winget = self.winget_for(step);
+        let cancels = winget == Winget::SettingUp && self.winget_progress().is_some_and(Progress::stoppable);
+        if cancels {
+            presses.push(("Cancel", Press::CancelWinget));
+        } else if opens && !self.lacks_store(step) {
             presses.push(("Open", Press::Open));
         } else if step.id == state::FIREWALL_STEP && self.firewall_needs_attention() {
             presses.push(("Open", Press::Firewall));
@@ -365,7 +372,7 @@ impl App {
         let middle = if below { rect.bottom() - PAD - tallest / 2.0 } else { rect.center().y };
         let mut right = rect.right() - 16.0;
         // The app goes on by itself once winget is ready, so winget isn't to be started twice.
-        let enabled = self.winget_for(step) != Winget::SettingUp;
+        let enabled = winget != Winget::SettingUp || cancels;
         for (((text, press), size), look) in presses.into_iter().zip(sizes).zip(looks) {
             let place = Rect::from_min_size(pos2(right - size.x, middle - size.y / 2.0), size);
             right = place.left() - 8.0;
@@ -373,6 +380,7 @@ impl App {
             if ui::named_button(ui, place, id, text, || ui::spoken(text, &step.title), look, enabled).clicked() {
                 self.actions.push(match press {
                     Press::Open => Action::OpenStep(step.id.clone()),
+                    Press::CancelWinget => Action::CancelWinget,
                     Press::CleanUp(area, items) => Action::AskTidy(area, items, false),
                     Press::Folders => Action::Page(Page::Tidy(Area::Folders)),
                     Press::TurnOn => Action::AskTidy(Area::Updates, update_services::items(), true),
@@ -399,7 +407,7 @@ impl App {
         let id = step.id.as_str();
         let winget = self.winget_for(step);
         if winget == Winget::SettingUp {
-            parts.push(("getting winget ready\u{2026}".to_owned(), Tone::Plain));
+            parts.push((winget_text(self.winget_progress()), Tone::Plain));
         } else if winget == Winget::Missing {
             parts.push(("winget isn't set up yet; Open does that first".to_owned(), Tone::ToDo));
         } else if self.pending.handles(id) {
@@ -642,6 +650,11 @@ fn meta_job(parts: Vec<(String, Tone)>, p: &Palette, width: f32) -> LayoutJob {
     }
     job.wrap.max_width = width;
     job
+}
+
+/// What is said while the app has Windows get winget ready, and how far that is if it has to get App Installer first.
+pub(super) fn winget_text(progress: Option<Progress>) -> String {
+    progress.map_or_else(|| "getting winget ready\u{2026}".to_owned(), Progress::text)
 }
 
 pub(super) fn capitalized(text: &str) -> String {
