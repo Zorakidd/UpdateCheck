@@ -234,8 +234,7 @@ const PARTS: [Spec; 15] = [
     Spec {
         key: "StepsRecorder",
         name: "Steps Recorder",
-        note: "Records your clicks as a series of pictures. Microsoft has given it up; the Snipping Tool records the \
-               screen.",
+        note: "Records your clicks as a series of pictures. Microsoft has given it up.",
         recommended: false,
         only: Only::Any,
         services: &[],
