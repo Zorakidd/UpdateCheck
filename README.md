@@ -381,7 +381,8 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
 - **Updates.** Each release is built from this repository's code by GitHub Actions. The app installs a new
   version only after checking it against the SHA-256 digest GitHub publishes for the download.
 - **Files.** `UpdateCheck` in the user's Downloads folder (the known folder, wherever it was moved; one
-  that is already in the account's own folder stays in use) holds
+  that is already in the account's own folder stays in use; if its drive can't be reached, the app says so and
+  doesn't open) holds
   `state.json` (the checklist), `changes.json` (what the app changed, with the exact values from before, for
   the Changes page), `window.json` (where the window was last), `update-check.log` (warnings and errors),
   `removed-apps.log` (what the Apps tab removed), `startup-apps.txt` (the startup apps it turned off),

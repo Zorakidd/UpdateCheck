@@ -529,14 +529,21 @@ pub fn data_file() -> PathBuf {
     static DEFAULT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DEFAULT
         .get_or_init(|| {
-            let file = |downloads: PathBuf| downloads.join("UpdateCheck").join("state.json");
-            // Stays there when the Downloads folder moves to another drive.
-            let at_first = std::env::var_os("USERPROFILE").map(|home| file(PathBuf::from(home).join("Downloads")));
-            at_first
-                .filter(|file| file.exists())
-                .unwrap_or_else(|| file(crate::system::downloads_dir().unwrap_or_else(|| PathBuf::from("."))))
+            let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+            default_file(profile.as_deref(), crate::system::downloads_dir)
         })
         .clone()
+}
+
+/// The file in the account's own Downloads folder if it is there, as it stays there when the folder moves to
+/// another drive. Otherwise the one in the Downloads folder as it is set, even if that can't be reached right now:
+/// a new file in the account's own folder would be used for good.
+fn default_file(profile: Option<&Path>, downloads: impl FnOnce() -> Option<PathBuf>) -> PathBuf {
+    let file = |downloads: PathBuf| downloads.join("UpdateCheck").join("state.json");
+    profile
+        .map(|profile| file(profile.join("Downloads")))
+        .filter(|file| file.exists())
+        .unwrap_or_else(|| file(downloads().unwrap_or_else(|| PathBuf::from("."))))
 }
 
 /// The checklist saved at `path`, or the default one if there is none. A file that can't be read as a
@@ -867,6 +874,25 @@ pub mod tests {
         state.settings.autostart = Some(true);
         save(&state, &path).unwrap();
         assert_eq!(load(&path).unwrap().settings.autostart, Some(true));
+    }
+
+    /// A drive that isn't there.
+    pub fn missing_drive() -> PathBuf {
+        ('D'..='Z').rev().map(|letter| PathBuf::from(format!(r"{letter}:\"))).find(|drive| !drive.exists()).unwrap()
+    }
+
+    #[test]
+    fn a_downloads_folder_that_cant_be_reached_isnt_replaced_by_the_accounts_own() {
+        let profile = temp_dir("default-file");
+        let own = profile.join(r"Downloads\UpdateCheck\state.json");
+        let moved = missing_drive().join("Downloads");
+        let default_file = || default_file(Some(&profile), || Some(moved.clone()));
+        assert_eq!(default_file(), moved.join(r"UpdateCheck\state.json"));
+        assert!(!profile.join("Downloads").exists());
+        // Kept there from before the folder was moved.
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "{}").unwrap();
+        assert_eq!(default_file(), own);
     }
 
     #[test]

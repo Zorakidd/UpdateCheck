@@ -160,7 +160,20 @@ pub fn fail(check_only: bool, error: &str) -> ExitCode {
 }
 
 /// The log is only named if it is there: what stopped the app may be that the folder it is in can't be reached.
+/// If its whole drive can't be, the text says how to go on, as the app doesn't open until then.
 fn fail_text(error: &str, log: &Path) -> String {
+    if let Some(folder) = log.parent()
+        && let Some(drive) = folder.ancestors().last().filter(|drive| drive.has_root())
+        && !drive.exists()
+    {
+        return format!(
+            "Update Check keeps its checklist in this folder, but Windows can't reach the drive:\n{}\n\n\
+             Connect the drive, then start Update Check again.\n\n\
+             If the drive is gone for good, right-click Downloads in File Explorer, choose Properties > Location \
+             and set a folder on another drive. Update Check then starts with a new checklist.",
+            folder.display()
+        );
+    }
     let mut text = format!("Update Check couldn't start because of an unexpected error:\n{error}");
     if log.is_file() {
         text += &format!("\n\nThe log may say more:\n{}", log.display());
@@ -245,7 +258,7 @@ fn save(state: &State, path: &Path) {
 mod tests {
     use super::*;
     use crate::state::Settings;
-    use crate::state::tests::temp_dir;
+    use crate::state::tests::{missing_drive, temp_dir};
     use chrono::{TimeZone, Utc};
 
     /// A time in September 2026. The 14th is a Monday, on which a new week begins at 10:00 by default.
@@ -399,6 +412,19 @@ mod tests {
             fail_text("The device is not ready.", &log),
             format!("{without}\n\nThe log may say more:\n{}", log.display())
         );
+    }
+
+    #[test]
+    fn without_its_drive_the_app_stops_and_says_what_to_do() {
+        let folder = missing_drive().join(r"Downloads\UpdateCheck");
+        for check_only in [false, true] {
+            let mut host = Fake { update: Some(Outcome::Installed), ..Fake::default() };
+            assert!(prepare(&mut host, &folder.join("state.json"), &midweek(), check_only, true).is_err());
+            assert_eq!((host.asked, host.registered.len()), (0, 0));
+        }
+        let text = fail_text("The system cannot find the path specified.", &folder.join("update-check.log"));
+        assert!(text.contains(&folder.display().to_string()) && text.contains("Connect the drive"), "{text}");
+        assert!(text.contains("Properties > Location"), "{text}");
     }
 
     #[test]

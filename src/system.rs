@@ -231,9 +231,10 @@ pub fn known_folder_as(id: &windows_sys::core::GUID, options: i32) -> Option<Pat
     found
 }
 
-/// The user's Downloads folder, wherever it was moved to.
+/// The user's Downloads folder, wherever it was moved to, even if its drive isn't there right now.
 pub fn downloads_dir() -> Option<PathBuf> {
-    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Downloads)
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DONT_VERIFY};
+    known_folder_as(&FOLDERID_Downloads, KF_FLAG_DONT_VERIFY)
         .or_else(|| std::env::var_os("USERPROFILE").map(|profile| PathBuf::from(profile).join("Downloads")))
 }
 
