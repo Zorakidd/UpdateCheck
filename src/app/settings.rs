@@ -529,23 +529,23 @@ impl App {
 fn schedule(ui: &mut Ui, weekday: &mut u32, hour: &mut u32) {
     let p = ui::palette(ui.ctx());
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Day").font(ui::regular(13.0)).color(p.muted));
+        let day = ui.label(RichText::new("Day").font(ui::regular(13.0)).color(p.muted));
         let picked = state::WEEKDAYS[*weekday as usize];
         let days = ComboBox::from_id_salt("weekday").width(140.0).selected_text(picked).show_ui(ui, |ui| {
             for (index, name) in state::WEEKDAYS.iter().enumerate() {
                 ui::keep_in_view(&ui.selectable_value(weekday, index as u32, *name));
             }
         });
-        ui::keep_in_view(&days.response);
+        ui::keep_in_view(&days.response.labelled_by(day.id));
         ui.add_space(16.0);
-        ui.label(RichText::new("Time").font(ui::regular(13.0)).color(p.muted));
+        let time = ui.label(RichText::new("Time").font(ui::regular(13.0)).color(p.muted));
         let picked = format!("{hour:02}:00");
         let hours = ComboBox::from_id_salt("hour").width(90.0).selected_text(picked).show_ui(ui, |ui| {
             for option in 0..24 {
                 ui::keep_in_view(&ui.selectable_value(hour, option, format!("{option:02}:00")));
             }
         });
-        ui::keep_in_view(&hours.response);
+        ui::keep_in_view(&hours.response.labelled_by(time.id));
     });
 }
 
@@ -592,6 +592,23 @@ mod tests {
             assert_eq!(focused.interact_rect, focused.rect, "cut off");
         }
         assert!(egui::Popup::is_any_open(&ctx));
+    }
+
+    #[test]
+    fn a_screen_reader_hears_which_list_is_which() {
+        let ctx = egui::Context::default();
+        ui::install(&ctx);
+        ctx.enable_accesskit();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| schedule(ui, &mut 0, &mut 9));
+        output.textures_delta.clear();
+        let nodes = output.platform_output.accesskit_update.take().unwrap().nodes;
+        let labels: Vec<&str> = nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::ComboBox)
+            .flat_map(|(_, list)| list.labelled_by())
+            .filter_map(|id| nodes.iter().find(|(other, _)| other == id)?.1.value())
+            .collect();
+        assert_eq!(labels, ["Day", "Time"]);
     }
 
     #[test]

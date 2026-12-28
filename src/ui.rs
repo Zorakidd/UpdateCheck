@@ -312,11 +312,13 @@ pub fn card(p: &Palette) -> Frame {
 }
 
 /// A section's title above its cards: small capitals in the muted color.
-pub fn section(ui: &mut Ui, text: &str, top: f32) {
+pub fn section(ui: &mut Ui, text: &str, top: f32) -> Response {
     let p = palette(ui.ctx());
     ui.add_space(top);
-    ui.label(RichText::new(text.to_uppercase()).font(bold(11.0)).color(p.muted).extra_letter_spacing(0.6));
+    let title = RichText::new(text.to_uppercase()).font(bold(11.0)).color(p.muted).extra_letter_spacing(0.6);
+    let title = ui.label(title);
     ui.add_space(2.0);
+    title
 }
 
 pub fn text(ui: &mut Ui, text: impl Into<String>, font: FontId, color: Color32) -> Response {

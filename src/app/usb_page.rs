@@ -403,13 +403,13 @@ impl App {
             ui::text(ui, text, ui::regular(12.0), p.danger_text);
         }
 
-        ui::section(ui, "Name", 18.0);
+        let title = ui::section(ui, "Name", 18.0);
         let suggested = usb::default_label(disk, file_system);
         let page = &mut self.usb;
         if !page.named {
             page.name.clone_from(&suggested);
         }
-        page.named |= ui::text_field(ui, &mut page.name, &suggested).changed();
+        page.named |= ui::text_field(ui, &mut page.name, &suggested).labelled_by(title.id).changed();
         ui.add_space(4.0);
         let label = label_for(&page.name, disk, file_system);
         ui::text(ui, format!("The drive will be called \u{201c}{label}\u{201d}."), ui::regular(12.0), p.muted);
