@@ -11,6 +11,14 @@ use crate::{state, system};
 /// No screen is larger, so a size beyond it isn't one the window had.
 const LARGEST: i32 = 32_000;
 
+/// How big the window is inside its frame when it first opens, and at least, on a screen with this much room. Both are
+/// lower on a small screen, as the footer with its buttons would be behind the taskbar.
+pub(super) fn first_and_smallest(room: Option<[f32; 2]>) -> ([f32; 2], [f32; 2]) {
+    // Beside the title bar.
+    let height = room.map_or(f32::INFINITY, |[_, height]| (height - 40.0).max(400.0));
+    ([560.0, height.min(700.0)], [460.0, height.min(520.0)])
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Place {
     /// The window's top left corner in pixels, which mean the same place whatever the scaling of each screen.
@@ -63,6 +71,23 @@ impl Place {
 mod tests {
     use super::*;
     use eframe::egui::{Rect, pos2, vec2};
+
+    #[test]
+    fn the_window_fits_above_the_taskbar() {
+        let heights = |room: f32| {
+            let (first, smallest) = first_and_smallest(Some([1920.0, room]));
+            assert_eq!([first[0], smallest[0]], [560.0, 460.0]);
+            [first[1], smallest[1]]
+        };
+        assert_eq!(heights(1040.0), [700.0, 520.0]);
+        assert_eq!(heights(672.0), [632.0, 520.0]);
+        // 1080 lines at 200 %, and 768 at 150 %.
+        assert_eq!(heights(492.0), [452.0, 452.0]);
+        assert_eq!(heights(464.0), [424.0, 424.0]);
+        // Lower than this, there would be nothing left to scroll in.
+        assert_eq!(heights(400.0), [400.0, 400.0]);
+        assert_eq!(first_and_smallest(None), ([560.0, 700.0], [460.0, 520.0]));
+    }
 
     #[test]
     fn the_window_opens_where_it_was() {

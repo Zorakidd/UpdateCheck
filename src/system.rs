@@ -1503,13 +1503,12 @@ fn work_area() -> Option<RECT> {
     (ok != 0 && area.right > area.left && area.bottom > area.top).then_some(area)
 }
 
-/// The window's height in points: as designed, or less on a small screen.
-pub fn window_height(designed: f32) -> f32 {
-    let Some(area) = work_area() else { return designed };
+/// The width and height of the main screen without the taskbar, in points.
+pub fn work_size() -> Option<[f32; 2]> {
+    let area = work_area()?;
     // SAFETY: The call only returns a value.
-    let dpi = unsafe { GetDpiForSystem() }.max(96) as f32;
-    let available = (area.bottom - area.top) as f32 / (dpi / 96.0) - 40.0;
-    designed.min(available.max(400.0))
+    let scale = unsafe { GetDpiForSystem() }.max(96) as f32 / 96.0;
+    Some([area.right - area.left, area.bottom - area.top].map(|pixels| pixels as f32 / scale))
 }
 
 /// Where a window of this size, in pixels, is in the middle of the main screen and clear of the taskbar.

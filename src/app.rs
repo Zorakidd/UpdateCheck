@@ -100,11 +100,12 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool, update: bool) ->
     // Where a test puts the window is neither where it was last nor to be remembered.
     let place_file = position.is_none().then(|| path.with_file_name("window.json"));
     let place = place_file.as_deref().and_then(Place::load).filter(Place::within_reach);
+    let (first, smallest) = place::first_and_smallest(system::work_size());
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(system::TITLE)
         .with_app_id(system::APP_NAME)
-        .with_inner_size(place.map_or_else(|| [560.0, system::window_height(700.0)], Place::size))
-        .with_min_inner_size([460.0, 520.0]);
+        .with_inner_size(place.map_or(first, Place::size))
+        .with_min_inner_size(smallest);
     match eframe::icon_data::from_png_bytes(ICON) {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(error) => applog::warning("window", format!("Couldn't read the window's icon: {error}")),
