@@ -40,7 +40,9 @@ use crate::services::{self, Kind, Start};
 use crate::state::{self, Now, State, Step};
 use crate::tidy::{self, Area};
 use crate::ui::{self, Look};
-use crate::{applog, apps, autostart, changes, folders, sound, store, support, system, update_services, winget};
+use crate::{
+    applog, apps, autostart, changes, folders, pcinfo, sound, store, support, system, update_services, winget,
+};
 
 use apps_tab::AppsPage;
 use changes_page::ChangesPage;
@@ -574,6 +576,8 @@ struct Registry {
     defender_starts: Option<Start>,
     /// The services Windows Update needs that are turned off.
     updates_off: Vec<&'static str>,
+    /// Whether Windows waits for a restart to finish installing updates.
+    restart: bool,
     self_update_allowed: bool,
     winget_missing: bool,
 }
@@ -584,6 +588,7 @@ impl Registry {
             defender_updated: system::defender_updated(),
             defender_starts: services::start_of("WinDefend"),
             updates_off: update_services::off(),
+            restart: pcinfo::restart_pending(),
             self_update_allowed: system::self_update_allowed(),
             winget_missing: winget::missing(),
         }
@@ -2469,6 +2474,7 @@ mod tests {
             defender_updated: None,
             defender_starts: None,
             updates_off: Vec::new(),
+            restart: false,
             self_update_allowed: true,
             winget_missing,
         };

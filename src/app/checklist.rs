@@ -114,6 +114,16 @@ fn steps_to_tick(state: &State, status: impl Fn(&str) -> Status) -> Vec<&'static
         .collect()
 }
 
+/// Whether the step asks for a restart. Windows Update's says so even if its search failed: a restart that is due can be
+/// told without it, and may be what gets Windows Update going again.
+fn asks_for_restart(id: &str, status: Status, restart: bool) -> bool {
+    match status {
+        Status::RestartPending => true,
+        Status::CheckFailed => restart && id == state::WINDOWS_UPDATE_STEP,
+        _ => false,
+    }
+}
+
 /// Whether virus protection has something to do, and what its card says about it. `defender` is how Defender's service
 /// starts, and `updated` when its protection last was. It steps back by itself for another scanner, and gets no
 /// updates then.
@@ -407,9 +417,11 @@ impl App {
                     parts.push((pending::describe(id, count, new), Tone::ToDo));
                 }
                 Status::NothingPending => parts.push(("nothing waiting".to_owned(), Tone::Good)),
-                Status::RestartPending => parts.push(("restart to finish installing".to_owned(), Tone::ToDo)),
+                status if asks_for_restart(id, status, self.registry.restart) => {
+                    parts.push(("restart to finish installing".to_owned(), Tone::ToDo));
+                }
                 // Nothing to say that would help; the step is there to be looked into by hand anyway.
-                Status::CheckFailed => {}
+                Status::RestartPending | Status::CheckFailed => {}
             }
             if let Some(date) = self.pending.last_installed(id) {
                 parts.push((format!("last installed {}", ui::on(date, today)), Tone::Plain));
@@ -675,6 +687,25 @@ mod tests {
         ] {
             assert_eq!(winget_for(upgrade, missing, setting_up), expected, "{missing} {setting_up}");
             assert_eq!(winget_for(settings, missing, setting_up), Winget::Ready, "{missing} {setting_up}");
+        }
+    }
+
+    #[test]
+    fn a_restart_is_asked_for_even_if_the_search_failed() {
+        use Status::{CheckFailed, Checking, NothingPending, Pending, RestartPending};
+        for (id, status, restart, expected) in [
+            (state::WINDOWS_UPDATE_STEP, CheckFailed, true, true),
+            (state::WINDOWS_UPDATE_STEP, CheckFailed, false, false),
+            // The same search is the drivers' too, but the restart needn't be for them.
+            (state::DRIVERS_STEP, CheckFailed, true, false),
+            (state::WINGET_STEP, CheckFailed, true, false),
+            (state::WINDOWS_UPDATE_STEP, RestartPending, true, true),
+            // What the search found says more, and until it is through the step says that it is checking.
+            (state::WINDOWS_UPDATE_STEP, Pending(2), true, false),
+            (state::WINDOWS_UPDATE_STEP, NothingPending, true, false),
+            (state::WINDOWS_UPDATE_STEP, Checking, true, false),
+        ] {
+            assert_eq!(asks_for_restart(id, status, restart), expected, "{id} {status:?} {restart}");
         }
     }
 
