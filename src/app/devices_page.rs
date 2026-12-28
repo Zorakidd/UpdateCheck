@@ -10,6 +10,7 @@ use egui::{Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use super::{Action, App, Page, Task, Watch, finished};
 use crate::applog;
 use crate::devices::{self, Device, Kind};
+use crate::system;
 use crate::ui::{self, Look};
 
 /// How often the page looks whether a device was plugged in or out.
@@ -195,7 +196,9 @@ impl App {
         ui.add_space(18.0);
         let mut open = None;
         ui.horizontal(|ui| {
-            let settings = ui::button(ui, "Bluetooth & devices", Look::Secondary);
+            let windows_10 = system::is_windows_10();
+            let page = if windows_10 { "Bluetooth & other devices" } else { "Bluetooth & devices" };
+            let settings = ui::button(ui, page, Look::Secondary);
             if settings.on_hover_text("Pair a device, or change how a mouse, a pen or a printer works").clicked() {
                 open = Some("ms-settings:bluetooth");
             }
