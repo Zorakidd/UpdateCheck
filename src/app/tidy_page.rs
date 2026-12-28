@@ -216,7 +216,8 @@ impl App {
             if ui::button_with(ui, SET_BACK, Look::Secondary, free).clicked() {
                 self.actions.push(Action::AskTidy(area, items.clone(), false));
             }
-            ui::text(ui, tweaks::FOUND, ui::regular(12.0), p.muted);
+            let text = if self.tidying_in(area) { "Setting back\u{2026}" } else { tweaks::FOUND };
+            ui::text(ui, text, ui::regular(12.0), p.muted);
         });
     }
 
