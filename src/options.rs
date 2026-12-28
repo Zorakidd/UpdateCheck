@@ -203,7 +203,8 @@ const SWITCHES: [Switch; 6] = [
             // What search goes by everywhere. It is no policy, but on Windows 11 Settings takes a 0 for one.
             value(WEB_SEARCH, WEB_SEARCH_ON, 0, None),
         ],
-        policy: &[value(SEARCH_POLICY, WEB_POLICY, 0, Some(1))],
+        // Allowed, it leaves the matter to the user.
+        policy: &[value(SEARCH_POLICY, WEB_POLICY, 0, None)],
         decides: Decides::Any,
         on_by_default: true,
     },
@@ -621,7 +622,7 @@ mod tests {
             ("highlights", &[("EnableDynamicContentInWSB", 0)], Some(false)),
             ("highlights", &[("EnableDynamicContentInWSB", 1)], None),
             ("web-results", &[("ConnectedSearchUseWeb", 0)], Some(false)),
-            ("web-results", &[("ConnectedSearchUseWeb", 1)], Some(true)),
+            ("web-results", &[("ConnectedSearchUseWeb", 1)], None),
             ("web-results", &[("DisableSearchBoxSuggestions", 1)], Some(false)),
             ("web-results", &[("DisableSearchBoxSuggestions", 2)], Some(false)),
             ("web-results", &[("DisableSearchBoxSuggestions", 0)], None),
