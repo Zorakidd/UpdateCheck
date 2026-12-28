@@ -6,6 +6,7 @@
 //! run in background threads and the checklist shows whatever has come back.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Local, NaiveDate, TimeZone, Utc};
 
+use crate::system::Output;
 use crate::{applog, pcinfo, system};
 
 pub const WINDOWS_UPDATE: &str = "windows-update";
@@ -218,10 +220,23 @@ fn columns(line: &str, from: usize, to: usize) -> String {
     text.trim().to_owned()
 }
 
+/// What winget ends with where nobody has agreed to the Store's terms yet, as on a new account.
+const TERMS_NOT_AGREED_TO: i32 = 0x8A15_0046_u32 as i32;
+
+/// Has winget list what it can upgrade. It looks in the Store as well, and lists nothing at all until someone has agreed
+/// to the Store's terms. That is up to the user, so until then only winget's own source is asked, which has no terms.
+fn list_upgrades(run: impl Fn(&[&str]) -> io::Result<Output>) -> io::Result<Output> {
+    let output = run(&["upgrade", "--disable-interactivity"])?;
+    if output.code != Some(TERMS_NOT_AGREED_TO) {
+        return Ok(output);
+    }
+    run(&["upgrade", "--source", "winget", "--disable-interactivity"])
+}
+
 /// How many packages winget can upgrade and which, or None if its answer couldn't be read.
 pub fn winget_upgrades() -> Result<Option<Found>, String> {
     let winget = system::winget().ok_or_else(|| "winget isn't installed".to_owned())?;
-    let output = system::run_hidden(&winget, &["upgrade", "--disable-interactivity"], WINGET_TIMEOUT)
+    let output = list_upgrades(|args| system::run_hidden(&winget, args, WINGET_TIMEOUT))
         .map_err(|error| format!("winget couldn't be run: {error}"))?;
     let text = String::from_utf8_lossy(&output.stdout);
     // winget's own error codes, such as 0x8A15000F, are negative as the 32-bit numbers they are.
@@ -907,6 +922,26 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         let rows: String =
             (0..1200).map(|index| format!("Package{index}   Id{index}   1.0   2.0   winget\n")).collect();
         assert_eq!(count_winget_table(&format!("{}\n{rows}", "-".repeat(40)), 0), None);
+    }
+
+    #[test]
+    fn winget_leaves_the_store_out_until_its_terms_are_agreed_to() {
+        let answer = |code: i32| Output { code: Some(code), stdout: TABLE.into(), stderr: Vec::new() };
+        // What it is asked, if it ends with this code while the Store is among what it looks in.
+        let asked = |code: i32| {
+            let asked = Mutex::new(Vec::new());
+            let run = |args: &[&str]| {
+                asked.lock().unwrap().push(args.join(" "));
+                Ok(answer(if args.contains(&"--source") { 0 } else { code }))
+            };
+            let ended = list_upgrades(run).unwrap().code;
+            (asked.into_inner().unwrap(), ended)
+        };
+        let (all, own) = ("upgrade --disable-interactivity", "upgrade --source winget --disable-interactivity");
+        assert_eq!(asked(TERMS_NOT_AGREED_TO), (vec![all.to_owned(), own.to_owned()], Some(0)));
+        for code in [0, 0x8A15_0012_u32 as i32] {
+            assert_eq!(asked(code), (vec![all.to_owned()], Some(code)));
+        }
     }
 
     #[test]
