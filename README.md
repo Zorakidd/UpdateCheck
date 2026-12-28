@@ -285,10 +285,10 @@ These tools are at the end of **Settings**. They ask for administrator rights.
 ### Updates
 
 When it starts, Update Check looks for a new version here, at most once a day, and installs it by itself. While its
-window stays open, it looks once a week. The next start uses the new version, and **Settings** offers to restart right
-away. Before it installs one, it checks the download against the SHA-256 fingerprint GitHub publishes for it, and
-doesn't install a download that doesn't match. **Settings** shows the version you have, and **Check now** looks right
-away.
+window stays open, it looks once a week, and again later when it got no answer. The next start uses the new version, and
+**Settings** offers to restart right away. Before it installs one, it checks the download against the SHA-256
+fingerprint GitHub publishes for it, and doesn't install a download that doesn't match. **Settings** shows the version
+you have, and **Check now** looks right away.
 
 ### Keyboard
 

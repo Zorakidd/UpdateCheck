@@ -107,6 +107,12 @@ fn looks_now(
 }
 
 impl App {
+    /// Lets the window ask for a newer version after a while. For one whose start didn't, as the last try was too
+    /// recent, and for a look that got nowhere.
+    pub(super) fn look_for_update_later(&mut self) {
+        self.settings.update_wanted = Some(Instant::now() + LOOK_AGAIN);
+    }
+
     /// Looks for a newer version once a week while the window stays open, as only a start looks otherwise.
     pub(super) fn look_for_update_in_new_week(&mut self) {
         let installed = matches!(self.settings.update_text, Some((_, true)));
@@ -137,7 +143,7 @@ impl App {
                     false,
                 ),
                 Some(updater::Outcome::Failed) | None => {
-                    self.settings.update_wanted = Some(Instant::now() + LOOK_AGAIN);
+                    self.look_for_update_later();
                     ("Couldn't look for updates. The log has the details.".to_owned(), false)
                 }
             });

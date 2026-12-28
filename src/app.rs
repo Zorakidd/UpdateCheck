@@ -204,6 +204,8 @@ pub fn open_window(state: State, path: PathBuf, reminder: bool, update: bool) ->
                 let mut app = App::new(creation.egui_ctx.clone(), state, path, reminder);
                 if update {
                     app.look_for_update();
+                } else {
+                    app.look_for_update_later();
                 }
                 app.place_file = place_file;
                 app.opened_zoom = opening.zoom;
