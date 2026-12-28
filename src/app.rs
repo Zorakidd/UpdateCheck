@@ -2022,8 +2022,6 @@ fn show_dialog(ctx: &egui::Context, id: Id, text: &DialogText, focus: bool, delt
     let p = ui::palette(ctx);
     let shadow = Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(70) };
     let frame = ui::card(p).inner_margin(Margin::same(24)).shadow(shadow);
-    // As high as the window has room for, beside the title, the buttons and some of the page behind.
-    let room = (ctx.content_rect().height() - 240.0).max(200.0);
     let mut picks = None;
     let mut scrolled = Scrolled::default();
     // A screen reader says the name when the dialog opens. The height is what it may take while it is measured.
@@ -2032,6 +2030,12 @@ fn show_dialog(ctx: &egui::Context, id: Id, text: &DialogText, focus: bool, delt
     let modal = egui::Modal::new(id).area(area).frame(frame).show(ctx, |ui| {
         // The window is narrower than the dialog when it was enlarged with Ctrl and Plus.
         ui.set_width((ctx.content_rect().width() - 2.0 * (24.0 + 8.0)).clamp(100.0, 380.0));
+        let (width, gap) = (ui.available_width(), ui.spacing().item_spacing);
+        let widths: Vec<f32> = text.buttons.iter().map(|(label, look)| ui::button_size(ui, label, *look).x).collect();
+        let lines = button_lines(&widths, gap.x, width);
+        // As high as the window has room for, beside the title, the buttons and some of the page behind.
+        let more_lines = lines.len().saturating_sub(1) as f32 * (ui::BUTTON_HEIGHT + gap.y);
+        let room = (ctx.content_rect().height() - 240.0).max(200.0) - more_lines;
         ui::text(ui, &text.title, ui::bold(16.0), p.text);
         ui.add_space(8.0);
         let output = ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| {
@@ -2062,23 +2066,47 @@ fn show_dialog(ctx: &egui::Context, id: Id, text: &DialogText, focus: bool, delt
         scrolled = Scrolled::of(&output);
         ui.add_space(20.0);
         let mut answer = None;
-        // No higher than a button: a layout of its own would take all the room there is.
-        let row = vec2(ui.available_width(), ui::BUTTON_HEIGHT);
-        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // From the right, so the first button ends up on the left, as Windows places it.
-            for (index, (label, look)) in text.buttons.iter().enumerate().rev() {
-                let response = ui::button(ui, label, *look);
-                if focus && index == text.focus {
-                    response.request_focus();
+        for line in lines {
+            let taken = widths[line.clone()].iter().sum::<f32>() + gap.x * (line.len() - 1) as f32;
+            // No higher than a button: a layout of its own would take all the room there is.
+            let row = vec2(width, ui::BUTTON_HEIGHT);
+            ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // At the right, as Windows places them, but drawn from the left: the Tab key goes by that order.
+                ui.add_space((width - taken).max(0.0));
+                for index in line {
+                    let (label, look) = &text.buttons[index];
+                    let response = ui::button(ui, label, *look);
+                    if focus && index == text.focus {
+                        response.request_focus();
+                    }
+                    if response.clicked() {
+                        answer = Some(index);
+                    }
                 }
-                if response.clicked() {
-                    answer = Some(index);
-                }
-            }
-        });
+            });
+        }
         answer
     });
     ShownDialog { modal, picks, scrolled }
+}
+
+/// Which buttons go beside each other, so that none of the lines is longer than `room`.
+fn button_lines(widths: &[f32], gap: f32, room: f32) -> Vec<std::ops::Range<usize>> {
+    let mut lines: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut taken = 0.0;
+    for (index, width) in widths.iter().enumerate() {
+        match lines.last_mut() {
+            Some(line) if taken + gap + width <= room => {
+                line.end = index + 1;
+                taken += gap + width;
+            }
+            _ => {
+                lines.push(index..index + 1);
+                taken = *width;
+            }
+        }
+    }
+    lines
 }
 
 /// Whether to go on once winget was set up or got, or what to tell the user instead.
@@ -2656,6 +2684,58 @@ mod tests {
                 output.textures_delta.clear();
             }
             assert_eq!(width, dialog, "in a window of {window}");
+        }
+    }
+
+    #[test]
+    fn buttons_go_beside_each_other_as_long_as_there_is_room() {
+        let lines = |widths: &[f32], room| -> Vec<Vec<usize>> {
+            button_lines(widths, 8.0, room).into_iter().map(Iterator::collect).collect()
+        };
+        assert!(lines(&[], 100.0).is_empty());
+        assert_eq!(lines(&[50.0, 50.0, 50.0], 166.0), [vec![0, 1, 2]]);
+        assert_eq!(lines(&[50.0, 50.0, 50.0], 165.0), [vec![0, 1], vec![2]]);
+        // One that is too wide has a line to itself.
+        assert_eq!(lines(&[200.0, 40.0, 40.0], 100.0), [vec![0], vec![1, 2]]);
+    }
+
+    #[test]
+    fn tab_goes_through_the_buttons_of_a_dialog_as_they_are_read_and_all_are_in_the_window() {
+        let labels = ["Try again", "Open Store", "Microsoft's page", "Close"];
+        let buttons = labels.map(|label| (label.to_owned(), Look::Quiet)).to_vec();
+        let text = DialogText { buttons, ..message("winget isn't on this PC yet", 3) };
+        for window in [760.0, 460.0, 400.0, 320.0, 240.0] {
+            let ctx = dialog_context();
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(window, 700.0));
+            // One frame: where the button with the keyboard is, and the dialog.
+            let frame = |at: f64, key: Option<Key>| {
+                let modifiers = Modifiers::NONE;
+                let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+                let events = key.map(press).into_iter().collect();
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(at), events, ..Default::default() };
+                let mut dialog = Rect::NOTHING;
+                let mut output = ctx.run_ui(input, |ui| {
+                    dialog = show_dialog(ui.ctx(), Id::unique("tab"), &text, at == 0.0, None).modal.response.rect;
+                });
+                output.textures_delta.clear();
+                let focused = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id));
+                (focused.map_or(Rect::NOTHING, |button| button.rect), dialog)
+            };
+            // The first frame only measures, and where a button is comes from the frame before.
+            frame(0.0, None);
+            frame(0.1, None);
+            let (first, dialog) = frame(0.2, None);
+            let mut places = vec![first];
+            places.extend([0.3, 0.4, 0.5].map(|at| frame(at, Some(Key::Tab)).0));
+            assert!(dialog.left() >= 0.0 && dialog.right() <= window, "{window}: {dialog}");
+            assert!(places.iter().all(|place| dialog.shrink(24.0).contains_rect(*place)), "{window}: {places:?}");
+            for pair in places.windows(2) {
+                let beside = pair[0].top() == pair[1].top() && pair[0].right() < pair[1].left();
+                assert!(beside || pair[0].bottom() < pair[1].top(), "{window}: {pair:?}");
+            }
+            // They end at the right, and in the smallest window the app has they are all beside each other.
+            assert!((dialog.right() - 25.0 - places[3].right()).abs() < 0.5, "{window}: {dialog} {places:?}");
+            assert_eq!(places[0].top() == places[3].top(), window >= 460.0, "{window}: {places:?}");
         }
     }
 
