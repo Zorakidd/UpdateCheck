@@ -105,7 +105,7 @@ pub fn remove() -> Outcome {
         if Instant::now() >= settled {
             return Outcome::NotRemoved(
                 "OneDrive's own uninstaller didn't finish, maybe because it didn't get administrator rights. Try it \
-                 again, or remove OneDrive in Settings > Apps > Installed apps."
+                 again, or remove OneDrive in Settings > Apps."
                     .to_owned(),
             );
         }

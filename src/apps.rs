@@ -1491,11 +1491,13 @@ fn device_region() -> Option<String> {
         .or_else(|| system::reg_string(Hive::CurrentUser, r"Control Panel\International\Geo", "Name"))
 }
 
-const OPEN_INSTALLED_APPS: &str =
-    "Open Installed apps, find {name}, select the three dots (…) next to it and then Uninstall.";
-
-fn steps(name: &str) -> String {
-    OPEN_INSTALLED_APPS.replace("{name}", name)
+/// How to remove an app in Settings, whose page for it has another name on Windows 10, and no three dots.
+fn steps(name: &str, windows_10: bool) -> String {
+    if windows_10 {
+        format!("Open Apps & features, select {name} in the list and then Uninstall.")
+    } else {
+        format!("Open Installed apps, find {name}, select the three dots (…) next to it and then Uninstall.")
+    }
 }
 
 const DEFENDER_AGAIN: &str = "Microsoft Defender protects the PC again once it is gone. Keep it if you pay for it.";
@@ -1638,6 +1640,7 @@ pub fn installed_families() -> Vec<String> {
 /// installed for the whole PC, and the desktop programs hardly anyone needs.
 pub fn guides() -> Vec<Guide> {
     let mut guides = Vec::new();
+    let windows_10 = system::is_windows_10();
     let edge = [(Hive::LocalMachine, UNINSTALL_32), (Hive::LocalMachine, UNINSTALL), (Hive::CurrentUser, UNINSTALL)]
         .iter()
         .any(|(hive, key)| system::reg_key_exists(*hive, &format!(r"{key}\Microsoft Edge")));
@@ -1646,7 +1649,7 @@ pub fn guides() -> Vec<Guide> {
             name: "Microsoft Edge".to_owned(),
             steps: format!(
                 "Install another browser first and make it your default. Then {}",
-                lowercase_first(&steps("Microsoft Edge"))
+                lowercase_first(&steps("Microsoft Edge", windows_10))
             ),
             note: "Windows only offers this in the European Economic Area. Apps that show web pages keep working.",
         });
@@ -1658,7 +1661,7 @@ pub fn guides() -> Vec<Guide> {
     if onedrive && !onedrive::is_removable() {
         guides.push(Guide {
             name: onedrive::NAME.to_owned(),
-            steps: steps(onedrive::NAME),
+            steps: steps(onedrive::NAME, windows_10),
             note: "Files that are only online then aren't on this PC, but they stay safe on onedrive.com.",
         });
     }
@@ -1667,7 +1670,7 @@ pub fn guides() -> Vec<Guide> {
             if note == DEFENDER_AGAIN {
                 (note, _) = without_scanner(services::start_of("WinDefend"));
             }
-            guides.push(Guide { steps: steps(&name), name, note });
+            guides.push(Guide { steps: steps(&name, windows_10), name, note });
         }
     }
     guides
@@ -1690,6 +1693,13 @@ mod tests {
         for start in [Some(Start::Disabled), None] {
             assert_eq!(without_scanner(start), (DEFENDER_OFF, false));
         }
+    }
+
+    #[test]
+    fn the_steps_name_what_this_windows_has() {
+        assert_eq!(steps("Skype", true), "Open Apps & features, select Skype in the list and then Uninstall.");
+        let steps = steps("Skype", false);
+        assert_eq!(steps, "Open Installed apps, find Skype, select the three dots (…) next to it and then Uninstall.");
     }
 
     fn app(name: &str, package: &str) -> App {
