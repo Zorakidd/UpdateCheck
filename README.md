@@ -434,7 +434,8 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `HKCU\Software\Microsoft\Personalization\Settings` (typing and inking), `Start_TrackProgs` in
   `...\Explorer\Advanced` (app launches), `NumberOfSIUFInPeriod` and `PeriodInNanoSeconds` in
   `HKCU\Software\Microsoft\Siuf\Rules` (feedback requests), `IsDynamicSearchBoxEnabled` in
-  `...\CurrentVersion\SearchSettings` (search highlights), `IsWebSuggestionsEnabled` and
+  `...\CurrentVersion\SearchSettings` and, on Windows 10, `ShowDynamicContent` in `...\CurrentVersion\Feeds\DSB`
+  (search highlights), `IsWebSuggestionsEnabled` and
   `IsGlobalWebSearchProviderToggleEnabled` in the same key with `BingSearchEnabled` in `...\CurrentVersion\Search` (web
   results in search, only offered on Windows 11, as Windows 10 doesn't go by these) and `HasAccepted` in
   `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy` (online speech recognition). Where a policy
