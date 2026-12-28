@@ -86,7 +86,8 @@ fn started_text(result: Option<Result<bool, String>>) -> Result<String, String> 
 const LOOK_AGAIN: Duration = Duration::from_secs(60 * 60);
 
 /// Whether to look for a newer version now, if one is `wanted` and its time has come. During a full-screen game nothing
-/// is downloaded, and it stays wanted until that is over. `due` is asked last, as it notes the try.
+/// is downloaded, and it stays wanted until that is over. `due` is asked last, as it notes the try. If it says no, as
+/// after a download that failed, it is asked again later, for a window that stays open.
 fn looks_now(
     wanted: &mut Option<Instant>,
     possible: bool,
@@ -96,8 +97,13 @@ fn looks_now(
     if wanted.is_none_or(|from| Instant::now() < from) || (possible && busy()) {
         return false;
     }
-    *wanted = None;
-    possible && due()
+    if !possible {
+        *wanted = None;
+        return false;
+    }
+    let looks = due();
+    *wanted = (!looks).then(|| Instant::now() + LOOK_AGAIN);
+    looks
 }
 
 impl App {
@@ -689,7 +695,7 @@ mod tests {
         // when the last look was.
         for (case, expected) in [
             ((true, true, false, true), (true, false, true)),
-            ((true, true, false, false), (false, false, true)),
+            ((true, true, false, false), (false, true, true)),
             ((true, true, true, true), (false, true, false)),
             ((true, false, false, true), (false, false, false)),
             ((true, false, true, true), (false, false, false)),
