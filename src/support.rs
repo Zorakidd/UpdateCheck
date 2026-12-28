@@ -6,6 +6,8 @@
 //! They hold for Home and Pro. The app says nothing about the other editions, some of which get updates for much
 //! longer, nor about versions it doesn't know, such as those newer than itself.
 
+use std::collections::BTreeSet;
+
 use chrono::NaiveDate;
 
 use crate::system::{self, Hive};
@@ -64,10 +66,7 @@ pub struct Ended {
 impl Ended {
     /// What the app remembers once the user has seen the notice. Another version that ends gets one of its own.
     pub fn key(&self) -> String {
-        match self.on {
-            Some(on) => format!("windows-{}-{on}", self.build),
-            None => format!("windows-{}", self.build),
-        }
+        key(self.build, self.on)
     }
 
     /// Whether the PC was enrolled for the extended updates, but has none of the last months.
@@ -124,6 +123,19 @@ impl Ended {
             (_, None) => "Windows Update has Windows 11 for free if this PC can run it.".to_owned(),
         };
         format!("{since} Security holes found since then stay open on this PC.\n\n{way}\n\n{ONCE}")
+    }
+}
+
+/// Forgets that the user was told of extended updates that had stopped once the PC gets them again, so it can say so
+/// if they stop another time. An end stays told of, as it is for good. Returns whether there was something to forget.
+pub fn forget_lapse(ended: Option<&Ended>, seen: &mut BTreeSet<String>) -> bool {
+    ended.is_none() && seen.remove(&key(WINDOWS_10_LAST, None))
+}
+
+fn key(build: u32, on: Option<NaiveDate>) -> String {
+    match on {
+        Some(on) => format!("windows-{build}-{on}"),
+        None => format!("windows-{build}"),
     }
 }
 
@@ -218,6 +230,19 @@ mod tests {
         let over = judge("Professional", 19045, 6575, on("2027-10-13")).unwrap();
         assert!(!never.lapsed() && !over.lapsed());
         assert!(lapsed.key() != never.key() && lapsed.key() != over.key());
+    }
+
+    #[test]
+    fn a_pc_that_caught_up_can_be_told_again() {
+        let today = on("2026-12-28");
+        let lapsed = judge("Professional", 19045, 6575, today).unwrap();
+        let ends = ["windows-18363", "windows-19045-2025-10-14", "windows-26100-2026-10-13"].map(str::to_owned);
+        let mut seen: BTreeSet<String> = ends.clone().into();
+        assert!(!forget_lapse(None, &mut seen));
+        seen.insert(lapsed.key());
+        assert!(!forget_lapse(Some(&lapsed), &mut seen) && seen.contains(&lapsed.key()));
+        assert!(forget_lapse(judge("Professional", 19045, EXTENDED_RECENT.0, today).as_ref(), &mut seen));
+        assert_eq!(seen, ends.into());
     }
 
     #[test]

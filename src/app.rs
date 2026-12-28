@@ -807,11 +807,7 @@ impl App {
             app.message("Your checklist starts new", text);
             app.save();
         }
-        if let Some(ended) = support::ended(state::local_now().date_naive())
-            && !app.state.notices_seen.contains(&ended.key())
-        {
-            app.push_dialog(Dialog::SupportEnded(ended));
-        }
+        app.tell_of_support(support::ended(state::local_now().date_naive()));
         // A test of a debug build opens a tab or page straight away, by its name, from UPDATE_CHECK_TAB="PC info"
         // or UPDATE_CHECK_TAB="Devices".
         if cfg!(debug_assertions)
@@ -824,6 +820,18 @@ impl App {
             }
         }
         app
+    }
+
+    /// Says once that Windows no longer gets updates.
+    fn tell_of_support(&mut self, ended: Option<support::Ended>) {
+        if support::forget_lapse(ended.as_ref(), &mut self.state.notices_seen) {
+            self.save();
+        }
+        if let Some(ended) = ended
+            && !self.state.notices_seen.contains(&ended.key())
+        {
+            self.push_dialog(Dialog::SupportEnded(ended));
+        }
     }
 
     // --- Looking into the steps -------------------------------------------------------------------------

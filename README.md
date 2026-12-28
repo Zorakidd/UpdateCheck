@@ -251,7 +251,8 @@ rest you tick off yourself.
   Pro, its name turns red, the tab says since when, and **Open Windows Update** leads to the newer version. The
   app also tells you once when it starts, and never again for that version. A Windows 10 PC with the extended
   security updates counts as supported until they end in October 2027. If it has none of the last months, the app
-  says so: Microsoft can stop them once nobody signs in with the Microsoft account used to enroll.
+  says so, and again if they come back and stop another time: Microsoft can stop them once nobody signs in with the
+  Microsoft account used to enroll.
 - A PC built from parts goes by its mainboard, also where whoever built it entered their company or
   anything else as the maker and model.
 - *Is everything connected as it should be?* The tab only says something if it isn't: memory on one channel, a
