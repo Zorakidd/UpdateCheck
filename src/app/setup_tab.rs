@@ -537,7 +537,7 @@ fn status_row(
     let texts_height = title_text.size().y + note_text.as_ref().map_or(0.0, |note| note.size().y + 1.0);
     let height = texts_height.max(ui::CHECK_SIZE).max(size.map_or(0.0, |size| size.y));
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, false, done, title));
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, false, done, ui::spoken(title, note)));
     let top = rect.center().y - texts_height / 2.0;
     let first_line = title_text.rows.first().map_or(ui::CHECK_SIZE, |row| row.height());
     let check =
@@ -551,5 +551,5 @@ fn status_row(
     }
     let (Some((label, look)), Some(size)) = (button, size) else { return false };
     let place = Rect::from_min_size(pos2(rect.right() - size.x, rect.center().y - size.y / 2.0), size);
-    ui::button_at(ui, place, id, label, look, enabled).clicked()
+    ui::named_button(ui, place, id, label, || ui::spoken(label, title), look, enabled).clicked()
 }

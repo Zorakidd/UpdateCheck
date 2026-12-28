@@ -275,7 +275,7 @@ impl App {
         let height = inside + 2.0 * PAD;
 
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-        let response = self.tick_on_click(ui, response, step, done);
+        let response = self.tick_on_click(ui, response, step, done, || in_one(lines.iter()));
         paint_card(ui, rect, &response, done);
         paint_tick(ui, rect, first_row(&title), done, response.hovered());
         let x = rect.left() + LEFT;
@@ -295,7 +295,7 @@ impl App {
             let place = Rect::from_min_size(pos2(right - size.x, middle - size.y / 2.0), size);
             right = place.left() - 8.0;
             let id = ui.scope_id().with((text, &step.id));
-            if ui::button_at(ui, place, id, text, look, true).clicked() {
+            if ui::named_button(ui, place, id, text, || ui::spoken(text, &step.title), look, true).clicked() {
                 self.actions.push(match press {
                     Press::Open => Action::OpenStep(step.id.clone()),
                     Press::CleanUp(area, items) => Action::AskTidy(area, items, false),
@@ -360,9 +360,19 @@ impl App {
         parts
     }
 
-    /// The card's click ticks the step off, or back on, and a screen reader hears it as a check box.
-    fn tick_on_click(&mut self, ui: &Ui, response: Response, step: &Step, done: bool) -> Response {
-        response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), done, &step.title));
+    /// The card's click ticks the step off, or back on, and a screen reader hears it as a check box with the card's
+    /// `texts`.
+    fn tick_on_click(
+        &mut self,
+        ui: &Ui,
+        response: Response,
+        step: &Step,
+        done: bool,
+        texts: impl Fn() -> String,
+    ) -> Response {
+        response.widget_info(|| {
+            WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), done, ui::spoken(&step.title, &texts()))
+        });
         if response.clicked() {
             self.actions.push(Action::Toggle(step.id.clone()));
         }
@@ -408,7 +418,8 @@ impl App {
         let content = head + laid.iter().map(|row| 10.0 + row.height).sum::<f32>();
 
         let (rect, response) = ui.allocate_exact_size(vec2(width, content + 2.0 * PAD), Sense::click());
-        let response = self.tick_on_click(ui, response, step, done);
+        let texts = || in_one(lines.iter().chain(laid.iter().flat_map(|row| [&row.name, &row.status])));
+        let response = self.tick_on_click(ui, response, step, done, texts);
         paint_card(ui, rect, &response, done);
         paint_tick(ui, rect, first_row(&title), done, response.hovered());
         let x = rect.left() + LEFT;
@@ -434,7 +445,8 @@ impl App {
             let place =
                 Rect::from_min_size(pos2(rect.right() - 16.0 - size.x, y + (lines.height - size.y) / 2.0), size);
             let id = ui.scope_id().with(("driver", index));
-            if ui::button_at(ui, place, id, &row.button, look(row.urgent), true).clicked() {
+            let name = || ui::spoken(&row.button, &row.name);
+            if ui::named_button(ui, place, id, &row.button, name, look(row.urgent), true).clicked() {
                 self.actions.push(Action::OpenDriver { vendor: row.vendor, url: row.url.clone() });
             }
             y += lines.height;
@@ -474,6 +486,11 @@ impl App {
 /// How a card's button looks, `waits` being whether it deals with something waiting.
 fn look(waits: bool) -> Look {
     if waits { Look::Next } else { Look::Quiet }
+}
+
+/// A card's texts in one, for a screen reader.
+fn in_one<'a>(texts: impl Iterator<Item = &'a Arc<Galley>>) -> String {
+    texts.map(|text| text.text()).collect::<Vec<_>>().join(", ")
 }
 
 /// The height of a title's first line, which the check box is centered on.

@@ -262,16 +262,37 @@ pub fn button_with(ui: &mut Ui, text: &str, look: Look, enabled: bool) -> Respon
     let size = button_size(ui, text, look);
     let enabled = enabled && ui.is_enabled();
     let (rect, response) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
     paint_button(ui, rect, &response, text, look, enabled);
     finish(response, enabled)
 }
 
 /// A button at a place of the caller's choosing, such as centered on a card's height.
 pub fn button_at(ui: &mut Ui, rect: Rect, id: Id, text: &str, look: Look, enabled: bool) -> Response {
+    named_button(ui, rect, id, text, || text.to_owned(), look, enabled)
+}
+
+/// A button in a row about something. The window shows only its text, but a screen reader comes to it without the row
+/// around it, so there its name also says what it is for.
+pub fn named_button(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    text: &str,
+    name: impl Fn() -> String,
+    look: Look,
+    enabled: bool,
+) -> Response {
     let enabled = enabled && ui.is_enabled();
     let response = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name()));
     paint_button(ui, rect, &response, text, look, enabled);
     finish(response, enabled)
+}
+
+/// What a screen reader says of a row: its title, then the text that stands below or beside it, if there is one.
+pub fn spoken(title: &str, text: &str) -> String {
+    if text.is_empty() { title.to_owned() } else { format!("{title}: {text}") }
 }
 
 fn finish(response: Response, enabled: bool) -> Response {
@@ -279,7 +300,6 @@ fn finish(response: Response, enabled: bool) -> Response {
 }
 
 fn paint_button(ui: &Ui, rect: Rect, response: &Response, text: &str, look: Look, enabled: bool) {
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -371,7 +391,7 @@ pub fn check_row_with_button(
     let top = rect.center().y - texts_height / 2.0;
     let response = paint_check_row(ui, row, top, response, checked, text, title, note);
     let place = Rect::from_min_size(pos2(rect.right() - size.x, rect.center().y - size.y / 2.0), size);
-    (response, button_at(ui, place, id, button, Look::Quiet, true))
+    (response, named_button(ui, place, id, button, || spoken(button, text), Look::Quiet, true))
 }
 
 /// A check row's text and note, laid out beside the box in a row `width` wide.
@@ -403,7 +423,10 @@ fn paint_check_row(
     if response.clicked() {
         *checked = !*checked;
     }
-    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *checked, text));
+    response.widget_info(|| {
+        let name = spoken(text, note.as_ref().map_or("", |note| note.text()));
+        WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *checked, name)
+    });
     if ui.is_rect_visible(rect) {
         let first_line = title.rows.first().map_or(CHECK_SIZE, |row| row.height());
         let check =
@@ -427,7 +450,7 @@ pub fn choice_row(ui: &mut Ui, id: Id, chosen: bool, text: &str, note: &str) -> 
     const CIRCLE: f32 = 7.0;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
     let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), chosen, text));
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), chosen, spoken(text, note)));
     if ui.is_rect_visible(rect) {
         let p = palette(ui.ctx());
         let hot = response.hovered() || response.is_pointer_button_down_on();

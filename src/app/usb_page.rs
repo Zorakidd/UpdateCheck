@@ -469,7 +469,9 @@ fn drive_row(ui: &mut Ui, disk: &Disk, chosen: bool) -> Response {
     let line = painter.layout(line, ui::regular(12.0), p.muted, text_width);
     let height = title.size().y + 2.0 + line.size().y + 24.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), chosen, &name));
+    response.widget_info(|| {
+        WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), chosen, ui::spoken(&name, line.text()))
+    });
     let fill = if chosen { p.accent_soft } else { p.card };
     let edge = if chosen {
         Stroke::new(2.0, p.accent)

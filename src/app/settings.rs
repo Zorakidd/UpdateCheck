@@ -2,7 +2,7 @@
 //! the tools for when Windows misbehaves.
 
 use eframe::egui;
-use egui::{ComboBox, Id, Key, Rect, RichText, Sense, Ui, pos2, vec2};
+use egui::{ComboBox, Id, Key, Rect, RichText, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
 use super::{Action, App, Page, Task, finished};
 use crate::state::{self, Step};
@@ -262,7 +262,8 @@ impl App {
         let what = painter.layout(what, ui::regular(12.0), p.muted, text_width);
         let text_height = title.size().y + 2.0 + what.size().y;
         let height = text_height.max(arrow.y);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let (rect, texts) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        texts.widget_info(|| WidgetInfo::labeled(Role::Label, true, ui::spoken(&step.title, what.text())));
         let title_height = title.size().y;
         let y = rect.center().y - text_height / 2.0;
         painter.galley(pos2(rect.left(), y), title, p.text);
@@ -272,18 +273,21 @@ impl App {
         let middle = rect.center().y;
         let place = Rect::from_min_size(pos2(x, middle - remove.y / 2.0), remove);
         let id = ui.scope_id().with(("step", &step.id));
-        if ui::button_at(ui, place, id.with("remove"), "Remove", Look::Quiet, true).clicked() {
+        let name = || ui::spoken("Remove", &step.title);
+        if ui::named_button(ui, place, id.with("remove"), "Remove", name, Look::Quiet, true).clicked() {
             self.actions.push(Action::RemoveStep(index));
         }
         x -= 2.0 + arrow.x;
         let down = Rect::from_min_size(pos2(x, middle - arrow.y / 2.0), arrow);
-        let response = ui::button_at(ui, down, id.with("down"), "\u{2193}", Look::Quiet, index + 1 < count);
+        let name = || ui::spoken("Move down", &step.title);
+        let response = ui::named_button(ui, down, id.with("down"), "\u{2193}", name, Look::Quiet, index + 1 < count);
         if response.on_hover_text("Move down").clicked() {
             self.actions.push(Action::MoveStep { from: index, to: index + 1 });
         }
         x -= 2.0 + arrow.x;
         let up = Rect::from_min_size(pos2(x, middle - arrow.y / 2.0), arrow);
-        let response = ui::button_at(ui, up, id.with("up"), "\u{2191}", Look::Quiet, index > 0);
+        let name = || ui::spoken("Move up", &step.title);
+        let response = ui::named_button(ui, up, id.with("up"), "\u{2191}", name, Look::Quiet, index > 0);
         if response.on_hover_text("Move up").clicked() {
             self.actions.push(Action::MoveStep { from: index, to: index - 1 });
         }

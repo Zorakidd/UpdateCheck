@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use eframe::egui;
-use egui::{Color32, CornerRadius, Id, Rect, Sense, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use egui::{Color32, CornerRadius, Id, Rect, Role, Sense, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 
 use super::{Action, App, Dialog, Page, Task, finished};
 use crate::tidy::{self, Area, Control, Group, Item};
@@ -359,7 +359,7 @@ fn item_row(ui: &mut Ui, item: &Item, enabled: bool) -> bool {
     match item.control {
         Control::Open(_) => {
             let id = Id::unique(("tidy-open", &item.id));
-            ui::button_at(ui, place, id, OPEN, Look::Quiet, enabled).clicked()
+            ui::named_button(ui, place, id, OPEN, || ui::spoken(OPEN, &item.name), Look::Quiet, enabled).clicked()
         }
         Control::Switch(on) => {
             let mut child = ui.new_child(UiBuilder::new().max_rect(place).id_salt(("tidy-switch", &item.id)));
@@ -373,7 +373,8 @@ fn item_row(ui: &mut Ui, item: &Item, enabled: bool) -> bool {
 fn label(ui: &mut Ui, text: &str) {
     let p = ui::palette(ui.ctx());
     let text = ui.painter().layout_no_wrap(text.to_owned(), ui::regular(11.0), p.muted);
-    let (rect, _) = ui.allocate_exact_size(text.size() + vec2(12.0, 4.0), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(text.size() + vec2(12.0, 4.0), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text.text()));
     let edge = egui::Stroke::new(1.0, p.border);
     ui.painter().rect(rect, CornerRadius::same(5), p.bg, edge, StrokeKind::Inside);
     ui.painter().galley(rect.min + vec2(6.0, 2.0), text, p.muted);

@@ -27,8 +27,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use egui::{
-    Align2, Color32, CornerRadius, Frame, Id, Key, Margin, Modifiers, Rect, ScrollArea, Sense, Shadow, Stroke,
-    SystemTheme, ThemePreference, Ui, UiBuilder, ViewportCommand, WindowLevel, pos2, vec2,
+    Align2, Color32, CornerRadius, Frame, Id, Key, Margin, Modifiers, Rect, Role, ScrollArea, Sense, Shadow, Stroke,
+    SystemTheme, ThemePreference, Ui, UiBuilder, ViewportCommand, WidgetInfo, WindowLevel, pos2, vec2,
 };
 
 use crate::display::Display;
@@ -1280,7 +1280,11 @@ impl App {
         let middle_height = title.size().y + 1.0 + schedule.size().y;
         let right_height = last_label.size().y + 1.0 + last_value.size().y;
         let height = middle_height.max(right_height).max(22.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let (rect, texts) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        texts.widget_info(|| {
+            let last = ui::spoken(last_label.text(), last_value.text());
+            WidgetInfo::labeled(Role::Label, true, format!("{}. {last}", ui::spoken(title.text(), schedule.text())))
+        });
 
         let switch = Rect::from_min_size(pos2(rect.left(), rect.center().y - 11.0), vec2(40.0, 22.0));
         let mut place = UiBuilder::new().max_rect(switch);
@@ -1962,17 +1966,18 @@ fn buttons_row(
     let buttons_height = sizes.iter().map(|size| size.y).fold(0.0, f32::max);
     let text_width = (width - buttons_width - 16.0).max(80.0);
     let painter = ui.painter().clone();
-    let title = painter.layout(title.to_owned(), ui::bold(14.0), p.text, text_width);
-    let text = (!text.is_empty()).then(|| painter.layout(text.to_owned(), ui::regular(12.0), p.muted, text_width));
-    let text_height = title.size().y + text.as_ref().map_or(0.0, |text| 2.0 + text.size().y);
+    let title_text = painter.layout(title.to_owned(), ui::bold(14.0), p.text, text_width);
+    let below = (!text.is_empty()).then(|| painter.layout(text.to_owned(), ui::regular(12.0), p.muted, text_width));
+    let text_height = title_text.size().y + below.as_ref().map_or(0.0, |below| 2.0 + below.size().y);
     let height = text_height.max(buttons_height);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let (rect, texts) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    texts.widget_info(|| WidgetInfo::labeled(Role::Label, true, ui::spoken(title, text)));
     let mut y = rect.center().y - text_height / 2.0;
-    let title_height = title.size().y;
-    painter.galley(pos2(rect.left(), y), title, p.text);
+    let title_height = title_text.size().y;
+    painter.galley(pos2(rect.left(), y), title_text, p.text);
     y += title_height + 2.0;
-    if let Some(text) = text {
-        painter.galley(pos2(rect.left(), y), text, p.muted);
+    if let Some(below) = below {
+        painter.galley(pos2(rect.left(), y), below, p.muted);
     }
     let mut left = rect.right() - buttons_width;
     let mut responses = Vec::with_capacity(buttons.len());
@@ -1980,7 +1985,9 @@ fn buttons_row(
         let place = Rect::from_min_size(pos2(left, rect.center().y - size.y / 2.0), size);
         // The first button keeps the row's own id, so a row with one button behaves as it always has.
         let button_id = if index == 0 { id } else { id.with(index) };
-        responses.push(ui::button_at(ui, place, button_id, label, look, enabled));
+        // Several buttons, as for a list, say themselves what they do.
+        let name = || if buttons.len() == 1 { ui::spoken(label, title) } else { label.to_owned() };
+        responses.push(ui::named_button(ui, place, button_id, label, name, look, enabled));
         left += size.x + GAP;
     }
     responses
@@ -1993,6 +2000,34 @@ mod tests {
 
     fn at(year: i32, month: u32, day: u32, hour: u32) -> Now {
         FixedOffset::east_opt(3600).unwrap().with_ymd_and_hms(year, month, day, hour, 0, 0).unwrap()
+    }
+
+    /// What a screen reader finds in what `draw` puts in the window, sorted.
+    fn names(mut draw: impl FnMut(&mut Ui)) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ui::install(&ctx);
+        ctx.enable_accesskit();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| draw(ui));
+        // Nothing is shown, and egui insists on hearing so.
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.take().unwrap();
+        // A text is the value of its node, a button's the label.
+        let name = |node: &egui::accesskit::Node| node.label().or(node.value()).map(str::to_owned);
+        let mut names: Vec<String> = tree.nodes.iter().filter_map(|(_, node)| name(node)).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_screen_reader_hears_what_a_row_and_its_button_are_about() {
+        let row = |ui: &mut Ui, title: &str, text: &str, buttons: &[(&str, Look)]| {
+            buttons_row(ui, Id::unique("row"), title, text, buttons, true);
+        };
+        let one = names(|ui| row(ui, "Changes", "What was changed.", &[("Open", Look::Quiet)]));
+        assert_eq!(one, ["Changes: What was changed.", "Open: Changes"]);
+        let several = [("Remove selected", Look::Danger), ("Select all", Look::Quiet)];
+        let list = names(|ui| row(ui, "2 apps", "", &several));
+        assert_eq!(list, ["2 apps", "Remove selected", "Select all"]);
     }
 
     fn checklist() -> State {

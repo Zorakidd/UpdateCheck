@@ -560,7 +560,7 @@ fn ignored_row(ui: &mut Ui, id: Id, name: &str) -> bool {
     let text_top = rect.center().y - galley.size().y / 2.0;
     ui.painter().galley(pos2(rect.left(), text_top), galley, p.text);
     let place = Rect::from_min_size(pos2(rect.right() - size.x, rect.center().y - size.y / 2.0), size);
-    let button = ui::button_at(ui, place, id, "Show again", Look::Quiet, true);
+    let button = ui::named_button(ui, place, id, "Show again", || ui::spoken("Show again", name), Look::Quiet, true);
     button.on_hover_text(format!("Offers {name} again, and counts it")).clicked()
 }
 
