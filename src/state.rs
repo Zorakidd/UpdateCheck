@@ -319,8 +319,9 @@ impl State {
         self.completed_weeks.drain(..excess);
     }
 
+    /// Only for a week that is open again. The reminder may have moved since, and the week along with it.
     pub fn take_back(&mut self, credit: Credit) {
-        self.completed_weeks.retain(|week| *week != credit.week);
+        self.completed_weeks.retain(|week| *week != credit.week && Some(*week) != self.cycle_start);
         self.last_completed = credit.last_completed;
         self.credit = None;
     }
@@ -1250,6 +1251,17 @@ pub mod tests {
         assert_eq!(state.completed_weeks, [date(2026, 9, 14)]);
         state.steps.push(removed);
         assert!(!state.is_complete());
+        state.take_back(credit);
+        assert!(state.completed_weeks.is_empty());
+        assert_eq!(state.last_completed, Some(at(8, 9, 0)));
+
+        // The same if the reminder moved to another day in between.
+        let credit = state.credit_to_come().unwrap();
+        let removed = state.steps.pop().unwrap();
+        state.count_week(&at(16, 12, 0));
+        state.reschedule(1, 10, &at(16, 12, 0));
+        assert_eq!(state.completed_weeks, [date(2026, 9, 15)]);
+        state.steps.push(removed);
         state.take_back(credit);
         assert!(state.completed_weeks.is_empty());
         assert_eq!(state.last_completed, Some(at(8, 9, 0)));
