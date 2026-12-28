@@ -136,6 +136,10 @@ so you see at a glance which steps matter this week.
 - **OneDrive** can be removed while nobody is signed in to it and no files are kept in it. It goes with Microsoft's
   own uninstaller, which asks for administrator rights, together with the OneDrive Photos app that newer versions
   bring along. The app then clears away what the uninstaller leaves behind.
+- **Copilot**, which the Microsoft 365 (Office) app has turned into, is a program every account on the PC shares.
+  Removing only the app Windows lists for it would leave the program itself behind, more than 1.5 GB. So it goes with
+  Microsoft's own uninstaller, for every account and for new ones, for which Windows asks once for administrator
+  rights. Installed Office apps stay.
 - **Startup apps** lists which of Discord, Steam, Spotify, Ubisoft Connect, OneDrive, Microsoft Teams and
   Microsoft Edge start with Windows, which makes signing in slower. Ticking it turns them off at startup, as
   Task Manager does: they stay installed and still open when you start them. OneDrive is left alone while
@@ -315,7 +319,7 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   versions yourself. The app then never contacts GitHub, and Settings says that your organization keeps it
   up to date.
 - **Rights.** The app runs without administrator rights. Check system files, Repair Windows, Clean up Windows,
-  Clear DNS cache, Reset a USB drive, Set back, the parts for the whole PC, the apps for new accounts, removing
+  Clear DNS cache, Reset a USB drive, Set back, the parts for the whole PC, the apps for new accounts, Copilot, removing
   firewall rules, hiding the shortcut arrows, turning off Delivery Optimization and Patch for Razer Synapse ask through
   UAC, as does OneDrive's own uninstaller.
   The reminder is a per-user sign-in entry (`HKCU\...\Run`) and a per-user Task Scheduler task,
@@ -362,7 +366,9 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `HKCU\...\CurrentVersion\Uninstall\OneDriveSetup.exe`, if that is its own below `%LOCALAPPDATA%\Microsoft\OneDrive`,
   always with `/uninstall` alone. After that the app deletes `%LOCALAPPDATA%\Microsoft\OneDrive` (files File Explorer
   still has loaded move to `%LOCALAPPDATA%\Temp`), and the OneDrive folder with the `OneDrive` variable of your account
-  if nothing but its `desktop.ini` is in it.
+  if nothing but its `desktop.ini` is in it. Copilot goes with the `UninstallString` of `Microsoft Copilot` under
+  `HKLM\...\CurrentVersion\Uninstall`, which the script for the whole PC runs last, if that is a setup program below
+  `Microsoft\Copilot` in Program Files and is told to uninstall.
   On **Set up**, dark mode sets `AppsUseLightTheme` and `SystemUsesLightTheme` in
   `HKCU\...\CurrentVersion\Themes\Personalize` to `0`. The taskbar is `SearchboxTaskbarMode` in
   `HKCU\...\CurrentVersion\Search` at `3`, and in `HKCU\...\CurrentVersion\Explorer\Advanced` `ShowTaskViewButton`,

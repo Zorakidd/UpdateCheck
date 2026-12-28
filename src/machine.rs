@@ -2,6 +2,7 @@
 //! enabled, where updates come from and what tuning guides left behind. All of one change goes in one script, so
 //! Windows asks once, and the same steps read backwards put everything back.
 
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -89,11 +90,13 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
 }
 
 /// Does every call: a function by its name, and what to give it. For each it writes the code Windows gave. The short
-/// names mustn't be aliases, which PowerShell runs first. `X` runs one of Windows' own programs. `D` writes what
-/// Settings writes for where updates come from: the mode, and 8 as the one who set it. `SetDownloadMode`, Windows' own
-/// method for this, notes a 9 there, and Settings then locks its switch as "managed by your organization".
+/// names mustn't be aliases, which PowerShell runs first. `U` runs a program, by its full path, and `X` one of Windows'
+/// own. PowerShell only waits for a program with a window if something reads what it writes. `D` writes what Settings
+/// writes for where updates come from: the mode, and 8 as the one who set it. `SetDownloadMode`, Windows' own method
+/// for this, notes a 9 there, and Settings then locks its switch as "managed by your organization".
 const WORK: &str = "$w=[Environment]::SystemDirectory;\
-    function X($p){&($w+'\\'+$p+'.exe') @args >$null;$LASTEXITCODE}\
+    function U($p){&$p @args|Out-Null;$LASTEXITCODE}\
+    function X($p){U ($w+'\\'+$p+'.exe') @args}\
     function S($n,$t,$g){X sc config $n start= $t;if($g){$null=X sc $g $n}}\
     function T($p,$s){X schtasks /Change /TN $p $s}\
     function F($o,$n){X Dism /Online /NoRestart /Quiet $o $n}\
@@ -113,6 +116,14 @@ pub fn service(name: &str, start: Start, verb: &str) -> Value {
 /// The call that turns a task, by its full path, on or off.
 pub fn task(path: &str, on: bool) -> Value {
     json!({ "do": "T", "with": [path, if on { "/ENABLE" } else { "/DISABLE" }] })
+}
+
+/// The call of a program's own uninstaller, and what to give it. It is someone else's program, so it had better be the
+/// last call: should it never end, the others are done.
+pub fn uninstaller(program: &Path, arguments: &[String]) -> Value {
+    let program = program.to_string_lossy();
+    let with: Vec<&str> = std::iter::once(&*program).chain(arguments.iter().map(String::as_str)).collect();
+    json!({ "do": "U", "with": with })
 }
 
 /// The call of DISM with an option, and what it is for: `kind`, such as "/FeatureName:", and its name.
@@ -361,12 +372,31 @@ mod tests {
         assert_eq!(codes, ["1060"], "{said}");
     }
 
+    /// The real regsvr32.exe, which has a window and ends with 3 for a file that isn't there, but only once it has
+    /// looked. And what a program is given gets there as it is.
+    #[test]
+    fn a_program_with_a_window_is_waited_for() {
+        let windows = system::windows_dir().join("System32");
+        let call = |program: &str, arguments: &[&str]| {
+            uninstaller(&windows.join(program), &arguments.iter().map(|text| (*text).to_owned()).collect::<Vec<_>>())
+        };
+        let calls = json!([
+            call("regsvr32.exe", &["/s", r"C:\UpdateCheck test missing\none.dll"]),
+            call("cmd.exe", &["/d", "/c", "exit", "19"]),
+        ]);
+        let (codes, said) = run(&calls, &[]);
+        assert_eq!(codes, ["3", "19"], "{said}");
+        let (codes, said) = told(&json!([call("setup.exe", &["--uninstall", "--channel=stable"])]), 19);
+        assert_eq!(codes, ["19"], "{said:?}");
+        assert!(said[0].ends_with(r"\System32\setup.exe|--uninstall|--channel=stable>"), "{said:?}");
+    }
+
     /// Runs the calls with a program that only says what it was given and ends with `code`, in place of Windows' own.
     /// Returns the codes and the lines it said.
     fn told(calls: &Value, code: u32) -> (Vec<String>, Vec<String>) {
         let echo = format!("$e={{[Console]::Out.WriteLine('<'+($args -join '|')+'>');$global:LASTEXITCODE={code}}};");
         let directory = "$w=[Environment]::SystemDirectory;";
-        let swaps = [(" >$null", ""), ("&($w+'\\'+$p+'.exe')", "&$e $p"), (directory, echo.as_str())];
+        let swaps = [("&$p @args|Out-Null", "&$e $p @args"), ("($w+'\\'+$p+'.exe')", "$p"), (directory, echo.as_str())];
         let (codes, said) = run(calls, &swaps);
         (codes, said.lines().map(|line| line.trim().to_owned()).collect())
     }

@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::applog;
 use crate::apps::Outcome;
 use crate::changes::{self, Change, Journal, Step};
+use crate::copilot;
 use crate::elevated::{self, Ran};
 use crate::machine::{self, NO_RIGHTS, NOT_ALLOWED, STILL_RUNNING};
 use crate::programs;
@@ -519,15 +520,22 @@ pub fn start_of(name: &str) -> Option<Start> {
     }
 }
 
-/// The calls that remove what Windows keeps for new accounts, and then those of the plans.
-fn calls(plans: &[Plan], spare: &[Package]) -> Vec<Value> {
-    spare.iter().map(Package::removal).chain(plans.iter().flat_map(Plan::calls)).collect()
+/// The calls that remove what Windows keeps for new accounts, then those of the plans, and at last Copilot's own
+/// uninstaller.
+fn calls(plans: &[Plan], spare: &[Package], copilot: Option<&copilot::Uninstaller>) -> Vec<Value> {
+    let windows = spare.iter().map(Package::removal).chain(plans.iter().flat_map(Plan::calls));
+    windows.chain(copilot.map(copilot::Uninstaller::call)).collect()
 }
 
 /// Makes the calls as administrator, or, in a sandbox, only writes down what they would have done.
-fn run(plans: &[Plan], spare: &[Package], timeout: Duration) -> Result<Ran, String> {
+fn run(
+    plans: &[Plan],
+    spare: &[Package],
+    copilot: Option<&copilot::Uninstaller>,
+    timeout: Duration,
+) -> Result<Ran, String> {
     if !sandbox::on() {
-        return machine::run("services", timeout, calls(plans, spare));
+        return machine::run("services", timeout, calls(plans, spare, copilot));
     }
     provisioned::pretend_removed(spare);
     let mut codes = vec![0; spare.len()];
@@ -545,6 +553,7 @@ fn run(plans: &[Plan], spare: &[Package], timeout: Duration) -> Result<Ran, Stri
             codes.push(if stays { RESTART } else { 0 });
         }
     }
+    codes.extend(copilot.map(|_| copilot::pretend_removed()));
     Ok(Ran::Done(0, codes.iter().map(|code| format!("{code}\n")).collect()))
 }
 
@@ -777,11 +786,12 @@ fn turned_off_title(name: &str, done: usize, all: usize) -> String {
     format!("Turned off {}{name}", if done < all { "part of " } else { "" })
 }
 
-/// What happened to each part, and to each app Windows kept for new accounts.
+/// What happened to each part, to each app Windows kept for new accounts, and to Copilot.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Done {
     pub parts: Vec<Outcome>,
     pub spare: Vec<Outcome>,
+    pub copilot: Option<Outcome>,
 }
 
 /// What happened to a part that something else turned off or removed in the meantime.
@@ -789,12 +799,13 @@ fn nothing_to_do(part: Part) -> Outcome {
     if part.turns_off() { Outcome::TurnedOff } else { Outcome::AlreadyGone }
 }
 
-/// Turns the parts off, or removes them, and removes the `spare` apps Windows keeps for new accounts, all in one
-/// script as administrator.
-pub fn turn_off(parts: &[Part], spare: &[Package]) -> Done {
+/// Turns the parts off, or removes them, removes the `spare` apps Windows keeps for new accounts, and runs `copilot`'s
+/// own uninstaller, all in one script as administrator.
+pub fn turn_off(parts: &[Part], spare: &[Package], copilot: Option<&copilot::Uninstaller>) -> Done {
     let plans: Vec<Plan> = parts.iter().map(|part| Plan::of(*part)).collect();
-    if spare.is_empty() && plans.iter().all(Plan::is_empty) {
-        return Done { parts: parts.iter().map(|part| nothing_to_do(*part)).collect(), spare: Vec::new() };
+    if spare.is_empty() && copilot.is_none() && plans.iter().all(Plan::is_empty) {
+        let parts = parts.iter().map(|part| nothing_to_do(*part)).collect();
+        return Done { parts, spare: Vec::new(), copilot: None };
     }
     let keys: Vec<&str> = parts.iter().map(|part| part.key()).collect();
     let journal = changes::journal();
@@ -816,14 +827,16 @@ pub fn turn_off(parts: &[Part], spare: &[Package]) -> Done {
                 written.into_iter().flatten().for_each(|id| journal.forget(id));
                 let reason = format!("Nothing changed: the way back can't be written down. ({error})");
                 let failed = |count| vec![Outcome::NotRemoved(reason.clone()); count];
-                return Done { parts: failed(parts.len()), spare: failed(spare.len()) };
+                let copilot = copilot.map(|_| Outcome::NotRemoved(reason.clone()));
+                return Done { parts: failed(parts.len()), spare: failed(spare.len()), copilot };
             }
         }
     }
-    applog::info("services", format!("Turning off {:?}, and {} apps for new accounts", keys, spare.len()));
+    let too = if copilot.is_some() { ", and Copilot" } else { "" };
+    applog::info("services", format!("Turning off {:?}, and {} apps for new accounts{too}", keys, spare.len()));
     // DISM can take minutes for a feature, and is called for each one by itself.
     let dism = spare.len() + plans.iter().filter(|plan| plan.feature.is_some()).count();
-    let ran = run(&plans, spare, Duration::from_secs(600 + 60 * dism as u64));
+    let ran = run(&plans, spare, copilot, Duration::from_secs(600 + 60 * dism as u64));
     let mut outcomes = outcomes(&plans, &ran, spare.len(), dism_runs());
     for (part, outcome) in parts.iter().zip(&mut outcomes).filter(|(_, outcome)| **outcome == Outcome::AlreadyGone) {
         *outcome = nothing_to_do(*part);
@@ -850,7 +863,16 @@ pub fn turn_off(parts: &[Part], spare: &[Package]) -> Done {
             Outcome::TurnedOff | Outcome::AlreadyGone | Outcome::RemovedHere(_) => {}
         }
     }
-    Done { parts: outcomes, spare: spare_outcomes(spare, &ran, &left) }
+    let copilot = copilot.map(|_| copilot_outcome(calls(&plans, spare, copilot).len(), &ran));
+    Done { parts: outcomes, spare: spare_outcomes(spare, &ran, &left), copilot }
+}
+
+/// What happened to Copilot, whose uninstaller was the last of this many calls.
+fn copilot_outcome(calls: usize, ran: &Result<Ran, String>) -> Outcome {
+    match not_run(ran) {
+        Some(reason) => Outcome::NotRemoved(reason),
+        None => copilot::outcome(codes(ran).get(calls - 1).copied(), unfinished(ran)),
+    }
 }
 
 /// Whether the app ever changes this service, for checking what the list of changes names.
@@ -1057,8 +1079,18 @@ mod tests {
         assert_eq!(calls_of("StepsRecorder"), one("/Remove-Capability", recorder));
 
         let clock = provisioned::tests::package("Microsoft.WindowsAlarms");
-        let all = calls(&[NOTHING, plan_of(part("SmbDirect"))], std::slice::from_ref(&clock));
+        let all = calls(&[NOTHING, plan_of(part("SmbDirect"))], std::slice::from_ref(&clock), None);
         assert_eq!(all, [clock.removal(), calls_of("SmbDirect").remove(0)]);
+    }
+
+    #[test]
+    fn copilots_own_uninstaller_runs_last_and_only_with_administrator_rights() {
+        let own = copilot::tests::own();
+        let clock = provisioned::tests::package("Microsoft.WindowsAlarms");
+        let all = calls(&[plan_of(part("SmbDirect"))], std::slice::from_ref(&clock), Some(&own));
+        assert_eq!((all.len(), all.last()), (3, Some(&own.call())));
+        let declined = Outcome::NotRemoved("Windows didn't get administrator rights.".to_owned());
+        assert_eq!(copilot_outcome(3, &Ok(Ran::Cancelled)), declined);
     }
 
     #[test]

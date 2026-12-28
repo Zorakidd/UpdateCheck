@@ -93,6 +93,22 @@ Tried with version 26.218 in December 2026:
 - It leaves its own folder with its setup, logs and the library File Explorer has loaded, an empty OneDrive folder, and the `OneDrive` variable. The app clears these away. WinUtil does as well, but ends File Explorer for it, which closes its open windows.
 - Its setup already creates `Accounts\Personal` with `UserFolder` before anyone signs in, so that alone doesn't mean someone did.
 
+### Copilot
+
+`src/copilot.rs`. What Windows lists as `Microsoft.MicrosoftOfficeHub` has been three things, told apart by the version:
+
+- Up to 18: the launcher "Microsoft 365 (Office)". It is recommended for removal.
+- 19 to 99: "Microsoft 365 Copilot", still an app in a package. It is offered like any other.
+- From 100 on: "Copilot", a normal program in `C:\Program Files (x86)\Microsoft\Copilot`, which the package of 0.1 MB only gives its name. winget knows it as `XP9CXNGPPJ97XX`.
+
+Tried in December 2026 with version 159 on Windows 11 25H2 and Windows 10 22H2:
+
+- Removing only the package leaves the program (1.7 to 1.8 GB), its service `MicrosoftCopilotElevationService` and its updater. It goes on running until the PC restarts, and nothing in Start opens it any more.
+- The `UninstallString` of its entry `Microsoft Copilot` among the installed programs removes all of it in 2 to 3 seconds, for every account and for new ones, without a window or a question. It has to run as administrator, closes Copilot if it is open, and ends with [19, Chromium's code for success](https://chromium.googlesource.com/chromium/src/+/main/chrome/installer/util/util_constants.h). The entry goes a moment later, so that is what the app goes by.
+- `Microsoft.Copilot` is another app, which comes from the Microsoft Store as a package. It has an entry of its own.
+
+Microsoft's own policy for removing Copilot isn't used, as policies lock the switches in Settings.
+
 ### `PROGRAMS` (step-by-step guide for Settings)
 
 Desktop programs, found by the start of their name. The name has to go on with a new word, so "Skype for Business" isn't taken for Skype, nor "DriverUpdater" for DriverUpdate.
@@ -265,6 +281,5 @@ holds up the next program for about 0.1 seconds.
 | Bought games, such as `Microsoft.MinecraftUWP` and the Minecraft Launcher (`Microsoft.4297127D64EC6`) | They were bought. |
 | Dolby Access, Realtek Audio Console, NVIDIA Control Panel | They come with the drivers. |
 | Edge Legacy (`Microsoft.MicrosoftEdge`) and the old Cortana (`Microsoft.Windows.Cortana`) | System packages that can't be removed. |
-| Copilot from winget (`XP9CXNGPPJ97XX`) | `Microsoft.Copilot` is already on the list. |
 | `Microsoft.StorePurchaseApp`, `Microsoft.BioEnrollment`, `Microsoft.Appconnector` | Windows needs them. |
 | Adobe AIR, Bonjour | AIR is still kept up to date, by Harman. Printers and iTunes use Bonjour. |

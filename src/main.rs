@@ -11,6 +11,7 @@ mod apps;
 mod autostart;
 mod changes;
 mod cleanup;
+mod copilot;
 mod delivery;
 mod devices;
 mod display;

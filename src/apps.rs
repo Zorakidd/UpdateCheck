@@ -24,7 +24,7 @@ use crate::changes::{self, Set};
 use crate::provisioned::{self, Package};
 use crate::services::{self, Part, Start};
 use crate::system::{self, Hive};
-use crate::{applog, onedrive, pcinfo, sandbox, startup_apps};
+use crate::{applog, copilot, onedrive, pcinfo, sandbox, startup_apps};
 
 /// An app on the list, by the name of its package.
 pub struct Known {
@@ -214,7 +214,7 @@ pub const CATALOG: &[Known] = &[
     app("Microsoft.BingSearch", "Bing Search", "Gives Windows Search its web results.", false),
     app("Microsoft.GetHelp", "Get Help", "Some troubleshooting links open it.", false),
     app("Clipchamp.Clipchamp", "Clipchamp", "A video editor.", false),
-    app("Microsoft.Copilot", "Copilot", "Microsoft's AI assistant.", false),
+    app("Microsoft.Copilot", "Copilot (Store app)", "Microsoft's AI assistant.", false),
     app("Microsoft.OutlookForWindows", "Outlook (new)", "Keep it if you read your mail with it.", false),
     app("Microsoft.Todos", "Microsoft To Do", TO_DO, false),
     app("Microsoft.Office.Todo.List", "Microsoft To Do", TO_DO, false),
@@ -308,6 +308,24 @@ pub fn known(package: &str) -> Option<&'static Known> {
     })
 }
 
+/// The same for a package of this version. The launcher for Office has since become two other apps, under the name its
+/// package always had.
+fn known_as(package: &str, major: u16) -> Option<&'static Known> {
+    static WITH_COPILOT: Known = app(
+        copilot::PACKAGE,
+        "Microsoft 365 Copilot",
+        "Opens Office files, and is Microsoft's AI assistant. Installed Office apps stay.",
+        false,
+    );
+    static COPILOT: Known = app(copilot::PACKAGE, copilot::NAME, copilot::NOTE, false);
+    match major {
+        0..=18 => known(package),
+        _ if !package.eq_ignore_ascii_case(copilot::PACKAGE) => known(package),
+        19..=99 => Some(&WITH_COPILOT),
+        _ => Some(&COPILOT),
+    }
+}
+
 /// Whether a PC with this processor needs the app, so that it isn't offered there.
 fn is_needed(package: &str, processor: &str) -> bool {
     let needs_it = |word: &str| GAME_BAR_PROCESSORS.iter().any(|name| word.eq_ignore_ascii_case(name));
@@ -347,6 +365,8 @@ enum Removal {
     Pc(Part),
     /// Its own uninstaller removes it.
     OneDrive,
+    /// Its own uninstaller removes it for the whole PC, together with what an administrator does.
+    Copilot,
     /// Apps this account doesn't have, but every new one gets, by their families and what they are called.
     NewAccounts { families: Vec<String>, names: Vec<String> },
 }
@@ -386,6 +406,19 @@ impl App {
             merged: Vec::new(),
             spare: false,
             removal: Removal::OneDrive,
+        }
+    }
+
+    /// The entry for Copilot, where it is a program of its own.
+    pub fn copilot() -> App {
+        App {
+            name: copilot::NAME.to_owned(),
+            note: copilot::NOTE.to_owned(),
+            recommended: false,
+            package: copilot::KEY.to_owned(),
+            merged: Vec::new(),
+            spare: false,
+            removal: Removal::Copilot,
         }
     }
 
@@ -436,7 +469,7 @@ impl App {
     /// Whether the app is turned off rather than removed.
     pub fn turns_off(&self) -> bool {
         match self.removal {
-            Removal::Packages(_) | Removal::OneDrive | Removal::NewAccounts { .. } => false,
+            Removal::Packages(_) | Removal::OneDrive | Removal::Copilot | Removal::NewAccounts { .. } => false,
             Removal::TurnOff { .. } => true,
             Removal::Pc(part) => part.turns_off(),
         }
@@ -458,9 +491,10 @@ impl App {
         }
     }
 
-    /// Whether it isn't this account's: a part of the whole PC, or what only new accounts get.
+    /// Whether it isn't this account's: a part of the whole PC, a program every account has, or what only new accounts
+    /// get.
     pub fn is_for_whole_pc(&self) -> bool {
-        matches!(self.removal, Removal::Pc(_) | Removal::NewAccounts { .. })
+        matches!(self.removal, Removal::Pc(_) | Removal::Copilot | Removal::NewAccounts { .. })
     }
 
     /// The apps it stands for that Windows installs in every new account, which an administrator ends.
@@ -489,6 +523,11 @@ impl App {
     /// Whether it is OneDrive, which its own uninstaller removes.
     pub fn is_onedrive(&self) -> bool {
         matches!(self.removal, Removal::OneDrive)
+    }
+
+    /// Whether it is the Copilot program, which its own uninstaller removes.
+    pub fn is_copilot(&self) -> bool {
+        matches!(self.removal, Removal::Copilot)
     }
 
     /// Whether Microsoft gave the app up, so that the Microsoft Store may no longer have it.
@@ -626,6 +665,9 @@ pub fn scan() -> Result<Scan, String> {
     if onedrive::is_removable() {
         apps.push(App::onedrive());
     }
+    if copilot::uninstaller().is_some() {
+        apps.push(App::copilot());
+    }
     let mut pc_leaving = Vec::new();
     for (part, state) in services::scan() {
         match state {
@@ -663,6 +705,7 @@ fn listed_apps() -> Result<Vec<App>, String> {
         })
         .map_err(|error| failed(&error.message()))?;
     let processor = pcinfo::processor();
+    let copilot = copilot::is_installed();
     let mut apps: Vec<App> = Vec::new();
     let mut installed = Vec::new();
     let mut game_bar = false;
@@ -670,11 +713,14 @@ fn listed_apps() -> Result<Vec<App>, String> {
         let Ok(id) = package.Id() else { continue };
         let Ok(name) = id.Name().map(|name| name.to_string()) else { continue };
         game_bar |= is_game_bar(&name);
-        let Some(known) = known(&name) else { continue };
+        let major = id.Version().map(|version| version.Major).unwrap_or_default();
+        let Some(known) = known_as(&name, major) else { continue };
         let Ok(family) = id.FamilyName().map(|name| name.to_string()) else { continue };
         installed.push(family.clone());
-        // Parts of Windows are signed by Windows itself and can't be removed for one account.
+        // Parts of Windows are signed by Windows itself and can't be removed for one account. Copilot's program takes
+        // its package along.
         if is_needed(&name, &processor)
+            || (copilot && known.name == copilot::NAME)
             || package.SignatureKind().is_ok_and(|kind| kind == PackageSignatureKind::System)
         {
             continue;
@@ -711,11 +757,16 @@ fn listed_apps() -> Result<Vec<App>, String> {
         });
     }
     let mut kept = provisioned::list();
-    kept.retain(|package| !is_needed(&package.name, &processor));
+    kept.retain(|package| !is_needed(&package.name, &processor) && !(copilot && is_copilots(package)));
     add_new_accounts(&mut apps, kept, &installed);
     // Also for Game Bar removed some other way, or installed again from the Store.
     sync_game_bar_links(game_bar);
     Ok(apps)
+}
+
+/// Whether a package Windows keeps for new accounts is the Copilot program's own.
+fn is_copilots(package: &Package) -> bool {
+    known_as(&package.name, package.major()).is_some_and(|known| known.name == copilot::NAME)
 }
 
 /// The name of an app of the list, for a package that doesn't say its own.
@@ -732,7 +783,7 @@ fn has_family(families: &[String], family: &str) -> bool {
 fn add_new_accounts(apps: &mut Vec<App>, kept: Vec<Package>, installed: &[String]) {
     let (mut families, mut names, mut recommended) = (Vec::new(), Vec::new(), true);
     for package in kept {
-        let Some(known) = known(&package.name) else { continue };
+        let Some(known) = known_as(&package.name, package.major()) else { continue };
         let name = listed_name(known, &package.name);
         // One package of an app may be here and another only kept, such as Game Bar's two.
         let own = apps.iter_mut().find_map(|app| match &mut app.removal {
@@ -1240,12 +1291,14 @@ impl Uninstalled {
     }
 }
 
-/// What needs an administrator among the apps chosen, all done in one go: the parts of the whole PC, and the apps
-/// Windows installs in new accounts.
+/// What needs an administrator among the apps chosen, all done in one go: the parts of the whole PC, the apps Windows
+/// installs in new accounts, and Copilot.
 struct WholePc {
     parts: std::vec::IntoIter<Outcome>,
     /// What happened to each app for new accounts, by its family.
     spare: Vec<(String, Outcome)>,
+    /// None if its uninstaller wasn't there to run.
+    copilot: Option<Outcome>,
 }
 
 impl WholePc {
@@ -1255,22 +1308,29 @@ impl WholePc {
         // Looked up now, as the Store may have brought a newer version of one since the scan.
         let mut spare = if families.is_empty() { Vec::new() } else { provisioned::list() };
         spare.retain(|package| has_family(&families, &package.family));
-        let done = services::turn_off(&parts, &spare);
+        let copilot = apps.iter().any(App::is_copilot).then(copilot::uninstaller).flatten();
+        let done = services::turn_off(&parts, &spare, copilot.as_ref());
         let mut gone: Vec<String> = Vec::new();
         for (package, outcome) in spare.iter().zip(&done.spare) {
             match outcome {
                 Outcome::NotRemoved(reason) => {
                     applog::warning("apps", format!("New accounts still get {}: {reason}", package.family));
                 }
-                _ => gone.extend(known(&package.name).map(|known| listed_name(known, &package.name))),
+                _ => {
+                    gone.extend(known_as(&package.name, package.major()).map(|known| listed_name(known, &package.name)))
+                }
             }
         }
         if let Some((title, detail, lasting)) = gone_from_new_accounts(gone, no_store) {
             changes::journal().note(&title, &detail, &lasting);
         }
+        if matches!(done.copilot, Some(Outcome::Removed | Outcome::RemovedAtRestart)) {
+            copilot::note(no_store);
+        }
         WholePc {
             parts: done.parts.into_iter(),
             spare: spare.into_iter().map(|package| package.family).zip(done.spare).collect(),
+            copilot: done.copilot,
         }
     }
 
@@ -1328,6 +1388,9 @@ pub fn remove_all(apps: &[App], no_store: bool, progress: impl Fn(usize)) -> Vec
                 .next()
                 .unwrap_or_else(|| Outcome::NotRemoved("Windows stopped before it got to it.".to_owned())),
             (_, Removal::OneDrive) => onedrive::remove(),
+            (_, Removal::Copilot) => {
+                pc.get_or_insert_with(change_pc).copilot.clone().unwrap_or_else(copilot::without_uninstaller)
+            }
             (_, Removal::NewAccounts { families, .. }) => pc.get_or_insert_with(change_pc).for_new(families),
             (Ok(manager), Removal::Packages(families)) => {
                 let for_new = app.spare.then(|| pc.get_or_insert_with(change_pc).for_new(families));
@@ -1653,7 +1716,8 @@ pub fn installed_families() -> Vec<String> {
 }
 
 /// The apps on the PC that only Settings can remove: Edge where Windows allows it, OneDrive while it is in use or
-/// installed for the whole PC, and the desktop programs hardly anyone needs.
+/// installed for the whole PC, Copilot if its uninstaller isn't the usual one, and the desktop programs hardly anyone
+/// needs.
 pub fn guides() -> Vec<Guide> {
     let mut guides = Vec::new();
     let windows_10 = system::is_windows_10();
@@ -1679,6 +1743,13 @@ pub fn guides() -> Vec<Guide> {
             name: onedrive::NAME.to_owned(),
             steps: steps(onedrive::NAME, windows_10),
             note: "Files that are only online then aren't on this PC, but they stay safe on onedrive.com.",
+        });
+    }
+    if copilot::is_installed() && copilot::uninstaller().is_none() {
+        guides.push(Guide {
+            name: copilot::NAME.to_owned(),
+            steps: steps(copilot::NAME, windows_10),
+            note: copilot::NOTE,
         });
     }
     for name in installed_names() {
@@ -1941,6 +2012,42 @@ mod tests {
     }
 
     #[test]
+    fn the_launcher_for_office_is_told_from_what_it_became() {
+        let named = |major: u16| known_as(copilot::PACKAGE, major).map(|known| (known.name, known.recommended));
+        for major in [0, 16, 18] {
+            assert_eq!(named(major), Some(("Microsoft 365 (Office)", true)), "{major}");
+        }
+        assert_eq!(named(19), Some(("Microsoft 365 Copilot", false)));
+        for major in [159, 2026] {
+            assert_eq!(named(major), Some((copilot::NAME, false)), "{major}");
+        }
+        // No other app goes by its version.
+        for major in [1, 19, 2026] {
+            assert_eq!(known_as("Microsoft.BingWeather", major).map(|known| known.name), Some("Weather"));
+            assert!(known_as("Microsoft.WindowsCalculator", major).is_none());
+        }
+
+        // Neither do the copies for new accounts all have the same name.
+        let kept = |version: &str| provisioned::tests::package_of(copilot::PACKAGE, version);
+        assert!(is_copilots(&kept("2026.1209.2116.0")) && !is_copilots(&kept("18.1903.1152.0")));
+        assert!(!is_copilots(&provisioned::tests::package_of("Microsoft.BingWeather", "2026.1.0.0")));
+        let mut apps = Vec::new();
+        add_new_accounts(&mut apps, vec![kept("19.2611.52011.0")], &[]);
+        assert_eq!(apps[0].name, "Microsoft 365 Copilot for new accounts");
+    }
+
+    #[test]
+    fn copilot_and_the_app_from_the_store_stay_two() {
+        // Each is removed in its own way.
+        let mut apps = vec![App::copilot(), App::listed("Microsoft.Copilot", false)];
+        sort_and_merge(&mut apps);
+        assert_eq!(apps.iter().map(|app| app.name.as_str()).collect::<Vec<_>>(), ["Copilot", "Copilot (Store app)"]);
+        assert!(apps[0].is_copilot() && apps[0].is_for_whole_pc() && !apps[0].is_package() && !apps[0].turns_off());
+        // What Ignore goes by is no package's name.
+        assert!(known(&apps[0].package).is_none());
+    }
+
+    #[test]
     fn apps_for_new_accounts_go_with_the_app_or_have_an_entry_of_their_own() {
         let kept = |names: &[&str]| names.iter().map(|name| provisioned::tests::package(name)).collect::<Vec<_>>();
         let family = |name: &str| provisioned::tests::package(name).family;
@@ -1995,6 +2102,7 @@ mod tests {
                 ("b".to_owned(), kept()),
                 ("c".to_owned(), Outcome::Removed),
             ],
+            copilot: None,
         };
         assert_eq!(pc.for_new(&family("A")), Outcome::Removed);
         assert_eq!(pc.for_new(&["a", "b", "c"].map(str::to_owned)), kept());

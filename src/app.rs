@@ -42,7 +42,7 @@ use crate::state::{self, Now, State, Step};
 use crate::tidy::{self, Area};
 use crate::ui::{self, Look};
 use crate::{
-    applog, apps, autostart, changes, folders, pcinfo, sound, store, support, system, update_services, winget,
+    applog, apps, autostart, changes, copilot, folders, pcinfo, sound, store, support, system, update_services, winget,
 };
 
 use apps_tab::AppsPage;
@@ -2360,15 +2360,17 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                         .to_owned(),
                 );
             }
-            // Services and features belong to the whole PC.
+            // Services and features belong to the whole PC, and so does Copilot.
             let parts: Vec<_> = apps.iter().filter_map(apps::App::part).collect();
+            let with_copilot = apps.iter().any(apps::App::is_copilot);
+            let shared: Vec<&str> =
+                parts.iter().map(|part| part.name()).chain(with_copilot.then_some(copilot::NAME)).collect();
             let mut pc_notes = Vec::new();
-            if !parts.is_empty() {
-                let names: Vec<&str> = parts.iter().map(|part| part.name()).collect();
-                let is = if parts.len() == 1 { "is" } else { "are" };
+            if !shared.is_empty() {
+                let is = if shared.len() == 1 { "is" } else { "are" };
                 pc_notes.push(format!(
                     "{} {is} for every account on this PC, so Windows asks once for administrator rights.",
-                    apps::and_list(&names)
+                    apps::and_list(&shared)
                 ));
                 let of_kind = |kind: Option<Kind>| -> Vec<&str> {
                     parts.iter().filter(|part| part.kind() == kind).map(|part| part.name()).collect()
@@ -2389,6 +2391,13 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                     }
                 }
             }
+            if with_copilot {
+                pc_notes.push("Copilot goes with its own uninstaller, which closes it if it is open.".to_owned());
+                pc_notes.push(match no_store {
+                    true => without_store(copilot::NAME),
+                    false => "You can install it again from the Microsoft Store.".to_owned(),
+                });
+            }
             // The rest of what needs an administrator: Windows installs these in new accounts too.
             let mut new_notes = Vec::new();
             let for_new: Vec<&str> = apps.iter().flat_map(|app| app.for_new()).map(String::as_str).collect();
@@ -2400,7 +2409,7 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 new_notes.push(format!(
                     "Windows no longer installs {which} in new accounts on this PC, and other accounts keep what they have."
                 ));
-                if parts.is_empty() {
+                if shared.is_empty() {
                     new_notes.push("Windows asks once for administrator rights for that.".to_owned());
                 }
                 // The note on the Store above is only on this account's apps.
@@ -3022,6 +3031,28 @@ mod tests {
                      app that newer versions bring along goes too. Windows' own Photos app and the files in your \
                      OneDrive folder stay. You can install OneDrive again from Microsoft's website.";
         assert_eq!(text.body, format!("\u{2022} Microsoft OneDrive\n\n{notes}"));
+    }
+
+    #[test]
+    fn removing_copilot_says_that_it_goes_for_every_account() {
+        use crate::services::Part;
+        let settings = state::Settings::default();
+        let text = |apps, no_store| dialog_text(&Dialog::RemoveApps(apps, no_store), &settings);
+        let alone = text(vec![apps::App::copilot()], false);
+        assert_eq!(alone.title, "Remove Copilot?");
+        assert_eq!(alone.buttons[0].0, "Remove");
+        let notes = "Copilot is for every account on this PC, so Windows asks once for administrator rights. Copilot \
+                     goes with its own uninstaller, which closes it if it is open. You can install it again from the \
+                     Microsoft Store.";
+        assert_eq!(alone.body, format!("\u{2022} Copilot\n\n{notes}"));
+        let store = "This PC has no Microsoft Store, so you may not get Copilot back.";
+        assert!(text(vec![apps::App::copilot()], true).body.ends_with(store));
+        // Whatever goes with it, Windows asks only once, and the text says so once.
+        let telemetry = apps::App::of_part(Part::all().find(|part| part.key() == "DiagTrack").unwrap());
+        for other in [telemetry, apps::App::listed("Microsoft.BingWeather", true)] {
+            let body = text(vec![other, apps::App::copilot()], false).body;
+            assert_eq!(body.matches("administrator rights").count(), 1, "{body}");
+        }
     }
 
     #[test]

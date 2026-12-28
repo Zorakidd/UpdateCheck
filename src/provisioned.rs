@@ -37,6 +37,12 @@ impl Package {
             })
     }
 
+    /// The first number of its version.
+    pub fn major(&self) -> u16 {
+        let version = self.full_name.split('_').nth(1).unwrap_or_default();
+        version.split('.').next().and_then(|major| major.parse().ok()).unwrap_or_default()
+    }
+
     /// The call that removes it as administrator.
     pub fn removal(&self) -> Value {
         machine::dism("/Remove-ProvisionedAppxPackage", "/PackageName:", &self.full_name)
@@ -73,7 +79,11 @@ pub mod tests {
     use super::*;
 
     pub fn package(name: &str) -> Package {
-        Package::new(&format!("{name}_1.2.3.0_neutral_~_8wekyb3d8bbwe")).unwrap()
+        package_of(name, "1.2.3.0")
+    }
+
+    pub fn package_of(name: &str, version: &str) -> Package {
+        Package::new(&format!("{name}_{version}_neutral_~_8wekyb3d8bbwe")).unwrap()
     }
 
     #[test]
@@ -89,6 +99,13 @@ pub mod tests {
         assert_eq!(game_bar.removal(), removal);
         // One without resources has nothing between the last two underscores.
         assert_eq!(Package::new("A.B_1.0.0.0_x64__pub").unwrap().family, "A.B_pub");
+    }
+
+    #[test]
+    fn a_full_name_tells_the_version() {
+        for (version, major) in [("1.2.3.0", 1), ("2026.1209.2116.0", 2026), ("70000.1.0.0", 0), ("new", 0)] {
+            assert_eq!(package_of("A.B", version).major(), major, "{version}");
+        }
     }
 
     #[test]

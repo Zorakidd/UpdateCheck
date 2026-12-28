@@ -631,6 +631,8 @@ mod tests {
             (vec![own(), spare()], "to keep them out of new accounts too."),
             (vec![part()], "For the whole PC, so Windows asks once"),
             (vec![own(), part()], "Some are for the whole PC, so Windows asks once"),
+            (vec![Offer::copilot()], "For the whole PC, so Windows asks once"),
+            (vec![spare(), Offer::copilot()], "Some are for the whole PC, so Windows asks once"),
             (vec![Offer::onedrive()], "OneDrive's own uninstaller asks for administrator rights."),
             (vec![own(), Offer::onedrive()], "OneDrive's own uninstaller asks for administrator rights."),
             (vec![spare(), Offer::onedrive()], "OneDrive's own uninstaller asks once more."),
