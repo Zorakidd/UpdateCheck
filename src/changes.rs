@@ -756,14 +756,16 @@ fn undone(changed: usize, notes: &[String], unread: usize) -> String {
 }
 
 /// What is there now instead of what the steps were to bring about, without the places that hold what they held
-/// before. A place can also hold something else by now, set by Windows or another program in the meantime. A step
-/// whose place can't be read may have been made, so it stays as it was written down.
+/// before. A place can also hold something else by now, set by Windows or another program in the meantime. Then the
+/// step gets that, except for one of `tweaks`, which only undoes what this app sets itself. A step whose place can't be
+/// read may have been made, so it stays as it was written down.
 fn what_changed(steps: &[Step]) -> Vec<Step> {
     let changed = |(step, now): (&Step, Option<Step>)| match step {
         // Removed or not, there is nothing between.
         Step::Firewall { .. } => step.stands(now.as_ref()).then(|| step.clone()),
         _ if step.is_back(now.as_ref()) => None,
         _ if step.is_unread(now.as_ref()) => Some(step.clone()),
+        Step::Tweak { .. } => step.stands(now.as_ref()).then(|| step.clone()),
         _ => now,
     };
     steps.iter().zip(now_of(&steps.iter().collect::<Vec<_>>())).filter_map(changed).collect()
@@ -1107,6 +1109,24 @@ mod tests {
         assert_eq!(from_hex("0fF0"), Some(vec![0x0F, 0xF0]));
         assert_eq!(from_hex("0f0"), None);
         assert_eq!(from_hex("zz"), None);
+    }
+
+    #[test]
+    fn a_tweak_that_was_changed_meanwhile_isnt_on_the_list() {
+        let tweak = |key: &str, name: &str, before: &str, after: &str| Step::Tweak {
+            place: tweaks::Place::Value { key: key.to_owned(), name: name.to_owned() },
+            before: before.to_owned(),
+            after: after.to_owned(),
+            at: state::local_now(),
+        };
+        let clock = r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation";
+        // One was made, one is as it was, and two hold something else: another number, and one this app can't tell.
+        let made = tweak(clock, "not there", "dword 1", "none");
+        let back = tweak(clock, "not there", "none", "dword 1");
+        let number = tweak(clock, "Bias", "text a", "text b");
+        let bytes = tweak(clock, "StandardStart", "dword 1", "none");
+        let gone = tweak(r"SYSTEM\CurrentControlSet\Control\No such key", "a", "dword 1", "none");
+        assert_eq!(what_changed(&[made.clone(), back, number, bytes, gone]), [made]);
     }
 
     #[test]

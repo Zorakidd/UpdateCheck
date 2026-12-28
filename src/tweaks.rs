@@ -85,6 +85,13 @@ impl Place {
         if self.shows_later(at) {
             return Some(left.to_owned());
         }
+        // This app deletes no keys, so what is gone with its key, as with a network adapter, wasn't its doing.
+        if let Place::Value { key, .. } = self
+            && sandbox::pretended(&self.name()).is_none()
+            && !system::reg_key_exists(Hive::LocalMachine, key)
+        {
+            return Some("another".to_owned());
+        }
         // This app never leaves a value it couldn't tell, so someone else set that one.
         let another = || match self {
             Place::Value { key, name } => system::reg_data(Hive::LocalMachine, key, name).map(|_| "another".to_owned()),
@@ -630,6 +637,10 @@ mod tests {
         assert_eq!(clock("StandardStart").read(), None);
         assert_eq!(clock("StandardStart").now(&at, NONE).as_deref(), Some("another"));
         assert_eq!(clock("not there").now(&at, "dword 1").as_deref(), Some(NONE));
+        let gone =
+            Place::Value { key: r"SYSTEM\CurrentControlSet\Control\No such key".to_owned(), name: "a".to_owned() };
+        assert_eq!(gone.read().as_deref(), Some(NONE));
+        assert_eq!(gone.now(&at, NONE).as_deref(), Some("another"));
     }
 
     #[test]
