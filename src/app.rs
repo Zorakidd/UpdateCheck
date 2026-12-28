@@ -434,6 +434,8 @@ struct Keyboard {
     before: Option<Id>,
     /// The controls before and after the one that went away.
     beside: [Option<Id>; 2],
+    /// The page drawn last.
+    page: Option<(Page, Tab)>,
 }
 
 impl Keyboard {
@@ -455,9 +457,16 @@ impl Keyboard {
         }
     }
 
-    /// To be called after that. Remembers where the control with the keyboard was if it is no longer drawn.
-    fn look(&mut self, ctx: &egui::Context) {
-        let Some(id) = ctx.memory(|memory| memory.focused()) else { return };
+    /// To be called once everything is drawn. Remembers where the control with the keyboard was if it went away. While a
+    /// `dialog` is open, that is the one behind it: a dialog's own buttons go away as well, but it is the page that is
+    /// gone on with. Another page starts at its top.
+    fn look(&mut self, ctx: &egui::Context, page: (Page, Tab), dialog: bool) {
+        if self.page.replace(page) != Some(page) {
+            self.beside = [None; 2];
+            return;
+        }
+        let had = if dialog { self.before } else { ctx.memory(|memory| memory.focused()) };
+        let Some(id) = had else { return };
         let beside = ctx.viewport(|viewport| {
             let (now, last) = (&viewport.this_pass.widgets, &viewport.prev_pass.widgets);
             if now.contains(id) {
@@ -1706,8 +1715,11 @@ impl App {
                     ui.scroll_with_delta(vec2(0.0, -delta));
                 }
                 // Room above for the focus ring of the first card, which the scrolled area would cut off.
-                Frame::new().inner_margin(Margin { left: 28, right: 28, top: 4, bottom: 16 }).show(ui, |ui| {
-                    match (self.page, self.tab) {
+                let frame = Frame::new().inner_margin(Margin { left: 28, right: 28, top: 4, bottom: 16 });
+                // egui numbers controls by their place. With the page in it, the keyboard doesn't stay on the one that
+                // has the same place on the next page.
+                ui.push_id((self.page, self.tab), |ui| {
+                    frame.show(ui, |ui| match (self.page, self.tab) {
                         (Page::Main, Tab::Checklist) => self.checklist(ui),
                         (Page::Main, Tab::Apps) => self.apps_tab(ui),
                         (Page::Main, Tab::Setup) => self.setup_tab(ui),
@@ -1717,7 +1729,7 @@ impl App {
                         (Page::Devices, _) => self.devices_page(ui),
                         (Page::Changes, _) => self.changes_page(ui),
                         (Page::Tidy(area), _) => self.area_page(ui, area),
-                    }
+                    })
                 });
             });
             self.scrolled = Scrolled::of(&output);
@@ -1970,10 +1982,7 @@ impl App {
         let dialog = !self.dialogs.is_empty();
         self.dialog(&ctx);
         self.undo_toast(&ctx);
-        if !dialog {
-            // A dialog's own buttons go away as well, but it is the page that is gone on with.
-            self.keyboard.look(&ctx);
-        }
+        self.keyboard.look(&ctx, (self.page, self.tab), dialog);
         for action in std::mem::take(&mut self.actions) {
             self.apply(action);
         }
@@ -2852,6 +2861,7 @@ mod tests {
         let text = message("Clean up?", 1);
         let ids = ["Open", "Clean up", "Settings"].map(Id::unique);
         let mut keyboard = Keyboard::default();
+        const PAGE: (Page, Tab) = (Page::Changes, Tab::Checklist);
         // One frame of a window with three buttons, the second only until it is `gone`, and maybe a dialog over them.
         // Returns which button the keyboard is on.
         let mut frame = |gone: bool, dialog: Option<bool>, event: Option<egui::Event>| {
@@ -2865,14 +2875,15 @@ mod tests {
                     let place = Rect::from_min_size(corner, vec2(100.0, ui::BUTTON_HEIGHT));
                     ui::button_at(ui, place, id, "Button", Look::Quiet, true);
                 }
-                let Some(opens) = dialog else {
+                if let Some(opens) = dialog {
+                    if opens {
+                        keyboard.note(ui.ctx());
+                    }
+                    show_dialog(ui.ctx(), Id::unique("dialog"), &text, opens, None);
+                } else {
                     keyboard.give_back(ui.ctx());
-                    return keyboard.look(ui.ctx());
-                };
-                if opens {
-                    keyboard.note(ui.ctx());
                 }
-                show_dialog(ui.ctx(), Id::unique("dialog"), &text, opens, None);
+                keyboard.look(ui.ctx(), PAGE, dialog.is_some());
             });
             output.textures_delta.clear();
             let focused = ctx.memory(|memory| memory.focused());
@@ -2881,20 +2892,23 @@ mod tests {
         let press =
             |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
         let (tab, back) = (press(Key::Tab, Modifiers::NONE), press(Key::Tab, Modifiers::SHIFT));
-        for asks in [false, true] {
+        // Without a dialog, with one that asks before, and with one that says it didn't work while the list behind it is
+        // read again.
+        for (asks, meanwhile) in [(false, false), (true, false), (true, true)] {
             for (key, next) in [(&tab, 2), (&back, 0)] {
                 ctx.memory_mut(|memory| memory.request_focus(ids[1]));
                 assert_eq!([frame(false, None, None), frame(false, None, None)], [Some(1); 2]);
                 if asks {
                     frame(false, Some(true), None);
-                    frame(false, Some(false), Some(press(Key::Enter, Modifiers::NONE)));
+                    frame(meanwhile, Some(false), None);
+                    frame(meanwhile, Some(false), Some(press(Key::Enter, Modifiers::NONE)));
                 }
                 for _ in 0..3 {
                     frame(true, None, None);
                 }
                 frame(true, None, Some(key.clone()));
                 // With Shift it takes a frame longer.
-                assert_eq!(frame(true, None, None), Some(next), "{asks} {key:?}");
+                assert_eq!(frame(true, None, None), Some(next), "{asks} {meanwhile} {key:?}");
             }
         }
         // After a click elsewhere it starts over.
@@ -2907,6 +2921,46 @@ mod tests {
         frame(true, None, Some(click));
         frame(true, None, Some(tab.clone()));
         assert_eq!(frame(true, None, None), Some(0));
+    }
+
+    #[test]
+    fn tab_starts_at_the_top_of_another_page() {
+        let ctx = dialog_context();
+        let open = Id::unique("open");
+        let mut keyboard = Keyboard::default();
+        // One frame of a page with three buttons that egui numbers, on the first with one more that has a name. Returns
+        // which of the three the keyboard is on.
+        let mut frame = |page: (Page, Tab), key: Option<Key>| {
+            let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(760.0, 700.0));
+            let press = |key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            let events = key.map(press).into_iter().collect();
+            let input = egui::RawInput { screen_rect: Some(window), events, ..Default::default() };
+            let mut focused = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                keyboard.go_on(ui.ctx());
+                focused = (0..3).find(|_| ui::button(ui, "Button", Look::Quiet).has_focus());
+                if page.1 == Tab::Checklist {
+                    let place = Rect::from_min_size(pos2(20.0, 400.0), vec2(100.0, ui::BUTTON_HEIGHT));
+                    ui::button_at(ui, place, open, "Open", Look::Quiet, true);
+                }
+                keyboard.look(ui.ctx(), page, false);
+            });
+            output.textures_delta.clear();
+            focused
+        };
+        let (checklist, apps) = ((Page::Main, Tab::Checklist), (Page::Main, Tab::Apps));
+        frame(checklist, None);
+        ctx.memory_mut(|memory| memory.request_focus(open));
+        assert_eq!([frame(checklist, None), frame(checklist, None)], [None; 2]);
+        assert_eq!([frame(apps, None), frame(apps, None)], [None; 2]);
+        frame(apps, Some(Key::Tab));
+        assert_eq!(frame(apps, None), Some(0));
     }
 
     #[test]
