@@ -12,6 +12,7 @@ use chrono::{
     DateTime, Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Timelike,
 };
 use serde_json::{Map, Value, json};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
 
 use crate::applog;
 
@@ -666,9 +667,33 @@ pub fn save_json(value: &Value, path: &Path) -> io::Result<()> {
 pub fn replace_file(path: &Path, content: &[u8]) -> io::Result<()> {
     let new = path.with_file_name(format!("{}.tmp", file_name(path)));
     // A full disk leaves half a file behind.
-    write_to_disk(&new, content).and_then(|()| std::fs::rename(&new, path)).inspect_err(|_| {
+    write_to_disk(&new, content).and_then(|()| put_in_place(&new, path, 6)).inspect_err(|_| {
         let _ = std::fs::remove_file(&new);
     })
+}
+
+/// Puts `new` in the place of `path`. Windows refuses that while another program, such as a virus scanner or a backup,
+/// has one of the two open. That is mostly over in milliseconds, so it is tried up to `tries` times, each wait twice
+/// as long as the one before: with 6 it gives up after 0.16 seconds, with 8 after 0.64.
+pub fn put_in_place(new: &Path, path: &Path, tries: u32) -> io::Result<()> {
+    rename_once_free(new, path, tries, |millis| std::thread::sleep(std::time::Duration::from_millis(millis)))
+}
+
+/// `wait` gets the milliseconds to wait.
+fn rename_once_free(new: &Path, path: &Path, tries: u32, mut wait: impl FnMut(u64)) -> io::Result<()> {
+    let in_use = |error: &io::Error| {
+        let code = error.raw_os_error().map(|code| code as u32);
+        matches!(code, Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION))
+    };
+    let mut pause = 5;
+    for _ in 1..tries {
+        match std::fs::rename(new, path) {
+            Err(error) if in_use(&error) => wait(pause),
+            done => return done,
+        }
+        pause *= 2;
+    }
+    std::fs::rename(new, path)
 }
 
 /// Write `content` to `path` and return only once it is on the disk. NTFS keeps a rename that follows safe across
@@ -687,6 +712,8 @@ fn file_name(path: &Path) -> String {
 pub mod tests {
     use super::*;
     use chrono::NaiveTime;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
     fn utc() -> FixedOffset {
         FixedOffset::east_opt(0).unwrap()
@@ -964,6 +991,52 @@ pub mod tests {
         std::fs::create_dir(&path).unwrap();
         assert!(replace_file(&path, b"after").is_err());
         assert!(path.is_dir() && !new.exists());
+    }
+
+    /// Opens the file as most programs read one: until it is closed, nobody can delete or replace it.
+    fn read_by_another_program(path: &Path) -> std::fs::File {
+        std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path).unwrap()
+    }
+
+    #[test]
+    fn a_file_open_elsewhere_for_a_moment_is_replaced_all_the_same() {
+        let dir = temp_dir("in-use");
+        let (path, new) = (dir.join("list.txt"), dir.join("list.txt.tmp"));
+        for open in [&path, &new] {
+            std::fs::write(&path, "before").unwrap();
+            std::fs::write(&new, "after").unwrap();
+            let mut reader = Some(read_by_another_program(open));
+            let mut waits = Vec::new();
+            let replaced = rename_once_free(&new, &path, 6, |pause| {
+                waits.push(pause);
+                if waits.len() == 2 {
+                    reader = None;
+                }
+            });
+            replaced.unwrap();
+            assert_eq!(waits, [5, 10]);
+            assert_eq!(std::fs::read(&path).unwrap(), b"after");
+            assert!(!new.exists());
+        }
+    }
+
+    #[test]
+    fn a_file_that_stays_open_elsewhere_is_an_error_in_the_end() {
+        let dir = temp_dir("stays-in-use");
+        let (path, new) = (dir.join("list.txt"), dir.join("list.txt.tmp"));
+        std::fs::write(&path, "before").unwrap();
+        let reader = read_by_another_program(&path);
+        let start = std::time::Instant::now();
+        assert!(replace_file(&path, b"after").is_err());
+        // It didn't give up at once.
+        assert!(start.elapsed().as_millis() >= 5 + 10 + 20 + 40 + 80);
+        assert!(!new.exists());
+        drop(reader);
+        assert_eq!(std::fs::read(&path).unwrap(), b"before");
+
+        // What waiting can't help with fails at once.
+        let gone = rename_once_free(&new, &path, 6, |_| panic!("waited for a file that isn't there"));
+        assert_eq!(gone.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
