@@ -366,7 +366,8 @@ pub fn button(ui: &mut Ui, text: &str, look: Look) -> Response {
 pub fn button_with(ui: &mut Ui, text: &str, look: Look, enabled: bool) -> Response {
     let size = button_size(ui, text, look);
     let enabled = enabled && ui.is_enabled();
-    let (rect, response) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    let sense = click_if(ui, ui.next_auto_id(), enabled);
+    let (rect, response) = ui.allocate_exact_size(size, sense);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
     paint_button(ui, rect, &response, text, look, enabled);
     finish(response, enabled)
@@ -389,10 +390,23 @@ pub fn named_button(
     enabled: bool,
 ) -> Response {
     let enabled = enabled && ui.is_enabled();
-    let response = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
+    let sense = click_if(ui, id, enabled);
+    let response = ui.interact(rect, id, sense);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name()));
     paint_button(ui, rect, &response, text, look, enabled);
     finish(response, enabled)
+}
+
+/// What a control senses. One that is only grayed out while something runs keeps the keyboard if it was on it, as Tab
+/// would otherwise start over at the top of the window.
+fn click_if(ui: &Ui, id: Id, enabled: bool) -> Sense {
+    if enabled {
+        Sense::click()
+    } else if ui.memory(|memory| memory.has_focus(id)) {
+        Sense::focusable_noninteractive()
+    } else {
+        Sense::hover()
+    }
 }
 
 /// What a screen reader says of a row: its title, then the text that stands below or beside it, if there is one.
@@ -611,17 +625,23 @@ pub fn choice_row(ui: &mut Ui, id: Id, chosen: bool, text: &str, note: &str) -> 
 
 /// An on/off switch. `label` is what a screen reader says.
 pub fn switch(ui: &mut Ui, on: bool, label: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), on, label));
+    switch_with(ui, on, label, true)
+}
+
+pub fn switch_with(ui: &mut Ui, on: bool, label: &str, enabled: bool) -> Response {
+    let enabled = enabled && ui.is_enabled();
+    let sense = click_if(ui, ui.next_auto_id(), enabled);
+    let (rect, response) = ui.allocate_exact_size(vec2(40.0, 22.0), sense);
+    response.widget_info(|| WidgetInfo::selected(Role::Switch, enabled, on, label));
     keep_in_view(&response);
     if ui.is_rect_visible(rect) {
-        let p = control_palette(ui.ctx(), ui.is_enabled());
+        let p = control_palette(ui.ctx(), enabled);
         let t = ui.ctx().animate_bool_responsive(response.id, on);
         let painter = ui.painter();
         let radius = CornerRadius::same(11);
         painter.rect_filled(rect, radius, p.subtle.lerp_to_gamma(p.accent, t));
         if t < 1.0 {
-            let edge = if response.hovered() { p.text } else { p.muted };
+            let edge = if enabled && response.hovered() { p.text } else { p.muted };
             painter.rect_stroke(rect, radius, Stroke::new(1.0, edge.gamma_multiply(1.0 - t)), StrokeKind::Inside);
         }
         let x = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), t);
@@ -629,7 +649,7 @@ pub fn switch(ui: &mut Ui, on: bool, label: &str) -> Response {
         painter.circle_filled(pos2(x, rect.center().y), 6.0 + t, knob);
         focus_ring(ui, rect, &response, 11);
     }
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    finish(response, enabled)
 }
 
 /// A row of choices of which one is picked, such as the tabs. Returns the one clicked, if it isn't picked yet.
@@ -817,6 +837,48 @@ mod tests {
             let (page, focused) = page_frame(&ctx, time, Vec::new(), &mut draw);
             let focused = focused.expect("something has the focus");
             assert!(page.contains_rect(focused), "{focused:?} in {page:?}");
+        }
+    }
+
+    #[test]
+    fn a_grayed_out_control_keeps_the_keyboard_but_never_gets_it() {
+        let ctx = Context::default();
+        install(&ctx);
+        // One frame with three controls, the first and the last of them grayed out or not. Returns which one the keyboard
+        // is on and which one it pressed.
+        let frame = |enabled: bool, key: Option<egui::Key>| {
+            let modifiers = egui::Modifiers::NONE;
+            let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            let input = egui::RawInput { events: key.map(press).into_iter().collect(), ..Default::default() };
+            let mut controls = Vec::new();
+            let mut output = ctx.run_ui(input, |ui| {
+                let place = Rect::from_min_size(pos2(0.0, 200.0), vec2(90.0, BUTTON_HEIGHT));
+                controls = vec![
+                    button_with(ui, "Open", Look::Quiet, enabled),
+                    switch_with(ui, true, "Switch", enabled),
+                    button(ui, "Clean up", Look::Quiet),
+                    button_at(ui, place, Id::unique("place"), "Undo", Look::Quiet, enabled),
+                ];
+            });
+            output.textures_delta.clear();
+            let focused = ctx.memory(|memory| memory.focused());
+            let at = |test: &dyn Fn(&Response) -> bool| controls.iter().position(test);
+            (at(&|control| Some(control.id) == focused), at(&Response::clicked))
+        };
+        let (tab, enter) = (Some(egui::Key::Tab), Some(egui::Key::Enter));
+        for index in [0, 1, 3] {
+            frame(true, None);
+            while frame(true, tab).0 != Some(index) {}
+            assert_eq!(frame(true, enter), (Some(index), Some(index)));
+            assert_eq!(frame(false, None), (Some(index), None));
+            assert_eq!(frame(false, enter), (Some(index), None));
+            assert_eq!(frame(true, None), (Some(index), None));
+            // On from there to the only one that isn't grayed out, and never back.
+            frame(false, None);
+            while frame(false, tab).0 != Some(2) {}
+            for _ in 0..4 {
+                assert!(matches!(frame(false, tab).0, None | Some(2)));
+            }
         }
     }
 

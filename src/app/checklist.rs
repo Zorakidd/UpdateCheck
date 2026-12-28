@@ -376,7 +376,9 @@ impl App {
         for (((text, press), size), look) in presses.into_iter().zip(sizes).zip(looks) {
             let place = Rect::from_min_size(pos2(right - size.x, middle - size.y / 2.0), size);
             right = place.left() - 8.0;
-            let id = ui.scope_id().with((text, &step.id));
+            // "Cancel" takes the place of "Open", and the keyboard stays on it.
+            let name = if matches!(press, Press::CancelWinget) { "Open" } else { text };
+            let id = ui.scope_id().with((name, &step.id));
             if ui::named_button(ui, place, id, text, || ui::spoken(text, &step.title), look, enabled).clicked() {
                 self.actions.push(match press {
                     Press::Open => Action::OpenStep(step.id.clone()),

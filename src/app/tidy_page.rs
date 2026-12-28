@@ -371,7 +371,7 @@ fn item_row(ui: &mut Ui, item: &Item, enabled: bool) -> bool {
         }
         Control::Switch(on) => {
             let mut child = ui.new_child(UiBuilder::new().max_rect(place).id_salt(("tidy-switch", &item.id)));
-            child.add_enabled_ui(enabled, |ui| ui::switch(ui, on, &item.name).clicked()).inner
+            ui::switch_with(&mut child, on, &item.name, enabled).clicked()
         }
         Control::Fixed | Control::Clean(_) | Control::Remove => false,
     }
