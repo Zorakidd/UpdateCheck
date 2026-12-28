@@ -103,7 +103,7 @@ const SWITCHES: [Switch; 6] = [
         happens: "Windows stops counting which apps you open.",
         gain: "No list of the apps you use, and none of them put forward in Start.",
         cost: "Start no longer shows your most used apps, and the Run box (Windows key + R) forgets past entries.",
-        place: "Privacy & security > General",
+        place: "Privacy & security > Recommendations & offers",
         values: &[value(EXPLORER, "Start_TrackProgs", 0, Some(1))],
         policy: &[],
         decides: Decides::All,
@@ -129,7 +129,7 @@ const SWITCHES: [Switch; 6] = [
         happens: "Search no longer shows the pictures and news of the day when it opens.",
         gain: "A calmer search that doesn't load pictures and news from the internet.",
         cost: "Only the pictures and news.",
-        place: "Privacy & security > Search permissions",
+        place: "Privacy & security > Search",
         values: &[
             value(SEARCH, "IsDynamicSearchBoxEnabled", 0, Some(1)),
             // The picture in the search box of the taskbar. The taskbar's menu writes both.
@@ -249,6 +249,8 @@ impl Switch {
         match self.id {
             "highlights" if windows_10 => "Right-click the taskbar to find it under Search.".to_owned(),
             "web-results" if windows_10 => "Windows 10 has no switch of its own for it.".to_owned(),
+            // Windows 11 has given the page another name.
+            "launches" if windows_10 => "In Settings it is under Privacy > General.".to_owned(),
             _ if windows_10 => {
                 format!("In Settings it is under {}.", self.place.replace("Privacy & security", "Privacy"))
             }
@@ -402,7 +404,15 @@ mod tests {
                 "In Settings it is under Privacy > Speech.",
             ]
         );
-        assert!(found_at(false).iter().all(|text| text.starts_with("In Settings it is under Privacy & security > ")));
+        let pages = [
+            "Inking & typing personalization",
+            "Recommendations & offers",
+            "Diagnostics & feedback",
+            "Search",
+            "Search",
+            "Speech",
+        ];
+        assert_eq!(found_at(false), pages.map(|page| format!("In Settings it is under Privacy & security > {page}.")));
     }
 
     #[test]
