@@ -524,6 +524,8 @@ pub struct Scan {
     pub startup_off: Vec<&'static str>,
     /// The features of the whole PC removed that Windows only deletes when it restarts.
     pub pc_leaving: Vec<Part>,
+    /// Why Windows couldn't list the apps, if it couldn't. The rest doesn't need that list.
+    pub unlisted: Option<String>,
 }
 
 impl Scan {
@@ -538,6 +540,7 @@ impl Scan {
     /// The line the checklist and the Apps tab show, such as "5 apps can still be removed".
     pub fn summary(&self) -> String {
         match self.count() {
+            0 if self.unlisted.is_some() => "Nothing else found to remove".to_owned(),
             0 => "Nothing left to remove".to_owned(),
             1 => "1 app can still be removed".to_owned(),
             count => format!("{count} apps can still be removed"),
@@ -571,6 +574,7 @@ impl Scan {
             resume_off: self.resume_off,
             startup_off: self.startup_off.clone(),
             pc_leaving: self.pc_leaving.clone(),
+            unlisted: self.unlisted.clone(),
         }
     }
 
@@ -594,12 +598,68 @@ impl Scan {
 /// Look for the apps on the list that are installed for this account, and for the ones only Settings removes.
 /// Takes a second or so, so it belongs on a background thread.
 pub fn scan() -> Result<Scan, String> {
-    let manager =
-        PackageManager::new().map_err(|error| format!("Windows couldn't list the apps: {}", error.message()))?;
+    let listed = listed_apps();
+    let mut apps = Vec::new();
+    let mut resume_off = false;
+    let startup = startup_apps::status();
+    for switch in Switch::ALL {
+        match switch.state(&startup.on) {
+            Some((true, note)) => apps.push(App {
+                name: switch.name().to_owned(),
+                note,
+                recommended: switch != Switch::Resume,
+                package: switch.key().to_owned(),
+                merged: Vec::new(),
+                spare: false,
+                removal: Removal::TurnOff {
+                    switch,
+                    startup: if switch == Switch::Startup { startup.on.clone() } else { Vec::new() },
+                },
+            }),
+            // Windows ads, once off, are gone like a removed app, and so are the parts of the whole PC below.
+            Some((false, _)) => resume_off |= switch == Switch::Resume,
+            None => {}
+        }
+    }
+    if onedrive::is_removable() {
+        apps.push(App::onedrive());
+    }
+    let mut pc_leaving = Vec::new();
+    for (part, state) in services::scan() {
+        match state {
+            services::State::On => apps.push(App::offered_part(part, pcinfo::is_managed)),
+            services::State::Leaving => pc_leaving.push(part),
+        }
+    }
+    let rest = Scan { apps, guides: guides(), resume_off, startup_off: startup.turned_off, pc_leaving, unlisted: None };
+    with_listed(rest, listed)
+}
+
+/// The whole scan, from what needs no list of the apps and the apps Windows listed. An error only if there is nothing
+/// but that.
+fn with_listed(mut scan: Scan, listed: Result<Vec<App>, String>) -> Result<Scan, String> {
+    match listed {
+        Ok(apps) => scan.apps.extend(apps),
+        Err(error) if scan == Scan::default() => return Err(error),
+        Err(error) => scan.unlisted = Some(error),
+    }
+    sort_and_merge(&mut scan.apps);
+    Ok(scan)
+}
+
+/// The apps installed for this account, and what new accounts get. Without Windows' list of them, neither what is
+/// missing here nor whether Game Bar is gone can be told.
+fn listed_apps() -> Result<Vec<App>, String> {
+    let failed = |reason: &str| format!("Windows couldn't list the apps: {reason}");
+    if let Some(reason) = sandbox::pretended("app list") {
+        return Err(failed(&reason));
+    }
     // Only apps: frameworks, language resources and bundles aren't anything one removes on their own.
-    let packages = manager
-        .FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main)
-        .map_err(|error| format!("Windows couldn't list the apps: {}", error.message()))?;
+    let packages = PackageManager::new()
+        .and_then(|manager| {
+            manager.FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main)?.First()
+        })
+        .map_err(|error| failed(&error.message()))?;
     let processor = pcinfo::processor();
     let mut apps: Vec<App> = Vec::new();
     let mut installed = Vec::new();
@@ -651,41 +711,9 @@ pub fn scan() -> Result<Scan, String> {
     let mut kept = provisioned::list();
     kept.retain(|package| !is_needed(&package.name, &processor));
     add_new_accounts(&mut apps, kept, &installed);
-    let mut resume_off = false;
-    let startup = startup_apps::status();
-    for switch in Switch::ALL {
-        match switch.state(&startup.on) {
-            Some((true, note)) => apps.push(App {
-                name: switch.name().to_owned(),
-                note,
-                recommended: switch != Switch::Resume,
-                package: switch.key().to_owned(),
-                merged: Vec::new(),
-                spare: false,
-                removal: Removal::TurnOff {
-                    switch,
-                    startup: if switch == Switch::Startup { startup.on.clone() } else { Vec::new() },
-                },
-            }),
-            // Windows ads, once off, are gone like a removed app, and so are the parts of the whole PC below.
-            Some((false, _)) => resume_off |= switch == Switch::Resume,
-            None => {}
-        }
-    }
-    if onedrive::is_removable() {
-        apps.push(App::onedrive());
-    }
-    let mut pc_leaving = Vec::new();
-    for (part, state) in services::scan() {
-        match state {
-            services::State::On => apps.push(App::offered_part(part, pcinfo::is_managed)),
-            services::State::Leaving => pc_leaving.push(part),
-        }
-    }
     // Also for Game Bar removed some other way, or installed again from the Store.
     sync_game_bar_links(game_bar);
-    sort_and_merge(&mut apps);
-    Ok(Scan { apps, guides: guides(), resume_off, startup_off: startup.turned_off, pc_leaving })
+    Ok(apps)
 }
 
 /// The name of an app of the list, for a package that doesn't say its own.
@@ -2161,6 +2189,22 @@ mod tests {
     }
 
     #[test]
+    fn what_needs_no_list_of_the_apps_is_found_without_one() {
+        let failed = || Err("Windows couldn't list the apps: Access is denied.".to_owned());
+        let rest = || Scan { apps: vec![App::onedrive()], ..Scan::default() };
+        let scan = with_listed(rest(), failed()).unwrap();
+        assert_eq!(scan.apps, vec![App::onedrive()]);
+        assert_eq!(scan.unlisted, failed().err());
+        // Nor is it called clean once the rest is gone.
+        let ignored = scan.without(&BTreeSet::from([onedrive::NAME.to_owned()]));
+        assert_eq!((ignored.count(), ignored.unlisted.is_some()), (0, true));
+        assert_ne!(ignored.summary(), Scan::default().summary());
+        assert_eq!(with_listed(Scan::default(), failed()).err(), failed().err());
+        let whole = with_listed(rest(), Ok(vec![app("Tips", "Microsoft.Getstarted")])).unwrap();
+        assert_eq!((whole.apps.len(), whole.unlisted), (2, None));
+    }
+
+    #[test]
     fn ignored_apps_are_neither_offered_nor_counted() {
         let scan = Scan {
             apps: vec![
@@ -2171,6 +2215,7 @@ mod tests {
             resume_off: true,
             startup_off: vec!["Steam"],
             pc_leaving: Vec::new(),
+            unlisted: Some("Windows couldn't list the apps.".to_owned()),
         };
         let ignored: BTreeSet<String> =
             ["Microsoft.WindowsAlarms", "Microsoft OneDrive", "Microsoft.BingWeather"].map(str::to_owned).into();

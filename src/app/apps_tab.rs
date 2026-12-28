@@ -124,6 +124,9 @@ impl App {
             let scan = result.unwrap_or_else(|| Err("Looking for apps stopped unexpectedly.".to_owned()));
             match &scan {
                 Ok(scan) => {
+                    if let Some(error) = &scan.unlisted {
+                        applog::warning("apps", error);
+                    }
                     let installed: BTreeSet<&str> = scan.apps.iter().map(|app| app.package.as_str()).collect();
                     self.apps.selected.retain(|package| installed.contains(package.as_str()));
                 }
@@ -183,10 +186,7 @@ impl App {
             return Some(("removing apps\u{2026}".to_owned(), Tone::Plain));
         }
         match &self.apps.scan {
-            Some(Ok(scan)) => {
-                let offered = scan.without(&self.state.ignored_apps);
-                Some((offered.summary(), if offered.count() > 0 { Tone::ToDo } else { Tone::Good }))
-            }
+            Some(Ok(scan)) => found_text(&scan.without(&self.state.ignored_apps)),
             // The tab says what went wrong; the checklist has nothing to add that would help.
             Some(Err(_)) => None,
             None => self.apps.scanning.is_some().then(|| ("looking for apps\u{2026}".to_owned(), Tone::Plain)),
@@ -241,6 +241,10 @@ impl App {
         let mut retry = false;
         let mut open_log = false;
         let mut select = None;
+        let rescan_row = |ui: &mut Ui, title: &str, error: &str| {
+            let id = Id::unique("rescan");
+            super::button_row(ui, id, title, error, "Try again", Look::Secondary, !scanning).clicked()
+        };
 
         ui::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -255,21 +259,18 @@ impl App {
             }
             match (&offered, &self.apps.scan) {
                 (None, Some(Err(error))) => {
-                    let row = super::button_row(
-                        ui,
-                        Id::unique("rescan"),
-                        "Couldn't look for apps",
-                        error,
-                        "Try again",
-                        Look::Secondary,
-                        !scanning,
-                    );
-                    retry = row.clicked();
+                    retry = rescan_row(ui, "Couldn't look for apps", error);
                 }
                 (None, _) => {
                     ui::text(ui, "Looking for apps\u{2026}", ui::bold(15.0), p.text);
                 }
                 (Some(scan), _) => {
+                    if let Some(error) = &scan.unlisted {
+                        retry = rescan_row(ui, "Couldn't look for all apps", error);
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                    }
                     // Select all, while not every app is, and one button that selects the recommended apps or
                     // clears what is selected.
                     let mut buttons = Vec::new();
@@ -526,6 +527,16 @@ impl App {
     }
 }
 
+/// What the checklist says about what the scan found. Nothing where Windows couldn't list the apps and the rest is
+/// gone, as the tab says what went wrong.
+fn found_text(offered: &Scan) -> Option<(String, Tone)> {
+    match offered.count() {
+        0 if offered.unlisted.is_some() => None,
+        0 => Some((offered.summary(), Tone::Good)),
+        _ => Some((offered.summary(), Tone::ToDo)),
+    }
+}
+
 /// What removing these apps, at least one, asks of the user. A PC without a Microsoft Store may have no way back.
 fn what_it_takes(chosen: &[apps::App], no_store: bool) -> &'static str {
     let pc = chosen.iter().filter(|app| app.is_for_whole_pc()).count();
@@ -572,6 +583,17 @@ mod tests {
     use super::*;
     use crate::apps::App as Offer;
     use crate::services::Part;
+
+    #[test]
+    fn the_checklist_calls_the_apps_done_only_if_windows_listed_them() {
+        let unlisted = Some("Windows couldn't list the apps: Access is denied.".to_owned());
+        let left = vec![Offer::onedrive()];
+        let tone = |scan: Scan| found_text(&scan).map(|(_, tone)| tone);
+        assert!(tone(Scan::default()) == Some(Tone::Good));
+        assert!(tone(Scan { unlisted: unlisted.clone(), ..Scan::default() }).is_none());
+        assert!(tone(Scan { apps: left.clone(), ..Scan::default() }) == Some(Tone::ToDo));
+        assert!(tone(Scan { apps: left, unlisted, ..Scan::default() }) == Some(Tone::ToDo));
+    }
 
     #[test]
     fn the_footer_says_who_asks_for_administrator_rights() {
