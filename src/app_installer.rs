@@ -28,6 +28,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// How long to wait while nothing moves. On a slow line it can take a while until Windows counts the first bytes.
 const PATIENCE: Duration = Duration::from_mins(10);
 
+const MB: u64 = 1024 * 1024;
+
 /// How far Windows is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Progress {
@@ -61,8 +63,14 @@ impl Progress {
     /// What the window says meanwhile.
     pub fn text(self) -> String {
         match self {
-            Progress::Downloading { done, total } if done > 0 && total > 0 => {
-                format!("getting App Installer: {} of {}", system::size(done.min(total)), system::size(total))
+            Progress::Downloading { done, total } if done.min(total) >= MB => {
+                let (done, total) = (system::size(done.min(total)), system::size(total));
+                // Windows adds one package after the other to the total. Until it knows of the next, it has all of it.
+                if done == total {
+                    format!("getting App Installer: {done}")
+                } else {
+                    format!("getting App Installer: {done} of {total}")
+                }
             }
             Progress::Asked | Progress::Downloading { .. } => {
                 "getting App Installer from Microsoft Store\u{2026}".to_owned()
@@ -367,8 +375,6 @@ mod tests {
 
     use super::*;
 
-    const MB: u64 = 1024 * 1024;
-
     fn at(state: i32, done: u64) -> Look {
         Look { state, done, total: if done > 0 { 208 * MB } else { 0 }, error: HRESULT(0) }
     }
@@ -464,7 +470,11 @@ mod tests {
             (Look { total: 208 * MB, ..at(DOWNLOADING, 0) }, generic, true),
             (at(DOWNLOADING, 149 * MB), "getting App Installer: 149 MB of 208 MB", true),
             // Windows counts a little more than it said now and then.
-            (at(DOWNLOADING, 209 * MB), "getting App Installer: 208 MB of 208 MB", true),
+            (at(DOWNLOADING, 209 * MB), "getting App Installer: 208 MB", true),
+            // It begins with small packages, and hears of the big ones later.
+            (Look { total: 9_000, ..at(DOWNLOADING, 9_000) }, generic, true),
+            (Look { total: 12 * MB, ..at(DOWNLOADING, 12 * MB) }, "getting App Installer: 12 MB", true),
+            (Look { total: 99 * MB, ..at(DOWNLOADING, 41 * MB) }, "getting App Installer: 41 MB of 99 MB", true),
             (at(RESTORING_DATA, 208 * MB), "installing App Installer\u{2026}", false),
             (at(INSTALLING, 208 * MB), "installing App Installer\u{2026}", false),
             (at(PAUSED, 9 * MB), "Windows paused getting App Installer", true),
