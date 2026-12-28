@@ -630,7 +630,8 @@ impl Journal {
         if !self.keep_what_changed(id, &steps, says) {
             return Err(error);
         }
-        Err(format!("{error} What did change is under Settings > Changes, where you can undo it."))
+        let notes = notes(steps.iter()).iter().map(|note| format!(" {note}")).collect::<String>();
+        Err(format!("{error} What did change is under Settings > Changes, where you can undo it.{notes}"))
     }
 
     /// Moves the user's folders as one change. Returns what the user should know about it, if anything. The error is
@@ -693,7 +694,10 @@ impl Journal {
         }
         // First what Windows may refuse, so a "no" there leaves the whole change as it was.
         let admin: Vec<&Step> = standing.iter().copied().filter(|step| machine::needs_admin(step)).collect();
-        machine::apply(&admin, true).map_err(|failed| failed.error)?;
+        machine::apply(&admin, true).map_err(|failed| {
+            let maybe: Vec<&Step> = admin.iter().copied().filter(|step| !failed.refused.contains(step)).collect();
+            undone_partly(failed.error, &maybe, &now_of(&maybe))
+        })?;
         let (mut back, mut failed, mut notes) = (Vec::new(), None, Vec::new());
         for step in standing {
             match make(step, true) {
@@ -733,6 +737,28 @@ impl Journal {
         });
         Ok(text)
     }
+}
+
+/// What the user should know about these steps of an administrator, each thing once.
+fn notes<'a>(steps: impl Iterator<Item = &'a Step>) -> Vec<String> {
+    let mut notes = Vec::new();
+    for note in steps.filter_map(tweaks::note) {
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    notes
+}
+
+/// What to say when Windows didn't undo everything: the error, and what the user should know about those of the
+/// `steps` that are back even so, by what is there `now`.
+fn undone_partly(error: String, steps: &[&Step], now: &[Option<Step>]) -> String {
+    let back = steps.iter().zip(now).filter(|(step, now)| step.is_back(now.as_ref())).map(|(step, _)| *step);
+    let notes = notes(back);
+    if error == machine::STILL_RUNNING || notes.is_empty() {
+        return error;
+    }
+    format!("{error} Part of it is back as it was. {}", notes.join(" "))
 }
 
 /// What to say once a change is undone: how many settings were left alone because they were changed again since, what
@@ -888,6 +914,37 @@ mod tests {
              can't be read right now and stay on the list."
         );
         assert_eq!(undone(2, &[], 0), "Undone, except for 2 settings that were changed again since.");
+    }
+
+    #[test]
+    fn a_restart_is_asked_for_also_when_only_part_of_it_worked() {
+        let tweak = |name: &str, before: &str, after: &str| Step::Tweak {
+            place: tweaks::Place::from_name(name).unwrap(),
+            before: before.to_owned(),
+            after: after.to_owned(),
+            at: state::local_now(),
+        };
+        let (queue, tick) = (r"SYSTEM\A\MouseDataQueueSize", "boot useplatformtick");
+        let steps = [tweak(queue, "dword 20", "dword 100"), tweak(tick, "yes", "none")];
+        let service = Step::Service { name: "PcaSvc".to_owned(), before: Start::Manual, after: Start::Disabled };
+        let window = tweak("tcp receive window", "disabled", "normal");
+        let restart = "Restart the PC for it to take effect.";
+        assert_eq!(notes([&steps[0], &service, &steps[1], &window].into_iter()), [restart], "only once");
+        assert!(notes([&service, &window].into_iter()).is_empty(), "they work at once");
+
+        let error = "Windows couldn't change it. (error 1)";
+        let is_back = [Some(tweak(queue, "dword 20", "dword 20")), Some(tweak(tick, "yes", "yes"))];
+        let stands = steps.clone().map(Some);
+        let said = |error: &str, steps: &[&Step], now: &[Option<Step>]| undone_partly(error.to_owned(), steps, now);
+        let both = [&steps[0], &steps[1]];
+        let partly = format!("{error} Part of it is back as it was. {restart}");
+        assert_eq!(said(error, &both, &is_back), partly);
+        assert_eq!(said(error, &both, &[is_back[0].clone(), stands[1].clone()]), partly);
+        assert_eq!(said(error, &both, &stands), error, "nothing seems to be back");
+        assert_eq!(said(error, &both, &[None, None]), error);
+        assert_eq!(said(error, &[], &[]), error, "Windows refused all of it");
+        assert_eq!(said(error, &[&window], &[Some(tweak("tcp receive window", "disabled", "disabled"))]), error);
+        assert_eq!(said(machine::STILL_RUNNING, &both, &is_back), machine::STILL_RUNNING);
     }
 
     #[test]
