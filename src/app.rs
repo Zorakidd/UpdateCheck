@@ -682,6 +682,8 @@ pub struct App {
     /// Whether there is no Microsoft Store, once that was looked up.
     no_store: Option<bool>,
     store_look: Option<Task<bool>>,
+    /// Whether a Windows 10 with extended updates still gets them, looked up at the start.
+    support_look: Option<Task<Option<support::Ended>>>,
     /// Whether the app starts with Windows, or is about to while a change is made.
     autostart: bool,
     /// Whether Task Manager keeps it from that, looked up when the settings open.
@@ -774,6 +776,7 @@ impl App {
             protection_look: None,
             no_store: None,
             store_look: None,
+            support_look: None,
             autostart: autostart::enabled(),
             autostart_held_back: false,
             autostart_change: None,
@@ -807,7 +810,12 @@ impl App {
             app.message("Your checklist starts new", text);
             app.save();
         }
-        app.tell_of_support(support::ended(state::local_now().date_naive()));
+        let today = state::local_now().date_naive();
+        if support::enrolled() {
+            app.support_look = Some(Task::spawn(&app.ctx, "support", move || support::ended(today)));
+        } else {
+            app.tell_of_support(support::ended(today));
+        }
         // A test of a debug build opens a tab or page straight away, by its name, from UPDATE_CHECK_TAB="PC info"
         // or UPDATE_CHECK_TAB="Devices".
         if cfg!(debug_assertions)
@@ -1739,6 +1747,9 @@ impl App {
         }
         if let Some(missing) = finished(&mut self.store_look) {
             self.no_store = Some(missing.unwrap_or(false));
+        }
+        if let Some(Some(ended)) = finished(&mut self.support_look) {
+            self.tell_of_support(ended);
         }
         self.tick_steps_with_nothing_waiting();
         self.collect_winget();
