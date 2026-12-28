@@ -2376,15 +2376,23 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 system::size(offer.size)
             );
             let stays = offer.choices.get(*picked).is_some_and(|drive| drive.used);
-            let shared = tidy::Point {
-                label: "There are other accounts on this PC".to_owned(),
-                text: "They can open files on a drive other than the one with Windows.".to_owned(),
-                warn: true,
-            };
+            let warn = |label: String, text: String| tidy::Point { label, text, warn: true };
+            let missing = offer.missing.as_ref().map(|drives| {
+                warn(
+                    format!("Windows can't reach {drives} right now"),
+                    format!("What is there stays there. To move it too, cancel and connect {drives} first."),
+                )
+            });
+            let shared = offer.shared.then(|| {
+                warn(
+                    "There are other accounts on this PC".to_owned(),
+                    "They can open files on a drive other than the one with Windows.".to_owned(),
+                )
+            });
             DialogText {
                 title: "Where should your files be saved?".to_owned(),
                 body,
-                points: if offer.shared { vec![shared] } else { Vec::new() },
+                points: missing.into_iter().chain(shared).collect(),
                 buttons: vec![
                     (if stays { "Keep them there" } else { "Move files" }.to_owned(), Look::Primary),
                     ("Cancel".to_owned(), Look::Secondary),
@@ -3304,6 +3312,7 @@ mod tests {
                 choices: vec![drive('D', "Data", 3 << 30, false), drive('C', "", 1 << 30, true)],
                 size: 2 << 30,
                 shared,
+                missing: None,
             },
             picked,
         };
@@ -3318,6 +3327,13 @@ mod tests {
         assert_eq!(dialog_text(&asked(1, false), &settings).buttons[0].0, "Keep them there");
         // Others with an account here can open what isn't in the account's own folder.
         assert!(dialog_text(&asked(0, true), &settings).points[0].warn);
+        // What is on a drive that isn't connected can't come along.
+        let mut dialog = asked(0, true);
+        if let Dialog::ChooseDrive { offer, .. } = &mut dialog {
+            offer.missing = Some("E:".to_owned());
+        }
+        let points = dialog_text(&dialog, &settings).points;
+        assert_eq!((points.len(), points[0].label.as_str()), (2, "Windows can't reach E: right now"));
     }
 
     #[test]

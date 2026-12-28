@@ -227,8 +227,15 @@ fn change_row(ui: &mut Ui, change: &Change, state: Undo, undoing: bool, enabled:
 
 /// What the question before undoing says.
 pub(super) fn undo_text(change: &Change) -> String {
-    if let [Step::Folders { before, .. }] = change.steps.as_slice() {
-        return format!("This moves all files now in {} back to {}.", folders::names(before), folders::drives(before));
+    if let [Step::Folders { before, after }] = change.steps.as_slice() {
+        let (names, drives) = (folders::names(before), folders::drives(before));
+        return match folders::missing_drives(after) {
+            None => format!("This moves all files now in {names} back to {drives}."),
+            Some(missing) => format!(
+                "This sets Windows back to the folders on {drives}. What is on {missing} stays there, as Windows can't \
+                 reach it right now.\n\nTo move it back too, cancel and connect {missing} first."
+            ),
+        };
     }
     let (mut settings, mut services, mut tasks, mut rules, mut programs) = (0, Vec::new(), 0, 0, Vec::new());
     for step in &change.steps {
@@ -310,8 +317,18 @@ mod tests {
         let text = undo_text(&change);
         assert!(text.starts_with("This puts back 2 settings and 1 service (DiagTrack) as before."), "{text}");
         assert!(text.contains("administrator"));
-        let place = |path: &str| vec![folders::Place { folder: folders::Folder::Music, path: path.into() }];
-        change.steps = vec![Step::Folders { before: place(r"C:\Users\Test\Music"), after: place(r"D:\Test\Music") }];
+        let on = |drive: &str| folders::Place {
+            folder: folders::Folder::Music,
+            path: format!(r"{drive}\Users\Test\Music").into(),
+        };
+        let here = crate::system::system_drive();
+        change.steps = vec![Step::Folders { before: vec![on("C:")], after: vec![on(&here)] }];
         assert_eq!(undo_text(&change), "This moves all files now in Music back to C:.");
+        let Some(gone) = folders::tests::on_a_missing_drive() else { return };
+        let drive = folders::drives(std::slice::from_ref(&gone));
+        change.steps = vec![Step::Folders { before: vec![on("C:")], after: vec![gone] }];
+        let text = undo_text(&change);
+        assert!(text.starts_with("This sets Windows back to the folders on C:. What is on"), "{text}");
+        assert!(text.ends_with(&format!("cancel and connect {drive} first.")), "{text}");
     }
 }

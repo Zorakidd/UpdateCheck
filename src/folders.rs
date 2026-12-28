@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
-use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CopyFileExW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY,
     FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_SYSTEM,
@@ -172,6 +174,8 @@ pub struct Offer {
     pub size: u64,
     /// Whether there are other accounts, which can open files outside the account's own folder.
     pub shared: bool,
+    /// The drives among those the folders are on that aren't there right now.
+    pub missing: Option<String>,
 }
 
 impl Offer {
@@ -237,7 +241,7 @@ pub fn offer(found: &Whereabouts) -> Result<Offer, String> {
     const ACCOUNTS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
     let accounts = system::reg_subkeys(Hive::LocalMachine, ACCOUNTS);
     let shared = accounts.iter().filter(|sid| sid.starts_with("S-1-5-21-") || sid.starts_with("S-1-12-1-")).count() > 1;
-    Ok(Offer { places: found.places.clone(), choices, size, shared })
+    Ok(Offer { places: found.places.clone(), choices, size, shared, missing: missing_drives(&found.places) })
 }
 
 // --- Drives ---------------------------------------------------------------------------------------------
@@ -265,6 +269,27 @@ fn letter_of(path: &Path) -> Option<char> {
     (start.next() == Some(':')).then(|| letter.to_ascii_uppercase())
 }
 
+/// The drives of the places that aren't there right now, such as one that isn't connected. A folder there looks like
+/// one that is empty, and nothing in it can move along. Asked without waking a drive.
+pub fn missing_drives(places: &[Place]) -> Option<String> {
+    let is_missing = |place: &&Place| letter_of(&place.path).is_some_and(|letter| !is_there(letter));
+    let missing: Vec<Place> = places.iter().filter(is_missing).cloned().collect();
+    (!missing.is_empty()).then(|| drives(&missing))
+}
+
+fn is_there(letter: char) -> bool {
+    if sandbox::on() {
+        return letter == system_letter() || root(letter).exists();
+    }
+    ('A'..='Z').zip(0..).any(|(other, bit)| other == letter && letters_in_use() & (1 << bit) != 0)
+}
+
+/// A bit for each letter that is a drive, from A on.
+fn letters_in_use() -> u32 {
+    // SAFETY: The call only returns a value.
+    unsafe { GetLogicalDrives() }
+}
+
 /// The account's own folder.
 fn home() -> Option<PathBuf> {
     match sandbox::folder() {
@@ -278,8 +303,7 @@ fn home() -> Option<PathBuf> {
 fn other_drives() -> Vec<char> {
     const DRIVE_FIXED: u32 = 3;
     let system = system_letter();
-    // SAFETY: The call only returns a value.
-    let there = unsafe { GetLogicalDrives() };
+    let there = letters_in_use();
     let is_fixed = |letter: char| {
         let root = wide(format!(r"{letter}:\"));
         // SAFETY: The path ends with a zero and outlives the call.
@@ -454,6 +478,8 @@ pub fn relocate(from: &[Place], to: &[Place]) -> io::Result<Option<String>> {
         }
         redirect(from, to, tell_windows)
     };
+    // Looked at before, as it can also go missing later, which is an error then.
+    let missing = missing_drives(from);
     let left = carry(&moves, &what_stays(), &watch, tell)?;
     if let Some(home) = home() {
         clear_account_folder(from, &home);
@@ -469,11 +495,24 @@ pub fn relocate(from: &[Place], to: &[Place]) -> io::Result<Option<String>> {
     take_own_files_along(from, to);
     let places = to.iter().map(|place| place.path.display().to_string()).collect::<Vec<_>>().join(", ");
     applog::info("folders", format!("Moved to {places}; {left} files stay at the old place."));
-    Ok(match left {
+    if let Some(missing) = &missing {
+        applog::warning("folders", format!("{missing} wasn't there, so what is on it stays."));
+    }
+    Ok(what_to_know(missing.as_deref(), left))
+}
+
+/// What the user should know about a move that worked, if anything: which drives were `missing`, and how many files
+/// are `left` at the old places.
+fn what_to_know(missing: Option<&str>, left: usize) -> Option<String> {
+    let missing =
+        missing.map(|drives| format!("What was on {drives} stayed there, as Windows can't reach it right now."));
+    let left = match left {
         0 => None,
         1 => Some("1 file is still at the old place, as Windows didn't let go of it.".to_owned()),
         _ => Some(format!("{left} files are still at the old place, as Windows didn't let go of them.")),
-    })
+    };
+    let notes: Vec<String> = [missing, left].into_iter().flatten().collect();
+    (!notes.is_empty()).then(|| notes.join(" "))
 }
 
 /// On another drive the folders are in one named like the account, which a move there makes. It goes once nothing is in
@@ -594,7 +633,7 @@ fn tree(root: &Path, stays: &[PathBuf]) -> io::Result<Tree> {
     };
     let mut found = Tree::default();
     let top = match fs::symlink_metadata(root) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(found),
+        Err(error) if says_it_isnt_there(&error) => return Ok(found),
         top => top.map_err(|error| unread(Path::new(""), error))?,
     };
     if top.is_symlink() || top.file_attributes() & ONLINE != 0 {
@@ -624,6 +663,12 @@ fn tree(root: &Path, stays: &[PathBuf]) -> io::Result<Tree> {
         }
     }
     Ok(found)
+}
+
+/// Not `NotFound`, which Rust also makes of a network that doesn't answer.
+fn says_it_isnt_there(error: &io::Error) -> bool {
+    let code = error.raw_os_error().map(|code| code as u32);
+    matches!(code, Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND))
 }
 
 /// Without the backslash at the end that joining nothing would leave.
@@ -952,7 +997,7 @@ fn delete_empty(folder: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::cell::Cell;
     use std::ptr::{null, null_mut};
     use std::time::Duration;
@@ -1203,6 +1248,41 @@ mod tests {
         assert_eq!(read(&new, "a.txt"), "one, and more");
         assert_eq!(list(&old), ["open.txt"]);
         drop(open);
+    }
+
+    /// Where the music would be on a drive that this PC doesn't have, None if every letter is in use.
+    pub fn on_a_missing_drive() -> Option<Place> {
+        let letter = ('D'..='Z').rev().find(|letter| !is_there(*letter))?;
+        Some(Place { folder: Folder::Music, path: format!(r"{letter}:\Someone\Music").into() })
+    }
+
+    #[test]
+    fn a_missing_drive_is_not_an_empty_folder() {
+        let here = Place { folder: Folder::Videos, path: format!(r"{}:\Someone\Videos", system_letter()).into() };
+        assert_eq!(missing_drives(std::slice::from_ref(&here)), None);
+        let Some(gone) = on_a_missing_drive() else { return };
+        let drive = drives(std::slice::from_ref(&gone));
+        assert_eq!(missing_drives(&[here, gone.clone()]), Some(drive.clone()));
+        // It looks like one, and the move goes on, so that a broken drive can be left. The user has to hear of it.
+        assert!(tree(&long(&gone.path), &[]).unwrap().folders.is_empty());
+        let stayed = format!("What was on {drive} stayed there, as Windows can't reach it right now.");
+        assert_eq!(what_to_know(Some(&drive), 0), Some(stayed.clone()));
+        let left = "1 file is still at the old place, as Windows didn't let go of it.";
+        assert_eq!(what_to_know(Some(&drive), 1), Some(format!("{stayed} {left}")));
+        assert_eq!(what_to_know(None, 1).as_deref(), Some(left));
+        assert_eq!(what_to_know(None, 0), None);
+    }
+
+    #[test]
+    fn a_network_that_doesnt_answer_is_not_an_empty_folder() {
+        use windows_sys::Win32::Foundation::{ERROR_BAD_NET_NAME, ERROR_BAD_NETPATH};
+
+        let error = |code: u32| io::Error::from_raw_os_error(code as i32);
+        assert!([ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND].iter().all(|code| says_it_isnt_there(&error(*code))));
+        for code in [ERROR_BAD_NETPATH, ERROR_BAD_NET_NAME] {
+            assert_eq!(error(code).kind(), io::ErrorKind::NotFound);
+            assert!(!says_it_isnt_there(&error(code)));
+        }
     }
 
     #[test]

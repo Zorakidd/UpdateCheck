@@ -350,7 +350,9 @@ impl App {
             let title = format!("Moved your files to {letter}:");
             let detail = format!("{}, from {}.", folders::names(&before), folders::drives(&before));
             let (ticks, says, result) = match changes::journal().move_folders(&title, &detail, before, after) {
-                Ok(note) => (ticks, note.map(|note| (format!("Your files are on {letter}: now"), note)), Ok(())),
+                Ok(note) => {
+                    (ticks, note.map(|note| (format!("Windows now saves your files on {letter}:"), note)), Ok(()))
+                }
                 Err(error) if folders::was_stopped(&error) => {
                     applog::info("setup", "Moving the files was cancelled.");
                     (None, None, Ok(()))
