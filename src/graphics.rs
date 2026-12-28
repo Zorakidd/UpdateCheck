@@ -425,7 +425,8 @@ pub struct DriverChecks {
     sender: Sender<(String, Lookup)>,
     receiver: Receiver<(String, Lookup)>,
     notify: Arc<dyn Fn() + Send + Sync>,
-    detect_failed: bool,
+    /// Whether the last look for the cards worked, or None before the first one.
+    detected: Option<bool>,
 }
 
 impl DriverChecks {
@@ -441,7 +442,7 @@ impl DriverChecks {
             sender,
             receiver,
             notify,
-            detect_failed: false,
+            detected: None,
         }
     }
 
@@ -454,21 +455,26 @@ impl DriverChecks {
         !self.running.is_empty()
     }
 
+    /// Whether the last look for the cards worked, or None before the first one. Where there are none, this tells
+    /// a PC with other graphics from one that couldn't be looked at.
+    pub fn detected(&self) -> Option<bool> {
+        self.detected
+    }
+
     /// Detect the cards and look up drivers that haven't been, whose lookup failed a while ago, or all of them
     /// with `recheck`. Returns true if anything shown about the cards changed.
     pub fn refresh(&mut self, recheck: bool) -> bool {
-        let cards = match (self.detect)() {
-            Ok(cards) => cards,
-            Err(error) => {
-                if !self.detect_failed {
-                    applog::warning("graphics", format!("Couldn't detect the graphics cards: {error}"));
-                }
-                self.detect_failed = true;
-                Vec::new()
-            }
-        };
-        let mut changed = cards != self.cards;
+        let found = (self.detect)();
+        if let Err(error) = &found
+            && self.detected != Some(false)
+        {
+            applog::warning("graphics", format!("Couldn't detect the graphics cards: {error}"));
+        }
+        let detected = Some(found.is_ok());
+        let cards = found.unwrap_or_default();
+        let mut changed = cards != self.cards || detected != self.detected;
         self.cards = cards;
+        self.detected = detected;
         for card in self.cards.clone() {
             if card.vendor != Vendor::Nvidia || card.driver_version.is_empty() || self.running.contains(&card.name) {
                 continue;
@@ -621,6 +627,23 @@ mod tests {
             checks.collect();
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_pc_without_a_known_card_is_told_from_a_failed_look() {
+        let answer = Arc::new(Mutex::new(Err::<Vec<Card>, String>("no answer".into())));
+        let look = Arc::clone(&answer);
+        let detect = Box::new(move || look.lock().unwrap().clone());
+        let mut checks = DriverChecks::new(detect, Arc::new(|_| Ok(None)), Arc::new(|| {}));
+        assert_eq!(checks.detected(), None);
+        assert!(checks.refresh(false));
+        assert_eq!(checks.detected(), Some(false));
+        assert!(!checks.refresh(false));
+        *answer.lock().unwrap() = Ok(Vec::new());
+        assert!(checks.refresh(false));
+        assert_eq!(checks.detected(), Some(true));
+        assert!(checks.cards.is_empty());
+        assert!(!checks.refresh(false));
     }
 
     #[test]

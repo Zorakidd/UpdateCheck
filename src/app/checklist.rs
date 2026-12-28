@@ -128,7 +128,11 @@ impl App {
                 let statuses: Vec<DriverStatus> =
                     self.drivers.cards.iter().map(|card| self.drivers.status(card)).collect();
                 if statuses.is_empty() {
-                    Status::CheckFailed
+                    match self.drivers.detected() {
+                        Some(true) => Status::NothingPending,
+                        Some(false) => Status::CheckFailed,
+                        None => Status::Checking,
+                    }
                 } else if statuses.iter().any(|status| matches!(status, DriverStatus::Checking)) {
                     Status::Checking
                 } else {
@@ -399,8 +403,11 @@ impl App {
             lines.push(painter.layout(text, ui::regular(12.0), p.muted, full));
         }
         if cards.is_empty() {
-            let text = "No NVIDIA, AMD or Intel graphics found.".to_owned();
-            lines.push(painter.layout(text, ui::regular(12.0), p.muted, full));
+            let text = match self.drivers.detected() {
+                Some(false) => "Couldn't find out which graphics this PC has.",
+                _ => "No NVIDIA, AMD or Intel graphics found.",
+            };
+            lines.push(painter.layout(text.to_owned(), ui::regular(12.0), p.muted, full));
         }
         let laid: Vec<DriverLines> = rows
             .iter()
