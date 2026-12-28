@@ -36,7 +36,7 @@ use crate::app_installer::Progress;
 use crate::display::Display;
 use crate::graphics::{DriverChecks, Vendor, VendorApp};
 use crate::pending::{self, PendingChecks, SharedSearch, Status};
-use crate::protection::Protection;
+use crate::protection::{self, Protection};
 use crate::services::{self, Kind, Start};
 use crate::state::{self, Now, State, Step};
 use crate::tidy::{self, Area};
@@ -766,9 +766,9 @@ pub struct App {
     checked_at: Option<Instant>,
     storage: Option<(String, u64, u64)>,
     registry: Registry,
-    /// What Windows' Security Center said, once it was asked.
+    /// What Windows' Security Center said, once it was asked and has started.
     protection: Option<Protection>,
-    protection_look: Option<Task<Protection>>,
+    protection_look: Option<Task<Option<Protection>>>,
     /// Whether there is no Microsoft Store, once that was looked up.
     no_store: Option<bool>,
     store_look: Option<Task<bool>>,
@@ -1118,9 +1118,8 @@ impl App {
         if self.read_registry() {
             self.look_for_upgrades();
         }
-        // The Security Center only starts a while after signing in. A server has none, and some guides turn it off.
-        let may_start = || services::start_of("wscsvc").is_some_and(|start| start != Start::Disabled);
-        if self.protection == Some(Protection::UNKNOWN) && may_start() {
+        // The Security Center only starts a while after signing in.
+        if self.protection.is_none_or(|now| now == Protection::UNKNOWN) && protection::may_start() {
             self.look_at_protection();
         }
         if self.new_week_if_due() {
@@ -1841,7 +1840,7 @@ impl App {
             }
         }
         if let Some(found) = finished(&mut self.protection_look) {
-            self.protection = Some(found.unwrap_or(Protection::UNKNOWN));
+            self.protection = found.unwrap_or(Some(Protection::UNKNOWN));
         }
         if let Some(missing) = finished(&mut self.store_look) {
             self.no_store = Some(missing.unwrap_or(false));
