@@ -70,17 +70,17 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
 }
 
 /// Does every call: a function by its name, and what to give it. For each it writes the code Windows gave. The short
-/// names mustn't be aliases, which PowerShell runs first. `X` runs one of Windows' own programs. `D` looks at what it
-/// has set, as Windows gives no code for that.
+/// names mustn't be aliases, which PowerShell runs first. `X` runs one of Windows' own programs. `D` writes what
+/// Settings writes for where updates come from: the mode, and 8 as the one who set it. `SetDownloadMode`, Windows' own
+/// method for this, notes a 9 there, and Settings then locks its switch as "managed by your organization".
 const WORK: &str = "$w=[Environment]::SystemDirectory;\
     function X($p){&($w+'\\'+$p+'.exe') @args >$null;$LASTEXITCODE}\
     function S($n,$t,$g){X sc config $n start= $t;if($g){$null=X sc $g $n}}\
     function T($p,$s){X schtasks /Change /TN $p $s}\
     function F($o,$n){X Dism /Online /NoRestart /Quiet $o $n}\
-    function D($m){$o=@{Namespace='root/Microsoft/Windows/DeliveryOptimization';\
-    ClassName='MSFT_DeliveryOptimizationConfig'};\
-    $null=Invoke-CimMethod @o -Method SetDownloadMode -Arg @{downloadMode=[byte]$m};\
-    [int]((Get-CimInstance @o).DownloadMode -ne $m)}\
+    function D($m){\
+    $k='HKU\\S-1-5-20\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\DeliveryOptimization\\Settings';\
+    $c=V $k DownloadMode REG_DWORD ([string]$m);if($c){$c}else{V $k DownloadModeProvider REG_DWORD 8}}\
     function V($k,$n,$t,$v){$a='delete',$k,'/v',$n,'/f';if($t){$a[0]='add';$a+='/t',$t};if($v){$a+='/d',$v};X reg @a}\
     function B($o,$v){$a='/deletevalue','{current}',$o;if($v){$a[0]='/set';$a+=$v};X bcdedit @a}\
     function N($v){X netsh interface tcp set global ('autotuninglevel='+$v)}\
@@ -342,31 +342,32 @@ mod tests {
         assert_eq!(codes, ["1060"], "{said}");
     }
 
-    /// The real cmdlet of Windows' own modules, but without a change: there is no such class.
-    #[test]
-    fn powershell_knows_how_to_set_where_updates_come_from() {
-        let calls = json!([{ "do": "D", "with": [0] }]);
-        let (codes, said) = run(&calls, &[("MSFT_DeliveryOptimizationConfig", "MSFT_UpdateCheckTestMissing")]);
-        assert_eq!(codes, ["1"], "{said}");
-        assert!(!said.contains("CommandNotFoundException"), "{said}");
-
-        // Windows answers without a return value, whether or not it did as told.
-        let fake = "function Fake($Namespace,$ClassName,$MethodName,$Arguments){\
-                    [Console]::Out.WriteLine('<'+$ClassName+'|'+$MethodName+'|'+$Arguments.downloadMode+'>');\
-                    if($Arguments.downloadMode -ne 1){$script:mode=$Arguments.downloadMode};\
-                    [pscustomobject]@{PSComputerName=$null}};\
-                    function Look($Namespace,$ClassName){@{DownloadMode=$script:mode}};function D(";
-        let step = Step::Downloads { before: 3, after: 0 };
-        let mut calls = [false, true].map(|back| call(&step, back).unwrap()).to_vec();
-        calls.push(call(&Step::Downloads { before: 3, after: 1 }, false).unwrap());
-        let swaps = [("Invoke-CimMethod", "Fake"), ("Get-CimInstance", "Look"), ("function D(", fake)];
-        let (codes, said) = run(&Value::Array(calls), &swaps);
-        assert_eq!(codes, ["0", "0", "1"], "{said}");
-        let set = |mode| format!("<MSFT_DeliveryOptimizationConfig|SetDownloadMode|{mode}>");
-        assert_eq!(said.lines().map(str::trim).collect::<Vec<_>>(), [set(0), set(3), set(1)]);
+    /// Runs the calls with a program that only says what it was given and ends with `code`, in place of Windows' own.
+    /// Returns the codes and the lines it said.
+    fn told(calls: &Value, code: u32) -> (Vec<String>, Vec<String>) {
+        let echo = format!("$e={{[Console]::Out.WriteLine('<'+($args -join '|')+'>');$global:LASTEXITCODE={code}}};");
+        let directory = "$w=[Environment]::SystemDirectory;";
+        let swaps = [(" >$null", ""), ("&($w+'\\'+$p+'.exe')", "&$e $p"), (directory, echo.as_str())];
+        let (codes, said) = run(calls, &swaps);
+        (codes, said.lines().map(|line| line.trim().to_owned()).collect())
     }
 
-    /// The calls with a program that only says what it was given, in place of Windows' own.
+    #[test]
+    fn where_updates_come_from_is_set_the_way_settings_does_it() {
+        let step = Step::Downloads { before: 3, after: 0 };
+        let calls = Value::Array([false, true].map(|back| call(&step, back).unwrap()).to_vec());
+        let key = r"HKU\S-1-5-20\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings";
+        let add = |name: &str, data: u8| format!("<reg|add|{key}|/v|{name}|/f|/t|REG_DWORD|/d|{data}>");
+        let provider = || add("DownloadModeProvider", 8);
+        let (codes, said) = told(&calls, 0);
+        assert_eq!(codes, ["0", "0"], "{said:?}");
+        assert_eq!(said, [add("DownloadMode", 0), provider(), add("DownloadMode", 3), provider()]);
+        // Where Windows refuses the mode, nobody has set it.
+        let (codes, said) = told(&calls, 5);
+        assert_eq!(codes, ["5", "5"], "{said:?}");
+        assert_eq!(said, [add("DownloadMode", 0), add("DownloadMode", 3)]);
+    }
+
     #[test]
     fn windows_programs_get_what_the_steps_say() {
         let mut calls = steps().iter().map(|step| call(step, false).unwrap()).collect::<Vec<_>>();
@@ -377,11 +378,8 @@ mod tests {
         calls.push(boot_option("useplatformclock", ""));
         calls.push(boot_option("useplatformclock", "yes"));
         calls.push(receive_window("normal"));
-        let echo = "$e={[Console]::Out.WriteLine('<'+($args -join '|')+'>');$global:LASTEXITCODE=0};";
-        let swaps = [(" >$null", ""), ("&($w+'\\'+$p+'.exe')", "&$e $p"), ("$w=[Environment]::SystemDirectory;", echo)];
-        let (codes, said) = run(&Value::Array(calls), &swaps);
-        assert_eq!(codes, ["0"; 9], "{said}");
-        let said: Vec<&str> = said.lines().map(str::trim).collect();
+        let (codes, said) = told(&Value::Array(calls), 0);
+        assert_eq!(codes, ["0"; 9], "{said:?}");
         assert_eq!(
             said,
             [

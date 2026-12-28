@@ -1,6 +1,7 @@
 //! Delivery Optimization, "Allow downloads from other PCs" in Settings: whether Windows gets parts of its updates
-//! from other PCs and sends them parts in return. The setting belongs to a service, so it is asked for and changed
-//! through what Windows offers for that, WMI. Asking starts no service and takes no administrator.
+//! from other PCs and sends them parts in return. The setting belongs to a service, so it is asked for through what
+//! Windows offers for that, WMI, which starts no service and takes no administrator. The administrator's script in
+//! `machine` changes it.
 
 use std::time::{Duration, Instant};
 

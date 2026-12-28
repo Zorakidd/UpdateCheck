@@ -368,8 +368,9 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   Night light's schedule and color are inside `Data` in
   `HKCU\...\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.settings`; the hours in
   it stay, and a value of an unknown form is left alone. Delivery Optimization is read through WMI and
-  turned off as administrator with `SetDownloadMode` of `MSFT_DeliveryOptimizationConfig`, which is what
-  PowerShell's own `Set-DODownloadMode` calls.
+  turned off as administrator with the two values Settings writes itself, `DownloadMode` and `DownloadModeProvider`
+  in `HKEY_USERS\S-1-5-20\...\DeliveryOptimization\Settings`. PowerShell's `Set-DODownloadMode` would lock the switch
+  in Settings as "managed by your organization".
   The Microsoft Store's settings are `VideoAutoplay` and, in `PersistentSettings`, `PersonalizationEnabled` in its
   app data, set through Windows' `ApplicationDataManager` and read back afterwards.
   A monitor's rates come from `QueryDisplayConfig` and `EnumDisplaySettingsExW`. `ChangeDisplaySettingsExW` tests
