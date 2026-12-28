@@ -340,13 +340,14 @@ pub fn parse_search(output: &str) -> Option<WindowsUpdateSearch> {
 }
 
 /// One search for both Windows Update steps: type 1 is software, Windows itself included, and type 2 drivers
-/// and firmware. The day updates were last installed comes along, which tells how current Windows is.
+/// and firmware. The day updates were last installed comes along, which tells how current Windows is. The day is
+/// written the same way in every region, as the calendar in use there may count other years: 2026 is 2569 in Thailand.
 const SEARCH_SCRIPT: &str = "$ErrorActionPreference='Stop';\
 $updates = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher().Search('IsInstalled=0 and IsHidden=0').Updates;\
 $software = @($updates | Where-Object { $_.Type -eq 1 }).Count;\
 $drivers = @($updates | Where-Object { $_.Type -eq 2 }).Count;\
 $installed = (New-Object -ComObject Microsoft.Update.AutoUpdate).Results.LastInstallationSuccessDate;\
-$day = if ($installed -and $installed.Year -gt 2000) { $installed.ToString('yyyy-MM-dd') } else { '-' };\
+$day = if ($installed -and $installed.Year -gt 2000) { $installed.ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture) } else { '-' };\
 ($software, $drivers, $day) -join ' '";
 
 /// The day an OLE date falls on, in local time: days since the end of 1899, in UTC as Windows Update keeps it.
@@ -1164,6 +1165,13 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         for output in ["", "Zugriff verweigert", "3 1", "5000 0 2026-11-03", "-1 0 -"] {
             assert_eq!(parse_search(output), None, "{output:?}");
         }
+    }
+
+    #[test]
+    fn powershell_writes_the_day_the_same_way_in_every_region() {
+        let formats: Vec<&str> = SEARCH_SCRIPT.split(".ToString(").skip(1).collect();
+        assert_eq!(formats.len(), 1);
+        assert!(formats[0].starts_with("'yyyy-MM-dd', [cultureinfo]::InvariantCulture)"), "{}", formats[0]);
     }
 
     #[test]
