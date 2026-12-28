@@ -48,11 +48,17 @@ fn programs() -> Option<PathBuf> {
 }
 
 /// The program of an uninstall command, if it is OneDrive's own in the folder it is installed to and nothing else
-/// that was put there. Newer versions add /removeonedrive to it.
+/// that was put there. Newer versions add /removeonedrive to it, and older ones, such as the one Windows 10 comes
+/// with, leave the quotation marks out.
 fn program(command: &str, programs: &Path) -> Option<PathBuf> {
-    let (path, arguments) = command.trim().strip_prefix('"')?.split_once('"')?;
+    let command = command.trim();
+    let (path, arguments) = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?,
+        // A path has no slash, so the first one begins the arguments.
+        None => command.split_at(command.find('/')?),
+    };
     let lower = |path: &Path| path.to_string_lossy().to_lowercase();
-    let path = PathBuf::from(path);
+    let path = PathBuf::from(path.trim_end());
     let own = Path::new(&lower(&path)).starts_with(lower(programs))
         && path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("OneDriveSetup.exe"))
         && !path.components().any(|part| part == Component::ParentDir);
@@ -220,9 +226,19 @@ mod tests {
         assert_eq!(run("  /uninstall "), Some(PathBuf::from(own)));
         assert_eq!(run("  /uninstall  /removeonedrive "), Some(PathBuf::from(own)));
         assert!(program(&format!(r#""{}" /uninstall"#, own.to_uppercase()), programs).is_some());
+        assert_eq!(program(&format!("{own}  /uninstall "), programs), Some(PathBuf::from(own)));
+        let spaced = r"C:\Users\Some One\AppData\Local\Microsoft\OneDrive";
+        let own_there = format!(r"{spaced}\21.220.1024.0005\OneDriveSetup.exe");
+        let run = program(&format!("{own_there}  /uninstall "), Path::new(spaced));
+        assert_eq!(run, Some(PathBuf::from(own_there)));
         for other in [
             own.to_owned(),
-            format!("{own} /uninstall"),
+            format!("{own} /uninstall /allusers"),
+            format!("{own} --help /uninstall"),
+            r"C:\Program Files\Microsoft OneDrive\25.1.2.3\OneDriveSetup.exe /uninstall".to_owned(),
+            r"C:\Users\Someone\AppData\Local\Microsoft\OneDrive\..\Temp\OneDriveSetup.exe /uninstall".to_owned(),
+            r"C:\Users\Someone\AppData\Local\Microsoft\OneDrive\25.1.2.3\Other.exe /uninstall".to_owned(),
+            "/uninstall".to_owned(),
             format!(r#""{own}""#),
             format!(r#""{own}" /uninstall /allusers"#),
             format!(r#""{own}" /removeonedrive"#),
