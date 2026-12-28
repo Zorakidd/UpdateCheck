@@ -1656,6 +1656,15 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         }
     }
 
+    /// Waits until a `gated_search` has begun. On a busy PC its thread can take longer for that than the search is given.
+    fn wait_for_start(starts: &AtomicU64) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while starts.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "the search's thread hasn't begun after 5 seconds");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn a_search_that_runs_past_its_time_is_waited_for_and_not_started_again() {
         let unfinished = Mutex::new(None);
@@ -1666,6 +1675,7 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         // Still running: asking again waits for that one.
         let (_never, never_opens) = channel();
         assert_eq!(search_in_time(&unfinished, "test-search", short, 0, gated_search(&starts, never_opens, 2)), None);
+        wait_for_start(&starts);
         assert_eq!(starts.load(Ordering::SeqCst), 1);
 
         open.send(()).unwrap();
@@ -1684,18 +1694,16 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
 
     #[test]
     fn an_old_answer_of_a_search_that_ran_past_its_time_is_searched_again() {
-        let unfinished = Mutex::new(None);
         let starts = Arc::new(AtomicU64::new(0));
-        let timeout = Duration::from_millis(300);
-        let (open, gate) = channel();
-        assert_eq!(search_in_time(&unfinished, "test-search", timeout, 0, gated_search(&starts, gate, 1)), None);
-        open.send(()).unwrap();
-        // The answer comes, then grows older than a search may take.
-        std::thread::sleep(2 * timeout);
+        let timeout = Duration::from_secs(5);
+        // The answer came longer ago than a search may take.
+        let (sender, earlier) = channel();
+        sender.send((Instant::now() - 2 * timeout, 1)).unwrap();
+        let unfinished = Mutex::new(Some((0, earlier)));
         let (open, gate) = channel();
         open.send(()).unwrap();
         assert_eq!(search_in_time(&unfinished, "test-search", timeout, 0, gated_search(&starts, gate, 2)), Some(2));
-        assert_eq!(starts.load(Ordering::SeqCst), 2);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1708,6 +1716,7 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         // Still running, so no second one beside it.
         let (_never, never_opens) = channel();
         assert_eq!(search_in_time(&unfinished, "test-search", short, 1, gated_search(&starts, never_opens, 2)), None);
+        wait_for_start(&starts);
         assert_eq!(starts.load(Ordering::SeqCst), 1);
 
         open.send(()).unwrap();
