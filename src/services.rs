@@ -10,6 +10,7 @@
 use std::time::Duration;
 
 use serde_json::Value;
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, VARIANT_BOOL};
 
 use crate::applog;
 use crate::apps::Outcome;
@@ -433,7 +434,7 @@ pub fn scan() -> Vec<(Part, State)> {
     let parts: Vec<Part> = Part::all().filter(offered).collect();
     let paths: Vec<String> =
         parts.iter().flat_map(|part| part.spec().tasks).map(|task| format!("{TASKS}{task}")).collect();
-    let mut tasks = tasks_enabled(&paths).into_iter();
+    let mut tasks = task_states(&paths).into_iter().map(TaskState::enabled);
     let journal = changes::journal();
     let changes = journal.list().unwrap_or_default();
     let restart = last_restart();
@@ -593,8 +594,38 @@ fn has_battery() -> bool {
     !(read && status.BatteryFlag == NO_BATTERY)
 }
 
-/// Whether each task, by its full path, is enabled: none where it isn't there or Task Scheduler can't say.
-pub fn tasks_enabled(paths: &[String]) -> Vec<Option<bool>> {
+/// What Task Scheduler says about a task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskState {
+    Enabled(bool),
+    /// It isn't there.
+    Gone,
+    /// It couldn't say, which tells nothing about the task.
+    Unread,
+}
+
+impl TaskState {
+    fn of(answer: windows::core::Result<VARIANT_BOOL>) -> TaskState {
+        match answer.map_err(|error| error.code()) {
+            Ok(enabled) => TaskState::Enabled(enabled.as_bool()),
+            Err(code) if [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND].iter().any(|gone| code == gone.to_hresult()) => {
+                TaskState::Gone
+            }
+            Err(_) => TaskState::Unread,
+        }
+    }
+
+    /// None where it isn't there or couldn't be read.
+    pub fn enabled(self) -> Option<bool> {
+        match self {
+            TaskState::Enabled(enabled) => Some(enabled),
+            TaskState::Gone | TaskState::Unread => None,
+        }
+    }
+}
+
+/// How each task is, by its full path.
+pub fn task_states(paths: &[String]) -> Vec<TaskState> {
     if paths.is_empty() {
         return Vec::new();
     }
@@ -605,15 +636,15 @@ pub fn tasks_enabled(paths: &[String]) -> Vec<Option<bool>> {
             // SAFETY: As above.
             unsafe { root.GetTask(&path.as_str().into()).and_then(|task| task.Enabled()) }
         };
-        Ok(paths.iter().map(|path| enabled(path).ok().map(|enabled| enabled.as_bool())).collect())
+        Ok(paths.iter().map(|path| TaskState::of(enabled(path))).collect())
     });
     let mut states = states.unwrap_or_else(|error| {
         applog::warning("services", error);
-        vec![None; paths.len()]
+        vec![TaskState::Unread; paths.len()]
     });
     for (state, path) in states.iter_mut().zip(paths) {
         if let Some(pretended) = sandbox::pretended(&format!("task {path}")) {
-            *state = Some(pretended == "on");
+            *state = TaskState::Enabled(pretended == "on");
         }
     }
     states
@@ -634,7 +665,7 @@ impl Plan {
     fn of(part: Part) -> Plan {
         let spec = part.spec();
         let paths: Vec<String> = spec.tasks.iter().map(|task| format!("{TASKS}{task}")).collect();
-        let tasks = tasks_enabled(&paths);
+        let tasks = task_states(&paths).into_iter().map(TaskState::enabled);
         Plan {
             services: spec
                 .services
@@ -890,6 +921,7 @@ pub fn changes_task(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use windows::core::HRESULT;
 
     use super::*;
 
@@ -964,6 +996,17 @@ mod tests {
             assert!(!is_desktop(Some(case), false), "{case}");
         }
         assert!(!is_desktop(None, false));
+    }
+
+    #[test]
+    fn only_a_task_that_isnt_there_is_gone() {
+        let refused = |code: u32| TaskState::of(Err(HRESULT(code.cast_signed()).into()));
+        assert_eq!([true, false].map(|on| TaskState::of(Ok(on.into()))), [true, false].map(TaskState::Enabled));
+        // Neither the task nor its folder.
+        assert_eq!([0x8007_0002, 0x8007_0003].map(refused), [TaskState::Gone; 2]);
+        // Not allowed to read it, a name it refuses, and its service not running.
+        assert_eq!([0x8007_0005, 0x8007_007B, 0x8004_1315].map(refused), [TaskState::Unread; 3]);
+        assert_eq!([TaskState::Gone, TaskState::Unread].map(TaskState::enabled), [None; 2]);
     }
 
     #[test]

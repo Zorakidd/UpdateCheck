@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde_json::{Map, Value, json};
 
 use crate::folders::{Folder, Place};
-use crate::services::{self, Start};
+use crate::services::{self, Start, TaskState};
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
 use crate::{applog, delivery, display, firewall, folders, machine, night_light, setup, sound, store, tweaks};
@@ -111,13 +111,13 @@ pub fn undo_states(changes: &[Change]) -> Vec<Undo> {
         if change.undone.is_some() {
             return Undo::Done;
         }
-        let now: Vec<Option<Step>> = now.by_ref().take(change.steps.len()).collect();
-        let mut steps = change.steps.iter().zip(now.iter().map(Option::as_ref));
+        let now: Vec<Found> = now.by_ref().take(change.steps.len()).collect();
+        let mut steps = change.steps.iter().zip(&now);
         if change.steps.is_empty() {
             Undo::Never
         } else if steps.clone().any(|(step, now)| step.stands(now)) {
             Undo::Possible
-        } else if steps.clone().any(|(step, now)| step.is_unread(now)) {
+        } else if now.contains(&Found::Unread) {
             Undo::Unread
         } else if steps.all(|(step, now)| step.is_back(now)) {
             Undo::Done
@@ -128,9 +128,19 @@ pub fn undo_states(changes: &[Change]) -> Vec<Undo> {
     changes.iter().map(state).collect()
 }
 
-/// What is there now in the place of each step, None where there is nothing like it anymore. Task Scheduler is
-/// asked once for all the tasks.
-fn now_of(steps: &[&Step]) -> Vec<Option<Step>> {
+/// What there is now in the place of a step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Found {
+    /// The step as it would be had it brought about what is there.
+    There(Step),
+    /// Nothing like it anymore.
+    Gone,
+    /// It can't be read, which says nothing about what became of the step.
+    Unread,
+}
+
+/// What there is now in the place of each step. Task Scheduler is asked once for all the tasks.
+fn now_of(steps: &[&Step]) -> Vec<Found> {
     let paths: Vec<String> = steps
         .iter()
         .filter_map(|step| match step {
@@ -138,12 +148,21 @@ fn now_of(steps: &[&Step]) -> Vec<Option<Step>> {
             _ => None,
         })
         .collect();
-    let mut tasks = services::tasks_enabled(&paths).into_iter();
-    steps.iter().map(|step| there_now(step, || tasks.next().flatten())).collect()
+    let mut tasks = services::task_states(&paths).into_iter();
+    let found = |step: &&Step| {
+        let task = if matches!(step, Step::Task { .. }) { tasks.next() } else { None };
+        let missing = match (step, task) {
+            (Step::Service { .. } | Step::Firewall { .. }, _) | (_, Some(TaskState::Gone)) => Found::Gone,
+            // The other settings always have a value.
+            _ => Found::Unread,
+        };
+        there_now(step, task.and_then(TaskState::enabled)).map_or(missing, Found::There)
+    };
+    steps.iter().map(found).collect()
 }
 
 /// `task` says whether the step's task is enabled now.
-fn there_now(step: &Step, mut task: impl FnMut() -> Option<bool>) -> Option<Step> {
+fn there_now(step: &Step, task: Option<bool>) -> Option<Step> {
     match step {
         Step::Registry { key, value, before, .. } => Some(Step::Registry {
             key: key.clone(),
@@ -155,10 +174,7 @@ fn there_now(step: &Step, mut task: impl FnMut() -> Option<bool>) -> Option<Step
             let after = services::start_of(name)?;
             Some(Step::Service { name: name.clone(), before: *before, after })
         }
-        Step::Task { path, before, .. } => {
-            let after = task()?;
-            Some(Step::Task { path: path.clone(), before: *before, after })
-        }
+        Step::Task { path, before, .. } => Some(Step::Task { path: path.clone(), before: *before, after: task? }),
         // None once it is removed.
         Step::Firewall { id, .. } => Some(Step::Firewall { id: id.clone(), rule: firewall::rule(id)? }),
         Step::NightLight { before, .. } => Some(Step::NightLight { before: *before, after: night_light::scheduled()? }),
@@ -189,45 +205,30 @@ fn there_now(step: &Step, mut task: impl FnMut() -> Option<bool>) -> Option<Step
 impl Step {
     /// Whether what the step left is still there, by what is there `now`. Something else set since then is left as
     /// it is.
-    fn stands(&self, now: Option<&Step>) -> bool {
-        match self {
-            Step::Firewall { .. } => now.is_none(),
-            _ => now == Some(self),
+    fn stands(&self, now: &Found) -> bool {
+        match (self, now) {
+            // It removed the rule.
+            (Step::Firewall { .. }, now) => *now == Found::Gone,
+            (_, Found::There(now)) => now == self,
+            _ => false,
         }
     }
 
-    /// Whether what is there `now` couldn't be read. These settings always have a value, so that says nothing about
-    /// what became of the step, while a service, a task or a rule that isn't found is gone.
-    fn is_unread(&self, now: Option<&Step>) -> bool {
-        now.is_none()
-            && matches!(
-                self,
-                Step::NightLight { .. }
-                    | Step::NightColor { .. }
-                    | Step::Downloads { .. }
-                    | Step::Sound { .. }
-                    | Step::RefreshRate { .. }
-                    | Step::Store { .. }
-                    | Step::Folders { .. }
-                    | Step::Tweak { .. }
-            )
-    }
-
     /// Whether the step's place holds again what it held before the change.
-    fn is_back(&self, now: Option<&Step>) -> bool {
+    fn is_back(&self, now: &Found) -> bool {
+        let Found::There(now) = now else { return false };
         match now {
-            Some(Step::Registry { before, after, .. }) => before == after,
-            Some(Step::Service { before, after, .. }) => before == after,
-            Some(Step::Task { before, after, .. } | Step::NightLight { before, after }) => before == after,
-            Some(Step::NightColor { before, after }) => before == after,
-            Some(Step::Downloads { before, after }) => before == after,
-            Some(Step::Sound { before, after, .. }) => before == after,
-            Some(Step::RefreshRate { before, after, .. }) => before == after,
-            Some(Step::Store { before, after, .. }) => before == after,
-            Some(Step::Folders { before, after }) => before == after,
-            Some(Step::Tweak { before, after, .. }) => before == after,
-            Some(now @ Step::Firewall { .. }) => now == self,
-            None => false,
+            Step::Registry { before, after, .. } => before == after,
+            Step::Service { before, after, .. } => before == after,
+            Step::Task { before, after, .. } | Step::NightLight { before, after } => before == after,
+            Step::NightColor { before, after } => before == after,
+            Step::Downloads { before, after } => before == after,
+            Step::Sound { before, after, .. } => before == after,
+            Step::RefreshRate { before, after, .. } => before == after,
+            Step::Store { before, after, .. } => before == after,
+            Step::Folders { before, after } => before == after,
+            Step::Tweak { before, after, .. } => before == after,
+            Step::Firewall { .. } => now == self,
         }
     }
 
@@ -676,11 +677,11 @@ impl Journal {
         // Steps back at what they were before count as undone; others were changed to something new.
         let (mut standing, mut unread, mut changed) = (Vec::new(), Vec::new(), 0);
         for (step, now) in change.steps.iter().zip(&now) {
-            if step.stands(now.as_ref()) {
+            if step.stands(now) {
                 standing.push(step);
-            } else if step.is_unread(now.as_ref()) {
+            } else if *now == Found::Unread {
                 unread.push(step.clone());
-            } else if !step.is_back(now.as_ref()) {
+            } else if !step.is_back(now) {
                 changed += 1;
             }
         }
@@ -753,8 +754,8 @@ fn notes<'a>(steps: impl Iterator<Item = &'a Step>) -> Vec<String> {
 
 /// What to say when Windows didn't undo everything: the error, and what the user should know about those of the
 /// `steps` that are back even so, by what is there `now`.
-fn undone_partly(error: String, steps: &[&Step], now: &[Option<Step>]) -> String {
-    let back = steps.iter().zip(now).filter(|(step, now)| step.is_back(now.as_ref())).map(|(step, _)| *step);
+fn undone_partly(error: String, steps: &[&Step], now: &[Found]) -> String {
+    let back = steps.iter().zip(now).filter(|(step, now)| step.is_back(now)).map(|(step, _)| *step);
     let notes = notes(back);
     if error == machine::STILL_RUNNING || notes.is_empty() {
         return error;
@@ -787,13 +788,14 @@ fn undone(changed: usize, notes: &[String], unread: usize) -> String {
 /// step gets that, except for one of `tweaks`, which only undoes what this app sets itself. A step whose place can't be
 /// read may have been made, so it stays as it was written down.
 fn what_changed(steps: &[Step]) -> Vec<Step> {
-    let changed = |(step, now): (&Step, Option<Step>)| match step {
+    let changed = |(step, now): (&Step, Found)| match (step, now) {
         // Removed or not, there is nothing between.
-        Step::Firewall { .. } => step.stands(now.as_ref()).then(|| step.clone()),
-        _ if step.is_back(now.as_ref()) => None,
-        _ if step.is_unread(now.as_ref()) => Some(step.clone()),
-        Step::Tweak { .. } => step.stands(now.as_ref()).then(|| step.clone()),
-        _ => now,
+        (Step::Firewall { .. }, now) => step.stands(&now).then(|| step.clone()),
+        (_, now) if step.is_back(&now) => None,
+        (_, Found::Unread) => Some(step.clone()),
+        (Step::Tweak { .. }, now) => step.stands(&now).then(|| step.clone()),
+        (_, Found::There(now)) => Some(now),
+        (_, Found::Gone) => None,
     };
     steps.iter().zip(now_of(&steps.iter().collect::<Vec<_>>())).filter_map(changed).collect()
 }
@@ -906,6 +908,37 @@ mod tests {
     }
 
     #[test]
+    fn a_task_that_cant_be_read_is_not_taken_for_a_gone_one() {
+        let (key, dir) = (TestKey::new("changes-tasks"), temp_dir("changes-tasks"));
+        let journal = journal_in(&dir);
+        let value = Step::Registry {
+            key: key.to_string(),
+            value: "A".to_owned(),
+            before: None,
+            after: Some(RegData::dword(0)),
+        };
+        let task = |path: &str| Step::Task { path: path.to_owned(), before: true, after: false };
+        // Task Scheduler refuses to look for a name with a colon.
+        let (unread, gone) = (task(r"\Not:a name"), task(r"\No such task"));
+        assert_eq!(now_of(&[&gone, &unread]), [Found::Gone, Found::Unread]);
+        assert_eq!(what_changed(&[gone.clone(), unread.clone()]), std::slice::from_ref(&unread));
+
+        system::create_reg_dword(Hive::CurrentUser, &key, "A", 0).unwrap();
+        journal.begin("Test", "", vec![unread.clone(), value, gone], None).unwrap();
+        let list = journal.list().unwrap();
+        assert_eq!(list[0].undo_state(), Undo::Possible);
+        assert_eq!(
+            journal.undo(&list[0]).unwrap(),
+            "Undone, except for 1 setting that was changed again since. 1 setting can't be read right now and stays on \
+             the list."
+        );
+        assert_eq!(dword(&key, "A"), None);
+        let list = journal.list().unwrap();
+        assert_eq!((&list[0].steps, list[0].undone.is_none()), (&vec![unread], true));
+        assert_eq!(list[0].undo_state(), Undo::Unread);
+    }
+
+    #[test]
     fn what_the_user_should_know_is_said_in_every_case() {
         let restart = ["Restart the PC for it to take effect.".to_owned()];
         assert_eq!(undone(0, &restart, 0), "Undone. Restart the PC for it to take effect.");
@@ -934,17 +967,18 @@ mod tests {
         assert!(notes([&service, &window].into_iter()).is_empty(), "they work at once");
 
         let error = "Windows couldn't change it. (error 1)";
-        let is_back = [Some(tweak(queue, "dword 20", "dword 20")), Some(tweak(tick, "yes", "yes"))];
-        let stands = steps.clone().map(Some);
-        let said = |error: &str, steps: &[&Step], now: &[Option<Step>]| undone_partly(error.to_owned(), steps, now);
+        let is_back = [tweak(queue, "dword 20", "dword 20"), tweak(tick, "yes", "yes")].map(Found::There);
+        let stands = steps.clone().map(Found::There);
+        let said = |error: &str, steps: &[&Step], now: &[Found]| undone_partly(error.to_owned(), steps, now);
         let both = [&steps[0], &steps[1]];
         let partly = format!("{error} Part of it is back as it was. {restart}");
         assert_eq!(said(error, &both, &is_back), partly);
         assert_eq!(said(error, &both, &[is_back[0].clone(), stands[1].clone()]), partly);
         assert_eq!(said(error, &both, &stands), error, "nothing seems to be back");
-        assert_eq!(said(error, &both, &[None, None]), error);
+        assert_eq!(said(error, &both, &[Found::Unread, Found::Unread]), error);
         assert_eq!(said(error, &[], &[]), error, "Windows refused all of it");
-        assert_eq!(said(error, &[&window], &[Some(tweak("tcp receive window", "disabled", "disabled"))]), error);
+        let window_is_back = Found::There(tweak("tcp receive window", "disabled", "disabled"));
+        assert_eq!(said(error, &[&window], &[window_is_back]), error);
         assert_eq!(said(machine::STILL_RUNNING, &both, &is_back), machine::STILL_RUNNING);
     }
 
