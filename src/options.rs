@@ -417,6 +417,7 @@ fn items_by(
 }
 
 /// Whether search stays off the web altogether. Windows 11 then shows no highlights either and locks their switch.
+/// Windows 10 leaves it alone, and without its later updates the picture stays in the search box all the same.
 fn without_web(value: impl Fn(&str, &str) -> Option<u32>, policy: impl Fn(&str, &str) -> Option<u32>) -> bool {
     value(WEB_SEARCH, WEB_SEARCH_ON) == Some(0)
         || SWITCHES.iter().any(|switch| switch.id == "web-results" && switch.kept(&policy) == Some(false))
@@ -569,7 +570,7 @@ mod tests {
                 let item = highlights(Windows::Eleven, now, off, policy);
                 assert!(item.control == Control::Fixed && item.fact == NO_WEB, "{now:?} {off}{policy}");
                 assert!(!item.recommended(), "{now:?} {off}{policy}");
-                // Windows 10 has its own two values for them.
+                // Windows 10 keeps its switch, as the picture in the search box can outlast web results.
                 assert_eq!(highlights(Windows::Ten, Some(1), off, policy).control, Control::Switch(true));
             }
             let item = highlights(Windows::Eleven, now, "", "");
