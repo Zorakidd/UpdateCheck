@@ -22,6 +22,9 @@ const FRESH_FOR: Duration = Duration::from_secs(5);
 /// Away from the tab, coming back to the window looks again after this long: apps may have been installed or
 /// removed in the meantime.
 const FOCUS_RESCAN: Duration = Duration::from_secs(60);
+/// A scan usually takes a second or two. After this long the tab says that Windows is slow to answer; the window draws
+/// itself about once a minute anyway.
+const SLOW: Duration = Duration::from_secs(60);
 /// The page in Settings that removes the apps the guides are about.
 const INSTALLED_APPS: &str = "ms-settings:appsfeatures";
 const IGNORE_HINT: &str =
@@ -39,6 +42,8 @@ enum Selection {
 pub(super) struct AppsPage {
     scan: Option<Result<Scan, String>>,
     scanning: Option<Task<Result<Scan, String>>>,
+    /// When the scan running began.
+    scanning_since: Option<Instant>,
     scanned_at: Option<Instant>,
     /// Whether to look again once the scan running ends, since what it finds may be out of date by then.
     again: bool,
@@ -72,6 +77,7 @@ impl App {
             return;
         }
         self.apps.scanning = Some(Task::spawn(&self.ctx, "app scan", apps::scan));
+        self.apps.scanning_since = Some(Instant::now());
         // Whether removed apps can come back from it.
         self.look_for_store();
     }
@@ -262,7 +268,8 @@ impl App {
                     retry = rescan_row(ui, "Couldn't look for apps", error);
                 }
                 (None, _) => {
-                    ui::text(ui, "Looking for apps\u{2026}", ui::bold(15.0), p.text);
+                    let since = self.apps.scanning_since.map(|since| since.elapsed());
+                    ui::text(ui, looking_text(since.unwrap_or_default()), ui::bold(15.0), p.text);
                 }
                 (Some(scan), _) => {
                     if let Some(error) = &scan.unlisted {
@@ -527,6 +534,15 @@ impl App {
     }
 }
 
+/// What the tab says while the first scan has been running for this long.
+fn looking_text(running: Duration) -> &'static str {
+    if running < SLOW {
+        "Looking for apps\u{2026}"
+    } else {
+        "Windows is taking longer than usual to list the apps\u{2026}"
+    }
+}
+
 /// What the checklist says about what the scan found. Nothing where Windows couldn't list the apps and the rest is
 /// gone, as the tab says what went wrong.
 fn found_text(offered: &Scan) -> Option<(String, Tone)> {
@@ -593,6 +609,14 @@ mod tests {
         assert!(tone(Scan { unlisted: unlisted.clone(), ..Scan::default() }).is_none());
         assert!(tone(Scan { apps: left.clone(), ..Scan::default() }) == Some(Tone::ToDo));
         assert!(tone(Scan { apps: left, unlisted, ..Scan::default() }) == Some(Tone::ToDo));
+    }
+
+    #[test]
+    fn a_scan_that_takes_long_says_so() {
+        for (seconds, long) in [(0, false), (10, false), (59, false), (60, true), (90, true)] {
+            let text = looking_text(Duration::from_secs(seconds));
+            assert_eq!(text.contains("longer than usual"), long, "after {seconds} seconds");
+        }
     }
 
     #[test]
