@@ -74,7 +74,7 @@ The installed packages and the services were also checked on a Windows 11 Pro 26
 - Promotions from the time of Windows 8, such as Music Maker Jam, Crackle and Next Issue, and the games of G5 (`828B5831.`) and Random Salad Games.
 - Booking.com under all its package names, McAfee's advisors for PC makers and Dropbox's promotion.
 - More welcome, registration and shop apps of HP, Dell, Alienware, ASUS, Lenovo and LG.
-- Retired by Dell: [Mobile Connect](https://www.dell.com/support/kbdoc/en-us/000199082) and [Digital Delivery](https://www.dell.com/support/kbdoc/en-us/000336300).
+- Retired by Dell: [Dell and Alienware Mobile Connect](https://www.dell.com/support/kbdoc/en-us/000199082) and [Digital Delivery](https://www.dell.com/support/kbdoc/en-us/000336300).
 
 **Offered, but never picked for you**
 - Word, Excel and PowerPoint Mobile, which [are no longer supported](https://support.microsoft.com/en-GB/office/system-requirements/word-excel-and-powerpoint-mobile-apps-for-windows-are-no-longer-available). Someone may still open documents with them.

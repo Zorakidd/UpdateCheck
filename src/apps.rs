@@ -192,6 +192,8 @@ pub const CATALOG: &[Known] = &[
     app("DellInc.DellGettingStartedwithWindows8", "Getting Started with Windows 8", "", true),
     app("ScreenovateTechnologies.DellMobileConnect", "Dell Mobile Connect", "Retired by Dell.", true),
     app("ScreenovateTechnologies.DellMobileConnectPlus", "Dell Mobile Connect", "Retired by Dell.", true),
+    app("ScreenovateTechnologies.AlienwareMobileConnect", "Alienware Mobile Connect", "Retired by Dell.", true),
+    app("ScreenovateTechnologies.AlienwareMobileConnectPlus", "Alienware Mobile Connect", "Retired by Dell.", true),
     app("DellInc.DellDigitalDelivery", "Dell Digital Delivery", "Retired by Dell.", true),
     app("DellInc.AlienwareProductRegistration", "Alienware Product Registration", "", true),
     app("DellInc.AlienwareCustomerConnect", "Alienware Customer Connect", "", true),
@@ -1786,6 +1788,14 @@ mod tests {
         assert!(known("FACEBOOK.317180B0BB486").is_some_and(|known| !known.recommended && known.name.is_empty()));
         assert!(known("flaregamesgmbh.RoyalRevolt2").is_some_and(|known| known.recommended));
         assert!(known("PricelinePartnerNetwork.Booking.comUSABigsavingson").is_some_and(|known| known.recommended));
+        // Dell gave its PCs and those of Alienware the same app under two names.
+        for (package, name) in [
+            ("ScreenovateTechnologies.DellMobileConnectPlus", "Dell Mobile Connect"),
+            ("ScreenovateTechnologies.AlienwareMobileConnect", "Alienware Mobile Connect"),
+            ("ScreenovateTechnologies.AlienwareMobileConnectPlus", "Alienware Mobile Connect"),
+        ] {
+            assert!(known(package).is_some_and(|known| known.name == name && known.recommended), "{package}");
+        }
         // Both packages of Widgets go together, as one app that is picked for you.
         for package in ["MicrosoftWindows.Client.WebExperience", "Microsoft.StartExperiencesApp"] {
             assert!(known(package).is_some_and(|known| known.name == "Widgets" && known.recommended), "{package}");
