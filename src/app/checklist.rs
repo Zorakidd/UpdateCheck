@@ -370,12 +370,13 @@ impl App {
             y += line_height;
         }
         let middle = if below { rect.bottom() - PAD - tallest / 2.0 } else { rect.center().y };
-        let mut right = rect.right() - 16.0;
         // The app goes on by itself once winget is ready, so winget isn't to be started twice.
         let enabled = winget != Winget::SettingUp || cancels;
-        for (((text, press), size), look) in presses.into_iter().zip(sizes).zip(looks) {
-            let place = Rect::from_min_size(pos2(right - size.x, middle - size.y / 2.0), size);
-            right = place.left() - 8.0;
+        // The first is at the right. They are drawn from the left: the Tab key goes by that order.
+        let mut left = rect.right() - buttons;
+        for (((text, press), size), look) in presses.into_iter().zip(sizes).zip(looks).rev() {
+            let place = Rect::from_min_size(pos2(left, middle - size.y / 2.0), size);
+            left = place.right() + 8.0;
             // "Cancel" takes the place of "Open", and the keyboard stays on it.
             let name = if matches!(press, Press::CancelWinget) { "Open" } else { text };
             let id = ui.scope_id().with((name, &step.id));

@@ -288,27 +288,28 @@ impl App {
         painter.galley(pos2(rect.left(), y), title, p.text);
         painter.galley(pos2(rect.left(), y + title_height + 2.0), what, p.muted);
 
-        let mut x = rect.right() - remove.x;
+        // From the left: the Tab key goes by the order they are drawn in.
+        let mut x = rect.right() - buttons;
         let middle = rect.center().y;
-        let place = Rect::from_min_size(pos2(x, middle - remove.y / 2.0), remove);
         let id = ui.scope_id().with(("step", &step.id));
-        let name = || ui::spoken("Remove", &step.title);
-        if ui::named_button(ui, place, id.with("remove"), "Remove", name, Look::Quiet, true).clicked() {
-            self.actions.push(Action::RemoveStep(index));
+        let up = Rect::from_min_size(pos2(x, middle - arrow.y / 2.0), arrow);
+        let name = || ui::spoken("Move up", &step.title);
+        let response = ui::named_button(ui, up, id.with("up"), "\u{2191}", name, Look::Quiet, index > 0);
+        if response.on_hover_text("Move up").clicked() {
+            self.actions.push(Action::MoveStep { from: index, to: index - 1 });
         }
-        x -= 2.0 + arrow.x;
+        x += arrow.x + 2.0;
         let down = Rect::from_min_size(pos2(x, middle - arrow.y / 2.0), arrow);
         let name = || ui::spoken("Move down", &step.title);
         let response = ui::named_button(ui, down, id.with("down"), "\u{2193}", name, Look::Quiet, index + 1 < count);
         if response.on_hover_text("Move down").clicked() {
             self.actions.push(Action::MoveStep { from: index, to: index + 1 });
         }
-        x -= 2.0 + arrow.x;
-        let up = Rect::from_min_size(pos2(x, middle - arrow.y / 2.0), arrow);
-        let name = || ui::spoken("Move up", &step.title);
-        let response = ui::named_button(ui, up, id.with("up"), "\u{2191}", name, Look::Quiet, index > 0);
-        if response.on_hover_text("Move up").clicked() {
-            self.actions.push(Action::MoveStep { from: index, to: index - 1 });
+        x += arrow.x + 2.0;
+        let place = Rect::from_min_size(pos2(x, middle - remove.y / 2.0), remove);
+        let name = || ui::spoken("Remove", &step.title);
+        if ui::named_button(ui, place, id.with("remove"), "Remove", name, Look::Quiet, true).clicked() {
+            self.actions.push(Action::RemoveStep(index));
         }
     }
 
