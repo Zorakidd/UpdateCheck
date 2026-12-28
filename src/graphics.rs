@@ -15,7 +15,8 @@ use chrono::NaiveDate;
 use serde_json::Value;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_PRESENT, GUID_DEVCLASS_DISPLAY, SP_DEVINFO_DATA, SPDRP_DEVICEDESC, SPDRP_DRIVER, SPDRP_HARDWAREID,
-    SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW,
+    SPDRP_SERVICE, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+    SetupDiGetDeviceRegistryPropertyW,
 };
 
 use crate::applog;
@@ -153,6 +154,12 @@ fn parse_driver_date(text: &str) -> Option<NaiveDate> {
     NaiveDate::from_ymd_opt(year as i32, month, day)
 }
 
+/// Whether Windows' basic display driver stands in while the vendor's driver is missing, by the service that drives
+/// the card. The driver's provider doesn't tell, as some of the vendors' own drivers name Microsoft there too.
+fn is_basic(service: &str, vendor: Option<Vendor>) -> bool {
+    vendor.is_some() && service.eq_ignore_ascii_case("BasicDisplay")
+}
+
 /// Every graphics adapter that is present. Takes a few milliseconds.
 pub fn adapters() -> Result<Vec<Adapter>, String> {
     // SAFETY: The class GUID is a constant, and the enumerator and the window may be null.
@@ -178,9 +185,7 @@ pub fn adapters() -> Result<Vec<Adapter>, String> {
         let read = |value: &str| {
             if driver_key.is_empty() { None } else { system::reg_string(Hive::LocalMachine, &key, value) }
         };
-        let provider = read("ProviderName").unwrap_or_default();
-        // Windows' basic display driver stands in while the vendor's driver is missing.
-        let basic = provider == "Microsoft" && vendor.is_some();
+        let basic = is_basic(&device_property(&devices, &info, SPDRP_SERVICE), vendor);
         let name = read("DriverDesc").filter(|_| !basic).unwrap_or_else(|| description.clone());
         if name.is_empty() && vendor.is_none() {
             continue;
@@ -206,7 +211,7 @@ pub fn adapters() -> Result<Vec<Adapter>, String> {
             name: if name.is_empty() { format!("{} graphics", vendor.map_or("Unknown", Vendor::name)) } else { name },
             driver_version: if basic { String::new() } else { read("DriverVersion").unwrap_or_default() },
             driver_date: if basic { None } else { read("DriverDate").and_then(|date| parse_driver_date(&date)) },
-            driver_provider: provider,
+            driver_provider: read("ProviderName").unwrap_or_default(),
             memory,
         });
     }
@@ -599,6 +604,24 @@ mod tests {
             vendor: Vendor::Intel,
             name: "Intel(R) Iris(R) Xe Graphics".into(),
             driver_version: "32.0.101.7084".into(),
+        }
+    }
+
+    #[test]
+    fn the_basic_display_driver_is_told_by_its_service() {
+        for (service, vendor, basic) in [
+            ("BasicDisplay", Some(Vendor::Nvidia), true),
+            ("BASICDISPLAY", Some(Vendor::Intel), true),
+            // Drivers that Windows itself comes with or Microsoft signed for the vendor.
+            ("igfx", Some(Vendor::Intel), false),
+            ("amdkmdap", Some(Vendor::Amd), false),
+            ("nvlddmkm", Some(Vendor::Nvidia), false),
+            // No driver at all.
+            ("", Some(Vendor::Amd), false),
+            // A virtual machine's has no other.
+            ("BasicDisplay", None, false),
+        ] {
+            assert_eq!(is_basic(service, vendor), basic, "{service} {vendor:?}");
         }
     }
 
