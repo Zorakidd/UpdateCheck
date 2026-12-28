@@ -129,13 +129,14 @@ impl App {
         if let Some(result) = finished(&mut self.apps.scanning) {
             let scan = result.unwrap_or_else(|| Err("Looking for apps stopped unexpectedly.".to_owned()));
             match &scan {
-                Ok(scan) => {
-                    if let Some(error) = &scan.unlisted {
-                        applog::warning("apps", error);
+                Ok(scan) => match &scan.unlisted {
+                    // The apps are most likely still there, so what was ticked stays ticked for when they come back.
+                    Some(error) => applog::warning("apps", error),
+                    None => {
+                        let installed: BTreeSet<&str> = scan.apps.iter().map(|app| app.package.as_str()).collect();
+                        self.apps.selected.retain(|package| installed.contains(package.as_str()));
                     }
-                    let installed: BTreeSet<&str> = scan.apps.iter().map(|app| app.package.as_str()).collect();
-                    self.apps.selected.retain(|package| installed.contains(package.as_str()));
-                }
+                },
                 Err(error) => applog::warning("apps", format!("Couldn't look for apps: {error}")),
             }
             self.apps.scan = Some(scan);
@@ -284,7 +285,7 @@ impl App {
                     if !scan.apps.iter().all(|app| self.apps.selected.contains(&app.package)) {
                         buttons.push(("Select all", Selection::All));
                     }
-                    if !self.apps.selected.is_empty() {
+                    if scan.apps.iter().any(|app| self.apps.selected.contains(&app.package)) {
                         buttons.push(("Clear selection", Selection::Nothing));
                     } else if !recommended.is_empty() && recommended.len() < scan.apps.len() {
                         // With every app recommended, Select all selects the same.
