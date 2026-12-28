@@ -174,7 +174,8 @@ pub fn follow_contrast(ctx: &Context, theme: Option<ContrastTheme>) -> bool {
     true
 }
 
-const BOLD: &str = "bold";
+/// The font of titles.
+pub const BOLD: &str = "bold";
 
 pub fn regular(size: f32) -> FontId {
     FontId::proportional(size)
