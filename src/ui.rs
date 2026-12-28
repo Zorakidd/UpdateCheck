@@ -496,7 +496,14 @@ fn row_fits(ui: &Ui, row: Rect) -> bool {
 
 /// Scrolls to `rect` if the keyboard has just moved to `control`, and not by a click on it.
 fn follow(control: &Response, rect: Rect) {
-    if control.gained_focus() && !control.clicked() && !control.is_pointer_button_down_on() {
+    let (ctx, id) = (&control.ctx, control.id);
+    if !ctx.memory(|memory| memory.has_focus(id)) {
+        return;
+    }
+    // The arrow keys move it between two frames, which egui doesn't report as gaining the focus.
+    let before = ctx.data_mut(|data| data.get_temp_mut_or_default::<Option<Id>>(Id::unique("followed")).replace(id));
+    let arrived = control.gained_focus() || before != Some(id);
+    if arrived && !control.clicked() && !control.is_pointer_button_down_on() {
         let mut place = control.clone();
         place.rect = rect.expand2(vec2(0.0, shade(&control.ctx)));
         place.scroll_to_me(None);
@@ -862,11 +869,13 @@ mod tests {
         };
         let mut time = 0.0;
         page_frame(&ctx, time, Vec::new(), &mut draw);
-        for modifiers in [vec![egui::Modifiers::NONE; 9], vec![egui::Modifiers::SHIFT; 8]].concat() {
-            let key = egui::Key::Tab;
-            let tab = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        let tabs = [vec![(egui::Key::Tab, none); 9], vec![(egui::Key::Tab, shift); 8]];
+        let arrows = [vec![(egui::Key::ArrowDown, none); 6], vec![(egui::Key::ArrowUp, none); 6]];
+        for (key, modifiers) in [tabs, arrows].concat().concat() {
+            let press = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
             time += 0.1;
-            page_frame(&ctx, time, vec![tab], &mut draw);
+            page_frame(&ctx, time, vec![press], &mut draw);
             // As long as the page takes to scroll there.
             for _ in 0..10 {
                 time += 0.1;
@@ -874,7 +883,7 @@ mod tests {
             }
             let (page, focused) = page_frame(&ctx, time, Vec::new(), &mut draw);
             let focused = focused.expect("something has the focus");
-            assert!(page.contains_rect(focused), "{focused:?} in {page:?}");
+            assert!(page.contains_rect(focused), "{focused:?} in {page:?} after {key:?}");
         }
     }
 
