@@ -65,7 +65,8 @@ struct Service {
     off: Start,
 }
 
-/// An optional feature of Windows, by its name and files only it has, any of which means it is there.
+/// An optional feature of Windows, by its name and files only it has, any of which means it is there. Its folders say
+/// nothing: Windows can leave them behind, empty.
 struct Feature {
     name: &'static str,
     kind: Kind,
@@ -302,7 +303,10 @@ const PARTS: [Spec; 15] = [
         feature: Some(Feature {
             name: "MicrosoftWindowsPowerShellV2Root",
             kind: Kind::Feature,
-            files: &[(Folder::Windows, r"assembly\GAC_MSIL\System.Management.Automation")],
+            files: &[(
+                Folder::Windows,
+                r"assembly\GAC_MSIL\System.Management.Automation\1.0.0.0__31bf3856ad364e35\System.Management.Automation.dll",
+            )],
         }),
     },
     Spec {
@@ -905,6 +909,8 @@ mod tests {
             assert_eq!(part.turns_off(), spec.feature.is_none());
             if let Some(feature) = &spec.feature {
                 assert!(!feature.files.is_empty(), "{part:?}");
+                let is_file = |name: &str| [".exe", ".dll", ".sys"].iter().any(|end| name.ends_with(end));
+                assert!(feature.files.iter().all(|(_, file)| is_file(file)), "{part:?}");
                 // Capabilities have a version in their name, and features don't.
                 assert_eq!(feature.name.contains("~~~~"), feature.kind == Kind::Capability, "{part:?}");
             }
