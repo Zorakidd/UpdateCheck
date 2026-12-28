@@ -179,10 +179,18 @@ fn entries(places: &Places) -> Vec<Entry> {
     found
 }
 
-/// The entries turned off here, by their keys.
-fn record(places: &Places) -> BTreeSet<String> {
-    let text = std::fs::read_to_string(&places.record).unwrap_or_default();
-    text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect()
+/// The entries turned off here, by their keys. If another program has the file locked, that is an error: taken for an
+/// empty one, it would be written again without what is on it.
+fn record(places: &Places) -> io::Result<BTreeSet<String>> {
+    let text = match std::fs::read(&places.record) {
+        Ok(text) => String::from_utf8_lossy(&text).into_owned(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            let message = format!("can't read which apps were turned off here: {error}");
+            return Err(io::Error::new(error.kind(), message));
+        }
+    };
+    Ok(text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect())
 }
 
 fn write_record(places: &Places, keys: &BTreeSet<String>) -> io::Result<()> {
@@ -232,11 +240,10 @@ fn names<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<&'static str> 
     names
 }
 
-/// The entries, and the keys of those turned off here. One that is on again, as turned on in Task Manager, is
-/// forgotten, so that turned off there later it counts as turned off there; the file is written again then.
-fn read(places: &Places) -> (Vec<Entry>, BTreeSet<String>) {
-    let entries = entries(places);
-    let mut record = record(places);
+/// The keys of the entries turned off here. One that is on again, as turned on in Task Manager, is forgotten, so that
+/// turned off there later it counts as turned off there; the file is written again then.
+fn read(places: &Places, entries: &[Entry]) -> io::Result<BTreeSet<String>> {
+    let mut record = record(places)?;
     let before = record.len();
     for entry in entries.iter().filter(|entry| entry.on) {
         record.remove(&entry.key());
@@ -246,7 +253,7 @@ fn read(places: &Places) -> (Vec<Entry>, BTreeSet<String>) {
     {
         applog::warning("apps", format!("Couldn't write down the apps turned off at startup: {error}"));
     }
-    (entries, record)
+    Ok(record)
 }
 
 /// The entries that are on and may be turned off. OneDrive's stays on while it is signed in, as files may be in
@@ -266,7 +273,11 @@ pub struct Status {
 
 fn status_in(places: &Places) -> Status {
     let _record = hold_record();
-    let (entries, record) = read(places);
+    let entries = entries(places);
+    let record = read(places, &entries).unwrap_or_else(|error| {
+        applog::warning("apps", format!("The apps turned off at startup are missing on the list: {error}"));
+        BTreeSet::new()
+    });
     let turned_off = entries.iter().filter(|entry| !entry.on && record.contains(&entry.key()));
     Status { on: names(to_turn_off(places, &entries)), turned_off: names(turned_off) }
 }
@@ -276,7 +287,8 @@ fn status_in(places: &Places) -> Status {
 /// tab showed the others, stays on.
 fn turn_off_in(places: &Places, named: &[&str]) -> io::Result<()> {
     let _record = hold_record();
-    let (entries, mut record) = read(places);
+    let entries = entries(places);
+    let mut record = read(places, &entries)?;
     let mut result = Ok(());
     let chosen: Vec<&Entry> =
         to_turn_off(places, &entries).into_iter().filter(|entry| named.contains(&entry.name)).collect();
@@ -298,7 +310,8 @@ fn turn_off_in(places: &Places, named: &[&str]) -> io::Result<()> {
 /// Turns on the entries turned off here that are still off, and forgets the ones that are gone.
 fn turn_on_in(places: &Places) -> io::Result<()> {
     let _record = hold_record();
-    let (entries, mut record) = read(places);
+    let entries = entries(places);
+    let mut record = read(places, &entries)?;
     let mut result = Ok(());
     let recorded: Vec<&Entry> = entries.iter().filter(|entry| !entry.on && record.contains(&entry.key())).collect();
     for (entry, done) in recorded.iter().zip(set_all(places, &recorded, true)) {
@@ -349,6 +362,9 @@ pub fn note(names: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
 
     use super::*;
     use crate::system::TestKey;
@@ -453,6 +469,24 @@ mod tests {
         assert_eq!(system::reg_dword(user, &spotify, "State"), Some(TASK_ON));
         assert_eq!(system::reg_dword(user, &never, "State"), Some(0));
         assert!(!places.record.exists());
+
+        clean_up(&places);
+    }
+
+    #[test]
+    fn a_locked_list_is_not_replaced() {
+        let (_key, places) = places("startup-apps-locked");
+        system::create_reg_string(USER, &places.run, "Discord", DISCORD).unwrap();
+        system::create_reg_string(USER, &places.run, "Steam", r#""C:\Steam\steam.exe" -silent"#).unwrap();
+        turn_off_in(&places, &["Discord"]).unwrap();
+
+        // Nobody else can read it, but replace it.
+        let locked = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE).open(&places.record).unwrap();
+        assert!(turn_off_in(&places, &["Steam"]).is_err());
+        assert!(turn_on_in(&places).is_err());
+        assert_eq!(status_in(&places), status(&["Steam"], &[]));
+        drop(locked);
+        assert_eq!(status_in(&places), status(&["Steam"], &["Discord"]));
 
         clean_up(&places);
     }
