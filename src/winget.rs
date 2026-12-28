@@ -26,7 +26,7 @@ pub const APP_INSTALLER: &str = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe";
 const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1";
 
 /// The page for updates in Microsoft Store. The old Store shows only here that it has to update itself; its page about
-/// an app says that the browser is out of date. Once it has, App Installer can be updated on the same page.
+/// an app says that the browser is out of date. Once it has, App Installer can be found there.
 const STORE_UPDATES: &str = "ms-windows-store://downloadsandupdates";
 
 /// How long Windows gets to set App Installer up. It takes a second or two, but may have other apps to see to first.

@@ -2266,8 +2266,8 @@ fn about_getting_winget(missing: winget::Missing, trouble: Option<&winget::Troub
                 }
                 winget::Missing::OldStore => {
                     "You can also get App Installer in Microsoft Store yourself. The Store has to update itself first. \
-                     Once it has, open it again and choose Check for updates. If it is blocked, Microsoft's page about \
-                     winget says how else to get App Installer."
+                     Once it has, search it for App Installer and choose Get or Update. If it is blocked, Microsoft's \
+                     page about winget says how else to get App Installer."
                 }
                 winget::Missing::NoStore | winget::Missing::SwitchedOff => {
                     "Microsoft's page about winget says how else to get it."
