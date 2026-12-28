@@ -376,6 +376,8 @@ fn items_by(
     policy: impl Fn(&str, &str) -> Option<u32>,
 ) -> Vec<Item> {
     let consent = value(WEB_SEARCH, CORTANA) == Some(1);
+    // Search then ignores the 0 here, whatever else is off. Only in Europe the switch of Settings is enough by itself.
+    let asks_anyway = consent && windows != Windows::ElevenInEurope && value(WEB_SEARCH, WEB_SEARCH_ON) == Some(0);
     let value = |key: &str, name: &str| if consent && name == WEB_SEARCH_ON { None } else { value(key, name) };
     let without_web = windows != Windows::Ten && without_web(value, &policy);
     let item = |switch: &Switch| {
@@ -384,7 +386,8 @@ fn items_by(
             None if switch.id == "highlights" && without_web => Some(NO_WEB),
             None => None,
         };
-        switch.item(kept, switch.on(windows, value), windows)
+        let on = switch.id == "web-results" && asks_anyway || switch.on(windows, value);
+        switch.item(kept, on, windows)
     };
     SWITCHES.iter().map(item).collect()
 }
@@ -619,6 +622,13 @@ mod tests {
             for consent in [None, Some(0)] {
                 assert!(!shown("web-results", consent).on(), "{windows:?}");
                 assert_eq!(written(false, consent), None);
+            }
+            // With all the other values at 0 as well.
+            for (consent, on) in [(Some(1), windows != Windows::ElevenInEurope), (Some(0), false), (None, false)] {
+                let all_off = |_: &str, value: &str| if value == CORTANA { consent } else { Some(0) };
+                let items = items_by(windows, all_off, |_, _| None);
+                let shown = items.iter().find(|item| item.id == "web-results").unwrap();
+                assert_eq!(shown.on(), on, "{windows:?} {consent:?}");
             }
         }
     }
