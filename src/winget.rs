@@ -5,9 +5,12 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
 use windows::Management::Deployment::{DeploymentOptions, PackageManager, PackageTypes};
-use windows::core::HSTRING;
+use windows::core::{HRESULT, HSTRING, Result as WindowsResult};
+use windows_sys::Win32::Foundation::ERROR_TIMEOUT;
 
 use crate::{applog, sandbox, store, system};
 
@@ -16,6 +19,9 @@ const APP_INSTALLER: &str = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe";
 
 /// App Installer in Microsoft Store, for a PC that doesn't have it, or has one from before winget.
 pub const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1";
+
+/// How long Windows gets to set App Installer up. It takes a second or two, but may have other apps to see to first.
+const TIMEOUT: Duration = Duration::from_mins(2);
 
 /// Microsoft's page about winget, which also says how to get it without the Store.
 const ABOUT: &str = "https://learn.microsoft.com/windows/package-manager/winget/";
@@ -65,7 +71,7 @@ pub fn missing() -> bool {
     system::winget().is_none()
 }
 
-/// Has Windows set winget up for this account, and waits until that is done.
+/// Has Windows set winget up for this account, and waits until that is done, though not forever.
 pub fn set_up() -> Result<(), Failure> {
     let registered = if sandbox::on() {
         // Long enough to see that the window says so meanwhile.
@@ -84,8 +90,8 @@ pub fn set_up() -> Result<(), Failure> {
     outcome(registered, missing(), brings_winget, store::missing)
 }
 
-/// What came of having Windows set App Installer up. Whether App Installer brings winget and whether there is a
-/// Microsoft Store are only looked up if they matter.
+/// What came of having Windows set App Installer up. If there is a winget by now, nothing else matters. Whether App
+/// Installer brings winget and whether there is a Microsoft Store are only looked up if they do.
 fn outcome(
     registered: Result<(), String>,
     missing: bool,
@@ -93,7 +99,7 @@ fn outcome(
     no_store: impl FnOnce() -> bool,
 ) -> Result<(), Failure> {
     let error = match registered {
-        Ok(()) if !missing => return Ok(()),
+        _ if !missing => return Ok(()),
         Ok(()) if brings_winget() => {
             return Err((Missing::SwitchedOff, "App Installer is set up, but there is no winget to run".to_owned()));
         }
@@ -135,7 +141,7 @@ fn names_winget(manifest: &str) -> bool {
     manifest.to_ascii_lowercase().contains("alias=\"winget.exe\"")
 }
 
-fn register() -> windows::core::Result<()> {
+fn register() -> WindowsResult<()> {
     let family = HSTRING::from(APP_INSTALLER);
     let operation = PackageManager::new()?.RegisterPackageByFamilyNameAndOptionalPackagesAsync(
         &family,
@@ -144,14 +150,42 @@ fn register() -> windows::core::Result<()> {
         None,
         None,
     )?;
-    let result = operation.join()?;
+    let (sender, done) = channel();
+    operation.when(move |result| {
+        let _ = sender.send(result);
+    })?;
+    let result = wait(&done, TIMEOUT)?;
     operation.ErrorCode()?.ok()?;
     result.ExtendedErrorCode()?.ok()
+}
+
+/// What Windows sends within the time. It isn't stopped after that: winget is as welcome a little later.
+fn wait<T>(done: &Receiver<WindowsResult<T>>, timeout: Duration) -> WindowsResult<T> {
+    done.recv_timeout(timeout).unwrap_or_else(|_| Err(HRESULT::from_win32(ERROR_TIMEOUT).into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_is_waited_for_but_not_forever() {
+        let (sender, done) = channel::<WindowsResult<u8>>();
+        let started = std::time::Instant::now();
+        let late = wait(&done, Duration::from_millis(20)).unwrap_err();
+        assert_eq!(late.code(), HRESULT::from_win32(ERROR_TIMEOUT));
+
+        let long = Duration::from_mins(1);
+        sender.send(Ok(1)).unwrap();
+        assert_eq!(wait(&done, long).unwrap(), 1);
+        let not_found = HRESULT(0x8007_3CF1_u32 as i32);
+        sender.send(Err(not_found.into())).unwrap();
+        assert_eq!(wait(&done, long).unwrap_err().code(), not_found);
+        // Windows letting go of it without a word ends the wait as well.
+        drop(sender);
+        assert!(wait(&done, long).is_err());
+        assert!(started.elapsed() < long);
+    }
 
     #[test]
     fn an_app_installer_from_before_winget_is_told_from_later_ones() {
@@ -165,6 +199,8 @@ mod tests {
         let failed = || Err("not found".to_owned());
         for (registered, missing, brings_winget, no_store, expected) in [
             (Ok(()), false, true, false, None),
+            // Windows set it up otherwise meanwhile, or just after the time was up.
+            (failed(), false, true, false, None),
             // The Store has nothing to do with it once an App Installer with winget is set up.
             (Ok(()), true, true, false, Some((Missing::SwitchedOff, "ms-settings:"))),
             (Ok(()), true, true, true, Some((Missing::SwitchedOff, "ms-settings:"))),
