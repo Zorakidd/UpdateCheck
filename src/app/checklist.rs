@@ -473,6 +473,7 @@ impl App {
         response.widget_info(|| {
             WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), done, ui::spoken(&step.title, &texts()))
         });
+        ui::keep_in_view(&response);
         if response.clicked() {
             self.actions.push(Action::Toggle(step.id.clone()));
         }

@@ -300,6 +300,7 @@ fn finish(response: Response, enabled: bool) -> Response {
 }
 
 fn paint_button(ui: &Ui, rect: Rect, response: &Response, text: &str, look: Look, enabled: bool) {
+    keep_in_view(response);
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -336,6 +337,14 @@ pub fn focus_ring(ui: &Ui, rect: Rect, response: &Response, radius: u8) {
             Stroke::new(2.0, p.text),
             StrokeKind::Outside,
         );
+    }
+}
+
+/// Scrolls to a control the keyboard has just moved to, as egui itself doesn't. A control under the pointer stays where
+/// it is.
+pub fn keep_in_view(response: &Response) {
+    if response.gained_focus() && !response.clicked() && !response.is_pointer_button_down_on() {
+        response.scroll_to_me(None);
     }
 }
 
@@ -420,6 +429,7 @@ fn paint_check_row(
     note: Option<Arc<egui::Galley>>,
 ) -> Response {
     let p = palette(ui.ctx());
+    keep_in_view(&response);
     if response.clicked() {
         *checked = !*checked;
     }
@@ -451,6 +461,7 @@ pub fn choice_row(ui: &mut Ui, id: Id, chosen: bool, text: &str, note: &str) -> 
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), chosen, spoken(text, note)));
+    keep_in_view(&response);
     if ui.is_rect_visible(rect) {
         let p = palette(ui.ctx());
         let hot = response.hovered() || response.is_pointer_button_down_on();
@@ -492,6 +503,7 @@ pub fn choice_row(ui: &mut Ui, id: Id, chosen: bool, text: &str, note: &str) -> 
 pub fn switch(ui: &mut Ui, on: bool, label: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), on, label));
+    keep_in_view(&response);
     if ui.is_rect_visible(rect) {
         let p = palette(ui.ctx());
         let t = ui.ctx().animate_bool_responsive(response.id, on);
@@ -529,6 +541,7 @@ pub fn segmented(ui: &mut Ui, id: Id, options: &[&str], picked: usize) -> Option
         left += width;
         let response = ui.interact(segment, id.with(index), Sense::click());
         response.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), index == picked, option));
+        keep_in_view(&response);
         let chosen = index == picked;
         if chosen {
             painter.rect_filled(segment, CornerRadius::same(6), p.selected);
@@ -578,13 +591,15 @@ pub fn progress(ui: &mut Ui, id: Id, fraction: f32, color: Color32) {
 /// A one-line text field with a hint while it is empty.
 pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
     let p = palette(ui.ctx());
-    ui.add(
+    let response = ui.add(
         egui::TextEdit::singleline(text)
             .hint_text(RichText::new(hint).color(p.muted))
             .font(regular(13.0))
             .margin(vec2(10.0, 8.0))
             .desired_width(f32::INFINITY),
-    )
+    );
+    keep_in_view(&response);
+    response
 }
 
 // --- Words for dates ----------------------------------------------------------------------------------------
@@ -621,6 +636,99 @@ mod tests {
 
     fn date(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    /// One frame of a window 200 high in which `draw` fills a scrolled page: where the page is, and where on it the
+    /// control with the focus.
+    fn page_frame(
+        ctx: &Context,
+        at: f64,
+        events: Vec<egui::Event>,
+        draw: &mut dyn FnMut(&mut Ui) -> Vec<Response>,
+    ) -> (Rect, Option<Rect>) {
+        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(460.0, 200.0));
+        let input = egui::RawInput { screen_rect: Some(window), time: Some(at), events, ..Default::default() };
+        let mut seen = (window, None);
+        let mut output = ctx.run_ui(input, |ui| {
+            let scrolled = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| draw(ui));
+            let focused = scrolled.inner.iter().find(|response| response.has_focus());
+            seen = (scrolled.inner_rect, focused.map(|response| response.rect));
+        });
+        output.textures_delta.clear();
+        seen
+    }
+
+    #[test]
+    fn the_page_follows_the_keyboard_to_every_control() {
+        let ctx = Context::default();
+        install(&ctx);
+        let (mut checked, mut typed) = (false, String::new());
+        // Every kind of control, each too far from the next for both to be in the window.
+        let mut draw = |ui: &mut Ui| {
+            let mut all = Vec::new();
+            all.push(button(ui, "Open", Look::Primary));
+            ui.add_space(300.0);
+            all.push(check_row(ui, &mut checked, "Check", "A note"));
+            ui.add_space(300.0);
+            let (row, beside) = check_row_with_button(ui, &mut checked, "App", "", Id::unique("app"), "Skip");
+            all.extend([row, beside]);
+            ui.add_space(300.0);
+            all.push(choice_row(ui, Id::unique("choice"), false, "Choice", ""));
+            ui.add_space(300.0);
+            all.push(switch(ui, true, "Switch"));
+            ui.add_space(300.0);
+            all.push(text_field(ui, &mut typed, "Name"));
+            ui.add_space(300.0);
+            let segments = Id::unique("segments");
+            segmented(ui, segments, &["One", "Two"], 0);
+            all.extend([0, 1].map(|index| ui.ctx().read_response(segments.with(index)).unwrap()));
+            ui.add_space(300.0);
+            all
+        };
+        let mut time = 0.0;
+        page_frame(&ctx, time, Vec::new(), &mut draw);
+        for modifiers in [vec![egui::Modifiers::NONE; 9], vec![egui::Modifiers::SHIFT; 8]].concat() {
+            let key = egui::Key::Tab;
+            let tab = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            time += 0.1;
+            page_frame(&ctx, time, vec![tab], &mut draw);
+            // As long as the page takes to scroll there.
+            for _ in 0..10 {
+                time += 0.1;
+                page_frame(&ctx, time, Vec::new(), &mut draw);
+            }
+            let (page, focused) = page_frame(&ctx, time, Vec::new(), &mut draw);
+            let focused = focused.expect("something has the focus");
+            assert!(page.contains_rect(focused), "{focused:?} in {page:?}");
+        }
+    }
+
+    #[test]
+    fn the_page_stays_under_a_click() {
+        let ctx = Context::default();
+        install(&ctx);
+        let mut typed = String::new();
+        // The field is cut off by the window's lower edge.
+        let mut draw = |ui: &mut Ui| {
+            ui.add_space(185.0);
+            let field = text_field(ui, &mut typed, "Name");
+            ui.add_space(300.0);
+            vec![field]
+        };
+        let pos = pos2(100.0, 195.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        page_frame(&ctx, 0.0, vec![egui::Event::PointerMoved(pos)], &mut draw);
+        page_frame(&ctx, 0.1, vec![button(true)], &mut draw);
+        let clicked = page_frame(&ctx, 0.2, vec![button(false)], &mut draw).1.expect("the field has the focus");
+        assert!(clicked.bottom() > 200.0, "{clicked:?}");
+        for at in [0.3, 0.6, 0.9] {
+            assert_eq!(page_frame(&ctx, at, Vec::new(), &mut draw).1, Some(clicked));
+        }
     }
 
     #[test]

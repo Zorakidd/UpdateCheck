@@ -472,6 +472,7 @@ fn drive_row(ui: &mut Ui, disk: &Disk, chosen: bool) -> Response {
     response.widget_info(|| {
         WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), chosen, ui::spoken(&name, line.text()))
     });
+    ui::keep_in_view(&response);
     let fill = if chosen { p.accent_soft } else { p.card };
     let edge = if chosen {
         Stroke::new(2.0, p.accent)

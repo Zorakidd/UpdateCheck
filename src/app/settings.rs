@@ -201,24 +201,7 @@ impl App {
             ui.add_space(14.0);
             let mut weekday = settings.weekday % 7;
             let mut hour = settings.hour % 24;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Day").font(ui::regular(13.0)).color(p.muted));
-                ComboBox::from_id_salt("weekday")
-                    .width(140.0)
-                    .selected_text(state::WEEKDAYS[weekday as usize])
-                    .show_ui(ui, |ui| {
-                        for (index, name) in state::WEEKDAYS.iter().enumerate() {
-                            ui.selectable_value(&mut weekday, index as u32, *name);
-                        }
-                    });
-                ui.add_space(16.0);
-                ui.label(RichText::new("Time").font(ui::regular(13.0)).color(p.muted));
-                ComboBox::from_id_salt("hour").width(90.0).selected_text(format!("{hour:02}:00")).show_ui(ui, |ui| {
-                    for option in 0..24 {
-                        ui.selectable_value(&mut hour, option, format!("{option:02}:00"));
-                    }
-                });
-            });
+            schedule(ui, &mut weekday, &mut hour);
             if (weekday, hour) != (settings.weekday % 7, settings.hour % 24) {
                 self.actions.push(Action::Schedule { weekday, hour });
             }
@@ -542,6 +525,30 @@ impl App {
     }
 }
 
+/// The day and the time of the reminder, each to pick from a list.
+fn schedule(ui: &mut Ui, weekday: &mut u32, hour: &mut u32) {
+    let p = ui::palette(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Day").font(ui::regular(13.0)).color(p.muted));
+        let picked = state::WEEKDAYS[*weekday as usize];
+        let days = ComboBox::from_id_salt("weekday").width(140.0).selected_text(picked).show_ui(ui, |ui| {
+            for (index, name) in state::WEEKDAYS.iter().enumerate() {
+                ui::keep_in_view(&ui.selectable_value(weekday, index as u32, *name));
+            }
+        });
+        ui::keep_in_view(&days.response);
+        ui.add_space(16.0);
+        ui.label(RichText::new("Time").font(ui::regular(13.0)).color(p.muted));
+        let picked = format!("{hour:02}:00");
+        let hours = ComboBox::from_id_salt("hour").width(90.0).selected_text(picked).show_ui(ui, |ui| {
+            for option in 0..24 {
+                ui::keep_in_view(&ui.selectable_value(hour, option, format!("{option:02}:00")));
+            }
+        });
+        ui::keep_in_view(&hours.response);
+    });
+}
+
 /// What came of a tool, under its row.
 fn result_line(ui: &mut Ui, text: Option<&str>) {
     if let Some(text) = text {
@@ -555,6 +562,37 @@ fn result_line(ui: &mut Ui, text: Option<&str>) {
 mod tests {
     use super::*;
     use crate::state::tests::temp_dir;
+
+    #[test]
+    fn the_list_of_hours_follows_the_keyboard() {
+        let ctx = egui::Context::default();
+        ui::install(&ctx);
+        let mut time = 0.0;
+        let mut frame = |key: Option<Key>| {
+            let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(460.0, 520.0));
+            let press = |key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let events = key.into_iter().map(press).collect();
+            let input = egui::RawInput { screen_rect: Some(window), time: Some(time), events, ..Default::default() };
+            time += 0.1;
+            let mut output = ctx.run_ui(input, |ui| schedule(ui, &mut 0, &mut 9));
+            output.textures_delta.clear();
+        };
+        frame(None);
+        // To the time, then its list opened and gone through.
+        for key in [&[Key::Tab, Key::Tab, Key::Space][..], &[Key::Tab; 24]].concat() {
+            frame(Some(key));
+            (0..10).for_each(|_| frame(None));
+            let focused = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)).unwrap();
+            assert_eq!(focused.interact_rect, focused.rect, "cut off");
+        }
+        assert!(egui::Popup::is_any_open(&ctx));
+    }
 
     #[test]
     fn a_step_says_what_it_opens() {
