@@ -1270,6 +1270,9 @@ impl App {
     fn go_back(&mut self) {
         match self.page {
             Page::Usb | Page::Changes => self.show_page(Page::Settings),
+            // Set up may just have been turned off there. The tab changes only now, as the page's controls and with
+            // them the keyboard go by it.
+            Page::Settings if !self.tabs().contains(&self.tab) => self.show_tab(Tab::Checklist),
             Page::Settings | Page::Devices | Page::Tidy(_) => self.show_tab(self.tab),
             Page::Main => {}
         }
@@ -1436,9 +1439,6 @@ impl App {
             }
             Action::ShowSetupTab(on) => {
                 self.state.settings.setup_tab = on;
-                if !on && self.tab == Tab::Setup {
-                    self.tab = Tab::Checklist;
-                }
                 self.save();
             }
             Action::MoveStep { from, to } => {
