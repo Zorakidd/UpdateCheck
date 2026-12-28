@@ -315,7 +315,11 @@ fn wrong(topic: &Topic, below: impl Fn(&str) -> Vec<String>, read: impl Fn(&Plac
 }
 
 /// The topics with something wrong on this PC, without what was set back already and only waits for a restart.
+/// None on a server: a new Windows Server has 1 for the timer, and what else is its own isn't known.
 fn wrong_here() -> Vec<(&'static Topic, Vec<Wrong>)> {
+    if system::is_server() {
+        return Vec::new();
+    }
     let waiting: Vec<Place> = changes::journal()
         .list()
         .unwrap_or_default()

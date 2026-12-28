@@ -134,10 +134,10 @@ pub fn ended(today: NaiveDate) -> Option<Ended> {
         let (edition, build, update) = (parts.next()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
         return judge(edition, build, update, today);
     }
-    let text = |name| system::reg_string(Hive::LocalMachine, WINDOWS, name);
-    if text("InstallationType").is_some_and(|kind| kind != "Client") {
+    if system::is_server() {
         return None;
     }
+    let text = |name| system::reg_string(Hive::LocalMachine, WINDOWS, name);
     let update = system::reg_dword(Hive::LocalMachine, WINDOWS, "UBR").unwrap_or(0);
     judge(&text("EditionID")?, text("CurrentBuild")?.parse().ok()?, update, today)
 }

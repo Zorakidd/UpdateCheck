@@ -6,7 +6,8 @@ something was found, changes nothing by itself, and Settings > Changes puts the 
 `src/tweaks.rs`.
 
 Only settings are here whose own value is certain and that Windows still reads: the name of each was found in the part of
-Windows 11 that uses it.
+Windows 11 that uses it. On Windows Server the app doesn't look: a new one has some of these values set, such as 1 for
+`GlobalTimerResolutionRequests`.
 
 | Setting | Goes back to | Why |
 |---|---|---|

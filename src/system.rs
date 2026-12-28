@@ -197,6 +197,12 @@ pub fn windows_build() -> Option<u32> {
         .ok()
 }
 
+/// Whether this is a Windows for servers, which ships with other values than the one for PCs.
+pub fn is_server() -> bool {
+    let here = || reg_string(Hive::LocalMachine, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "InstallationType");
+    crate::sandbox::pretended("windows kind").or_else(here).is_some_and(|kind| kind != "Client")
+}
+
 /// The memory Windows can use, in bytes. A little less than what is built in.
 pub fn usable_memory() -> Option<u64> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
