@@ -16,13 +16,18 @@ use windows::core::{Error, HRESULT, HSTRING, Result as WindowsResult};
 use windows_sys::Win32::Foundation::ERROR_TIMEOUT;
 
 use crate::app_installer::{self, End, Item, Look, Progress};
-use crate::{applog, sandbox, store, system, update_services};
+use crate::store::{self, Edition};
+use crate::{applog, sandbox, system, update_services};
 
 /// App Installer's package family, the same on every PC.
 pub const APP_INSTALLER: &str = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe";
 
 /// App Installer in Microsoft Store, for a PC that doesn't have it, or has one from before winget.
-pub const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1";
+const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1";
+
+/// The page for updates in Microsoft Store. The old Store shows only here that it has to update itself; its page about
+/// an app says that the browser is out of date. Once it has, App Installer can be updated on the same page.
+const STORE_UPDATES: &str = "ms-windows-store://downloadsandupdates";
 
 /// How long Windows gets to set App Installer up. It takes a second or two, but may have other apps to see to first.
 const TIMEOUT: Duration = Duration::from_mins(2);
@@ -59,6 +64,8 @@ const OFFLINE: &str = "offline";
 pub enum Missing {
     /// Windows couldn't, or App Installer is from before winget, and there is no Microsoft Store to get it from.
     NoStore,
+    /// The same, but there is a Microsoft Store, though an old one that has to update itself first.
+    OldStore,
     /// Windows couldn't, or App Installer is from before winget.
     NotSetUp,
     /// Windows did, yet there is none to run: it may be switched off under App execution aliases.
@@ -73,6 +80,7 @@ impl Missing {
     pub fn ways_on(self) -> &'static [&'static str] {
         match self {
             Missing::NoStore => &[ABOUT],
+            Missing::OldStore => &[STORE_UPDATES, ABOUT],
             Missing::NotSetUp => &[STORE_PAGE, ABOUT],
             Missing::SwitchedOff => &[APPS_IN_SETTINGS, ABOUT],
         }
@@ -104,16 +112,16 @@ pub fn set_up() -> Result<(), Failure> {
     } else {
         register().map_err(|error| said(&error))
     };
-    outcome(registered, missing(), brings_winget, store::missing)
+    outcome(registered, missing(), brings_winget, store::edition)
 }
 
 /// What came of having Windows set App Installer up. If there is a winget by now, nothing else matters. Whether App
-/// Installer brings winget and whether there is a Microsoft Store are only looked up if they do.
+/// Installer brings winget and which Microsoft Store there is are only looked up if they do.
 fn outcome(
     registered: Result<(), String>,
     missing: bool,
     brings_winget: impl FnOnce() -> bool,
-    no_store: impl FnOnce() -> bool,
+    store: impl FnOnce() -> Edition,
 ) -> Result<(), Failure> {
     let error = match registered {
         _ if !missing => return Ok(()),
@@ -123,7 +131,12 @@ fn outcome(
         Ok(()) => "App Installer is set up, but is from before winget".to_owned(),
         Err(error) => error,
     };
-    Err((if no_store() { Missing::NoStore } else { Missing::NotSetUp }, error))
+    let missing = match store() {
+        Edition::Missing => Missing::NoStore,
+        Edition::Old => Missing::OldStore,
+        Edition::Current => Missing::NotSetUp,
+    };
+    Err((missing, error))
 }
 
 /// Whether the App Installer set up for this account comes with winget, which the first ones didn't. Where that can't
@@ -369,21 +382,24 @@ mod tests {
 
     #[test]
     fn what_is_in_the_way_decides_where_to_go_on() {
+        use Edition::{Current, Old};
         let failed = || Err("not found".to_owned());
-        for (registered, missing, brings_winget, no_store, expected) in [
-            (Ok(()), false, true, false, None),
+        for (registered, missing, brings_winget, store, expected) in [
+            (Ok(()), false, true, Current, None),
             // Windows set it up otherwise meanwhile, or just after the time was up.
-            (failed(), false, true, false, None),
+            (failed(), false, true, Current, None),
             // The Store has nothing to do with it once an App Installer with winget is set up.
-            (Ok(()), true, true, false, Some((Missing::SwitchedOff, "ms-settings:"))),
-            (Ok(()), true, true, true, Some((Missing::SwitchedOff, "ms-settings:"))),
+            (Ok(()), true, true, Current, Some((Missing::SwitchedOff, "ms-settings:"))),
+            (Ok(()), true, true, Edition::Missing, Some((Missing::SwitchedOff, "ms-settings:"))),
             // One from before winget has to be updated.
-            (Ok(()), true, false, false, Some((Missing::NotSetUp, "ms-windows-store:"))),
-            (Ok(()), true, false, true, Some((Missing::NoStore, "https://learn.microsoft.com/"))),
-            (failed(), true, true, false, Some((Missing::NotSetUp, "ms-windows-store:"))),
-            (failed(), true, true, true, Some((Missing::NoStore, "https://learn.microsoft.com/"))),
+            (Ok(()), true, false, Current, Some((Missing::NotSetUp, "ms-windows-store://pdp"))),
+            (Ok(()), true, false, Old, Some((Missing::OldStore, "ms-windows-store://downloadsandupdates"))),
+            (Ok(()), true, false, Edition::Missing, Some((Missing::NoStore, "https://learn.microsoft.com/"))),
+            (failed(), true, true, Current, Some((Missing::NotSetUp, "ms-windows-store://pdp"))),
+            (failed(), true, true, Old, Some((Missing::OldStore, "ms-windows-store://downloadsandupdates"))),
+            (failed(), true, true, Edition::Missing, Some((Missing::NoStore, "https://learn.microsoft.com/"))),
         ] {
-            let why = outcome(registered, missing, || brings_winget, || no_store).err().map(|(why, _)| why);
+            let why = outcome(registered, missing, || brings_winget, || store).err().map(|(why, _)| why);
             assert_eq!(why, expected.map(|(why, _)| why));
             if let Some((why, first)) = expected {
                 assert!(why.ways_on()[0].starts_with(first), "{why:?}");

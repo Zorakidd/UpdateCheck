@@ -15,17 +15,40 @@ use crate::{applog, sandbox};
 
 const FAMILY: &str = "Microsoft.WindowsStore_8wekyb3d8bbwe";
 
-/// Whether this account has no Microsoft Store, for sure: where Windows can't say, it is taken to be there. A sandbox
-/// can pretend that "store" is "missing". Asks Windows, so not for the window's thread.
-pub fn missing() -> bool {
-    if sandbox::pretended("store").is_some_and(|text| text == "missing") {
-        return true;
+/// The first version, by its first number, of the Store that Windows 11 came with and Windows 10 gets as an update.
+const CURRENT: u16 = 22000;
+
+/// Which Microsoft Store an account has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edition {
+    Missing,
+    /// The one Windows 10 comes with. It has to update itself before it shows any app.
+    Old,
+    Current,
+}
+
+/// Which one this account has. It is only `Missing` for sure: where Windows can't say, it is taken to be there. A
+/// sandbox can pretend that "store" is "missing" or "old". Asks Windows, so not for the window's thread.
+pub fn edition() -> Edition {
+    match sandbox::pretended("store").as_deref() {
+        Some("missing") => return Edition::Missing,
+        Some("old") => return Edition::Old,
+        _ => {}
     }
-    let installed = installed().unwrap_or_else(|error| {
-        applog::warning("store", format!("Couldn't find out whether there is a Microsoft Store: {error}"));
-        true
-    });
-    !installed
+    match version() {
+        Ok(None) => Edition::Missing,
+        Ok(Some(..CURRENT)) => Edition::Old,
+        Ok(Some(_)) => Edition::Current,
+        Err(error) => {
+            applog::warning("store", format!("Couldn't find out whether there is a Microsoft Store: {error}"));
+            Edition::Current
+        }
+    }
+}
+
+/// Whether this account has no Microsoft Store, as `edition` finds it.
+pub fn missing() -> bool {
+    edition() == Edition::Missing
 }
 
 /// Whether a step's action opens a page of the Microsoft Store.
@@ -33,13 +56,14 @@ pub fn opened_by(action: &str) -> bool {
     action.trim().trim_matches('"').to_ascii_lowercase().starts_with("ms-windows-store:")
 }
 
-fn installed() -> windows::core::Result<bool> {
+/// The first number of the version of the Store this account has, None without one.
+fn version() -> windows::core::Result<Option<u16>> {
     let packages = PackageManager::new()?.FindPackagesByUserSecurityIdPackageFamilyNameWithPackageTypes(
         &HSTRING::new(),
         &HSTRING::from(FAMILY),
         PackageTypes::Main,
     )?;
-    Ok(packages.into_iter().next().is_some())
+    packages.into_iter().next().map(|package| Ok(package.Id()?.Version()?.Major)).transpose()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,7 +197,7 @@ mod tests {
     #[ignore]
     fn look_at_this_pcs_store() {
         let started = std::time::Instant::now();
-        println!("missing {:?} in {:?}", missing(), started.elapsed());
+        println!("{:?}, version {:?} in {:?}", edition(), version(), started.elapsed());
         for setting in Setting::ALL {
             let started = std::time::Instant::now();
             println!("{} {:?} in {:?}", setting.name(), read(setting), started.elapsed());

@@ -2233,7 +2233,7 @@ fn ways_to_winget(
     if let Some(winget::Trouble::Other(_)) = trouble {
         ways.extend(missing.ways_on().iter().map(|&target| {
             // Short, so all four fit beside each other.
-            let label = if target == winget::STORE_PAGE { "Open Store" } else { "Microsoft's page" };
+            let label = if store::opened_by(target) { "Open Store" } else { "Microsoft's page" };
             (label, Look::Quiet, WayToWinget::Open(target))
         }));
     }
@@ -2257,11 +2257,19 @@ fn about_getting_winget(missing: winget::Missing, trouble: Option<&winget::Troub
             update_services::said(off)
         ),
         Some(winget::Trouble::Other(reason)) => {
-            let else_from = if missing.ways_on().contains(&winget::STORE_PAGE) {
-                "You can also get App Installer in Microsoft Store yourself. If the Store is blocked, Microsoft's page \
-                 about winget says how else to get it."
-            } else {
-                "Microsoft's page about winget says how else to get it."
+            let else_from = match missing {
+                winget::Missing::NotSetUp => {
+                    "You can also get App Installer in Microsoft Store yourself. If the Store is blocked, Microsoft's \
+                     page about winget says how else to get it."
+                }
+                winget::Missing::OldStore => {
+                    "You can also get App Installer in Microsoft Store yourself. The Store has to update itself first. \
+                     Once it has, open it again and choose Check for updates. If it is blocked, Microsoft's page about \
+                     winget says how else to get App Installer."
+                }
+                winget::Missing::NoStore | winget::Missing::SwitchedOff => {
+                    "Microsoft's page about winget says how else to get it."
+                }
             };
             format!("{reason}\n\n{else_from}")
         }
@@ -3174,7 +3182,7 @@ mod tests {
 
     #[test]
     fn a_missing_winget_has_a_way_on_whatever_is_in_the_way() {
-        use winget::Missing::{NoStore, NotSetUp, SwitchedOff};
+        use winget::Missing::{NoStore, NotSetUp, OldStore, SwitchedOff};
         use winget::Trouble::{Offline, Other, UpdatesOff};
         let get = |missing, trouble| Dialog::GetWinget { missing, trouble, then: AfterWinget::Install };
         let other = || Some(Other("Windows couldn't get App Installer. Access is denied. (error 0x80070005)".into()));
@@ -3188,6 +3196,7 @@ mod tests {
             (get(NotSetUp, Some(UpdatesOff(vec!["BITS"]))), vec!["Close"], "part of Windows Update is turned off"),
             (get(NoStore, other()), vec!["Try again", page, "Close"], "0x80070005"),
             (get(NotSetUp, other()), vec!["Try again", "Open Store", page, "Close"], "0x80070005"),
+            (get(OldStore, other()), vec!["Try again", "Open Store", page, "Close"], "update itself first"),
             (Dialog::WingetSwitchedOff, vec!["Open Settings", "Open Microsoft's page", "Close"], "aliases"),
         ] {
             let text = dialog_text(&dialog, &state::Settings::default());
@@ -3215,7 +3224,7 @@ mod tests {
             ways_to_winget(missing, other().as_ref()).into_iter().map(|(.., way)| way).collect()
         };
         let ways = |missing: winget::Missing| missing.ways_on().iter().map(|&target| WayToWinget::Open(target));
-        for missing in [NoStore, NotSetUp] {
+        for missing in [NoStore, OldStore, NotSetUp] {
             let all: Vec<WayToWinget> =
                 [WayToWinget::Get].into_iter().chain(ways(missing)).chain([WayToWinget::Close]).collect();
             assert_eq!(opened(missing), all);
