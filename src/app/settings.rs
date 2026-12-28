@@ -341,6 +341,8 @@ impl App {
             ui::text(ui, hint, ui::regular(12.0), p.muted);
             let enter = ui.input(|input| input.key_pressed(Key::Enter));
             add = enter && [&title, &detail, &action].iter().any(|field| field.lost_focus());
+            // Enter takes the keyboard off its field, and the next step may be typed right away.
+            page.focus_title = add;
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 add |= ui::button(ui, "Add step", Look::Primary).clicked();
@@ -529,6 +531,13 @@ impl App {
 /// The room it takes to have the reminder's day and time side by side.
 const SIDE_BY_SIDE: f32 = 330.0;
 
+/// Puts the keyboard back on a list that Escape closes. egui would leave it nowhere, and Tab start over at the top.
+fn keep_the_keyboard(ui: &Ui, list: &egui::InnerResponse<Option<()>>) {
+    if list.inner.is_some() && ui.input(|input| input.key_pressed(Key::Escape)) {
+        list.response.request_focus();
+    }
+}
+
 /// The day and the time of the reminder, each to pick from a list, one below the other on a narrow page.
 fn schedule(ui: &mut Ui, weekday: &mut u32, hour: &mut u32) {
     let muted = ui::palette(ui.ctx()).muted;
@@ -541,6 +550,7 @@ fn schedule(ui: &mut Ui, weekday: &mut u32, hour: &mut u32) {
                 ui::keep_in_view(&ui.selectable_value(weekday, index as u32, *name));
             }
         });
+        keep_the_keyboard(ui, &days);
         ui::keep_in_view(&days.response.labelled_by(label));
     };
     let mut time = |ui: &mut Ui| {
@@ -551,6 +561,7 @@ fn schedule(ui: &mut Ui, weekday: &mut u32, hour: &mut u32) {
                 ui::keep_in_view(&ui.selectable_value(hour, option, format!("{option:02}:00")));
             }
         });
+        keep_the_keyboard(ui, &hours);
         ui::keep_in_view(&hours.response.labelled_by(label));
     };
     if ui.available_width() < SIDE_BY_SIDE {
@@ -598,16 +609,27 @@ mod tests {
             time += 0.1;
             let mut output = ctx.run_ui(input, |ui| schedule(ui, &mut 0, &mut 9));
             output.textures_delta.clear();
+            ctx.memory(|memory| memory.focused())
         };
         frame(None);
+        frame(Some(Key::Tab));
+        let hours = frame(Some(Key::Tab));
+        frame(Some(Key::Escape));
         // To the time, then its list opened and gone through.
         for key in [&[Key::Tab, Key::Tab, Key::Space][..], &[Key::Tab; 24]].concat() {
             frame(Some(key));
-            (0..10).for_each(|_| frame(None));
+            for _ in 0..10 {
+                frame(None);
+            }
             let focused = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)).unwrap();
             assert_eq!(focused.interact_rect, focused.rect, "cut off");
         }
         assert!(egui::Popup::is_any_open(&ctx));
+        // Closed without picking anything, the list still has the keyboard.
+        frame(Some(Key::Escape));
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(hours.is_some());
+        assert_eq!([frame(None), frame(None)], [hours; 2]);
     }
 
     #[test]
