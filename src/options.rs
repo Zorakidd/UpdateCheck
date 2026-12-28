@@ -68,6 +68,11 @@ const WEB_POLICY: &str = "ConnectedSearchUseWeb";
 const USER_POLICIES: [&str; 2] = ["RestrictImplicitTextCollection", "RestrictImplicitInkCollection"];
 const FEEDBACK_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\DataCollection";
 
+/// What web results cost on Windows 11 besides, as long as they are off.
+const MANAGED: &str = "Until you turn this back on, Settings says under Privacy & security > Search that some \
+                       settings are managed by your organization, even if you have none, and keeps Search highlights \
+                       off.";
+
 /// What is said beside a switch a policy sets. The PC needn't be an organization's: some guides set policies too.
 const KEPT_OFF: &str = "A policy on this PC keeps this off.";
 pub const KEPT_ON: &str = "A policy on this PC keeps this on.";
@@ -150,11 +155,12 @@ const SWITCHES: [Switch; 6] = [
                sign in again.",
         place: "Privacy & security > Search",
         values: &[
-            // The switch Settings has since build 26300.8697, and the one it has in the European Economic Area.
+            // The switch Settings has been getting since the summer of 2026, a few PCs at a time, and the one it has in
+            // the European Economic Area. Where Settings has neither, search doesn't go by them.
             value(SEARCH, "IsWebSuggestionsEnabled", 0, Some(1)),
             value(SEARCH, "IsGlobalWebSearchProviderToggleEnabled", 0, Some(1)),
-            // What search goes by where Settings has neither, as on Windows 10.
-            value(r"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", 0, Some(1)),
+            // What search goes by there. It is no policy, but on Windows 11 Settings takes a 0 for one.
+            value(r"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", 0, None),
         ],
         policy: &[value(SEARCH_POLICY, WEB_POLICY, 0, Some(1))],
         decides: Decides::Any,
@@ -212,10 +218,10 @@ impl Switch {
 
     fn item(&self, windows_10: bool) -> Item {
         let read = |key: &str, value: &str| setting(key, |hive| system::reg_dword(hive, key, value));
-        self.shown(self.kept(read_policy), self.on(windows_10, read))
+        self.shown(self.kept(read_policy), self.on(windows_10, read), windows_10)
     }
 
-    fn shown(&self, kept: Option<bool>, on: bool) -> Item {
+    fn shown(&self, kept: Option<bool>, on: bool, windows_10: bool) -> Item {
         let (control, fact) = match kept {
             Some(on) => (Control::Fixed, if on { KEPT_ON } else { KEPT_OFF }),
             None => (Control::Switch(on), ""),
@@ -228,13 +234,14 @@ impl Switch {
             fact: fact.to_owned(),
             group: match self.id {
                 "speech" => Group::Choice,
+                "web-results" if !windows_10 => Group::Choice,
                 "launches" => Group::Keep,
                 _ => Group::Off,
             },
             preview: Preview {
                 happens: self.happens.to_owned(),
                 gain: self.gain.to_owned(),
-                cost: self.cost.to_owned(),
+                cost: self.cost(windows_10),
                 back: "The same switch here, or Undo under Settings > Changes. Nothing is deleted from your files."
                     .to_owned(),
                 on: "Windows does this again.".to_owned(),
@@ -244,11 +251,19 @@ impl Switch {
         }
     }
 
+    fn cost(&self, windows_10: bool) -> String {
+        match self.id {
+            "web-results" if !windows_10 => format!("{} {MANAGED}", self.cost),
+            _ => self.cost.to_owned(),
+        }
+    }
+
     /// Where to find it in Windows. Settings calls the group Privacy on Windows 10, and has none of the two for search.
     fn found_at(&self, windows_10: bool) -> String {
         match self.id {
             "highlights" if windows_10 => "Right-click the taskbar to find it under Search.".to_owned(),
             "web-results" if windows_10 => "Windows 10 has no switch of its own for it.".to_owned(),
+            "web-results" => "Not every Windows 11 has a switch of its own for it yet.".to_owned(),
             // Windows 11 has given the page another name.
             "launches" if windows_10 => "In Settings it is under Privacy > General.".to_owned(),
             _ if windows_10 => {
@@ -404,15 +419,28 @@ mod tests {
                 "In Settings it is under Privacy > Speech.",
             ]
         );
-        let pages = [
-            "Inking & typing personalization",
-            "Recommendations & offers",
-            "Diagnostics & feedback",
-            "Search",
-            "Search",
-            "Speech",
-        ];
-        assert_eq!(found_at(false), pages.map(|page| format!("In Settings it is under Privacy & security > {page}.")));
+        assert_eq!(
+            found_at(false),
+            [
+                "In Settings it is under Privacy & security > Inking & typing personalization.",
+                "In Settings it is under Privacy & security > Recommendations & offers.",
+                "In Settings it is under Privacy & security > Diagnostics & feedback.",
+                "In Settings it is under Privacy & security > Search.",
+                "Not every Windows 11 has a switch of its own for it yet.",
+                "In Settings it is under Privacy & security > Speech.",
+            ]
+        );
+    }
+
+    #[test]
+    fn web_results_lock_a_page_of_settings_only_on_windows_11() {
+        let web = SWITCHES.iter().find(|switch| switch.id == "web-results").unwrap();
+        let [ten, eleven] = [true, false].map(|windows_10| web.shown(None, true, windows_10));
+        assert!(ten.recommended() && !ten.preview.cost.contains("your organization"));
+        assert!(!eleven.recommended() && eleven.preview.cost.contains("your organization"));
+        // Back on, nothing is left of the value that locks it.
+        let bing = web.sets(true, false).into_iter().find(|set| set.value == "BingSearchEnabled").unwrap();
+        assert_eq!(bing.to, None);
     }
 
     #[test]
@@ -485,7 +513,7 @@ mod tests {
 
     #[test]
     fn what_a_policy_keeps_has_no_switch() {
-        let shown = |kept| SWITCHES[3].shown(kept, true);
+        let shown = |kept| SWITCHES[3].shown(kept, true, false);
         let item = shown(Some(false));
         assert!(item.control == Control::Fixed && !item.on() && !item.recommended());
         assert_eq!(item.fact, KEPT_OFF);
