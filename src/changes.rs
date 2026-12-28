@@ -506,20 +506,20 @@ impl Journal {
     }
 
     /// Cuts a change that only half worked down to what it did, with the title and detail `says` has for that. One
-    /// that did nothing is taken off the list. Returns whether any of it is left.
-    pub fn keep_what_changed(&self, id: u64, steps: &[Step], says: impl Fn(&[Step]) -> (String, String)) -> bool {
+    /// that did nothing is taken off the list. Returns the steps that are left.
+    pub fn keep_what_changed(&self, id: u64, steps: &[Step], says: impl Fn(&[Step]) -> (String, String)) -> Vec<Step> {
         let changed = what_changed(steps);
         if changed.is_empty() {
             self.forget(id);
-            return false;
+            return changed;
         }
         self.update(|changes| {
             if let Some(change) = changes.iter_mut().find(|change| change.id == id) {
                 (change.title, change.detail) = says(&changed);
-                change.steps = changed;
+                change.steps.clone_from(&changed);
             }
         });
-        true
+        changed
     }
 
     /// Takes a change off the list that wasn't made after all.
@@ -627,10 +627,11 @@ impl Journal {
         }
         // Some don't show before a restart, so what is there now doesn't tell that these weren't made.
         steps.retain(|step| !refused.contains(step));
-        if !self.keep_what_changed(id, &steps, says) {
+        let made = self.keep_what_changed(id, &steps, says);
+        if made.is_empty() {
             return Err(error);
         }
-        let notes = notes(steps.iter()).iter().map(|note| format!(" {note}")).collect::<String>();
+        let notes = notes(made.iter()).iter().map(|note| format!(" {note}")).collect::<String>();
         Err(format!("{error} What did change is under Settings > Changes, where you can undo it.{notes}"))
     }
 
@@ -1037,7 +1038,10 @@ mod tests {
         // Whether this one was made can't be told, unlike a service that isn't there.
         let unplugged = Step::RefreshRate { display: "No such monitor".to_owned(), before: 60, after: 144 };
         let gone = Step::Service { name: "NoSuchService".to_owned(), before: Start::Manual, after: Start::Disabled };
-        assert_eq!(what_changed(&[unplugged.clone(), gone]), [unplugged]);
+        let id = journal.begin("Test", "", vec![unplugged.clone(), gone.clone()], None).unwrap();
+        let left = journal.keep_what_changed(id, &[unplugged.clone(), gone], says);
+        assert_eq!(left, std::slice::from_ref(&unplugged));
+        assert_eq!(journal.list().unwrap()[0].steps, [unplugged]);
     }
 
     #[test]
