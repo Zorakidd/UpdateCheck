@@ -911,7 +911,9 @@ impl App {
         }
         if self.new_week_if_due() {
             self.save();
+            self.settings.update_wanted = true;
         }
+        self.look_for_update_in_new_week();
         // A count that couldn't be looked up, as at sign-in before the PC is online, is tried again by itself,
         // also while the window keeps the focus.
         let ids = self.wanted();

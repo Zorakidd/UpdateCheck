@@ -19,6 +19,8 @@ pub(super) struct SettingsPage {
     update: Option<Task<updater::Outcome>>,
     /// What the last look for an update found, and whether it installed one.
     update_text: Option<(String, bool)>,
+    /// A new week began in the open window, and a newer version hasn't been looked for since.
+    pub(super) update_wanted: bool,
     files: Option<Task<Result<bool, String>>>,
     files_text: Option<String>,
     repair: Option<Task<Result<bool, String>>>,
@@ -37,6 +39,7 @@ impl SettingsPage {
             focus_title: false,
             update: None,
             update_text: None,
+            update_wanted: false,
             files: None,
             files_text: None,
             repair: None,
@@ -76,7 +79,27 @@ fn started_text(result: Option<Result<bool, String>>) -> Result<String, String> 
     }
 }
 
+/// Whether to look for a newer version now that one is `wanted` since the new week began. During a full-screen game
+/// nothing is downloaded, and it stays wanted until that is over. `due` is asked last, as it notes the try.
+fn looks_now(wanted: &mut bool, possible: bool, busy: impl FnOnce() -> bool, due: impl FnOnce() -> bool) -> bool {
+    if *wanted && possible && busy() {
+        return false;
+    }
+    std::mem::take(wanted) && possible && due()
+}
+
 impl App {
+    /// Looks for a newer version once a week while the window stays open, as only a start looks otherwise.
+    pub(super) fn look_for_update_in_new_week(&mut self) {
+        let installed = matches!(self.settings.update_text, Some((_, true)));
+        let possible =
+            system::is_release() && self.registry.self_update_allowed && self.settings.update.is_none() && !installed;
+        let due = || self.path.parent().is_some_and(|data_dir| updater::due(data_dir, &state::local_now()));
+        if looks_now(&mut self.settings.update_wanted, possible, system::user_is_busy, due) {
+            self.look_for_update();
+        }
+    }
+
     /// Looks for a newer version of the app and installs it, which Settings then says. The next start uses it, or
     /// "Restart now" there.
     pub(super) fn look_for_update(&mut self) {
@@ -365,7 +388,7 @@ impl App {
             } else if !self.registry.self_update_allowed {
                 ("Your organization keeps this app up to date.", false)
             } else {
-                ("Looks for a new version once a day, when it starts.", true)
+                ("Looks for a new version once a day when it starts, and once a week while it stays open.", true)
             };
             let label = if checking { "Checking\u{2026}" } else { "Check now" };
             check = super::button_row(
@@ -518,6 +541,7 @@ fn result_line(ui: &mut Ui, text: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::tests::temp_dir;
 
     #[test]
     fn a_step_says_what_it_opens() {
@@ -532,5 +556,43 @@ mod tests {
         assert_eq!(started_text(Some(Ok(false))).unwrap(), "Nothing started: Windows didn't get administrator rights.");
         assert_eq!(started_text(Some(Err("No cmd.exe".to_owned()))).unwrap_err(), "No cmd.exe");
         assert!(started_text(None).is_ok());
+    }
+
+    #[test]
+    fn in_a_new_week_a_newer_version_is_looked_for_once() {
+        // Wanted, possible, busy and due, then whether it looks, whether it is still wanted, and whether it asked
+        // when the last look was.
+        for (case, expected) in [
+            ((true, true, false, true), (true, false, true)),
+            ((true, true, false, false), (false, false, true)),
+            ((true, true, true, true), (false, true, false)),
+            ((true, false, false, true), (false, false, false)),
+            ((true, false, true, true), (false, false, false)),
+            ((false, true, false, true), (false, false, false)),
+        ] {
+            let (mut wanted, possible, busy, due) = case;
+            let mut asked = false;
+            let looks = looks_now(
+                &mut wanted,
+                possible,
+                || busy,
+                || {
+                    asked = true;
+                    due
+                },
+            );
+            assert_eq!((looks, wanted, asked), expected, "{case:?}");
+        }
+    }
+
+    #[test]
+    fn a_game_puts_the_look_off_without_noting_a_try() {
+        let dir = temp_dir("update-in-a-game");
+        let mut wanted = true;
+        let due = || updater::due(&dir, &state::local_now());
+        assert!(!looks_now(&mut wanted, true, || true, due));
+        assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0);
+        assert!(looks_now(&mut wanted, true, || false, due));
+        assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 1);
     }
 }

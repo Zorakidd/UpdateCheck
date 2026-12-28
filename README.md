@@ -264,10 +264,10 @@ These tools are at the end of **Settings**. They ask for administrator rights.
 
 ### Updates
 
-Once a day Update Check looks for a new version here and installs it by itself. The next start uses it, and
-**Settings** offers to restart right away. Before it installs one, it checks the download against the SHA-256
-fingerprint GitHub publishes for it, and doesn't install a download that doesn't match. **Settings** shows the
-version you have, and **Check now** looks right away.
+Once a day Update Check looks for a new version here and installs it by itself, and once a week while its window stays
+open. The next start uses it, and **Settings** offers to restart right away. Before it installs one, it checks the
+download against the SHA-256 fingerprint GitHub publishes for it, and doesn't install a download that doesn't match.
+**Settings** shows the version you have, and **Check now** looks right away.
 
 ### Keyboard
 
