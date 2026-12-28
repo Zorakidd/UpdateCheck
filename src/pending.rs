@@ -168,10 +168,10 @@ fn find_table(output: &str) -> Option<Table<'_>> {
 /// A table whose headings can't be told apart gives no names, and the count alone is shown.
 pub fn winget_table_items(output: &str) -> Vec<String> {
     let Some(Table { header: Some(header), rows }) = find_table(output) else { return Vec::new() };
-    let starts = word_starts(header);
-    if starts.len() < 4 || rows.len() >= IMPLAUSIBLE {
+    if rows.len() >= IMPLAUSIBLE {
         return Vec::new();
     }
+    let Some(starts) = column_starts(header, &rows) else { return Vec::new() };
     let end = starts.get(4).copied().unwrap_or(usize::MAX);
     rows.iter()
         .map(|row| {
@@ -189,6 +189,29 @@ pub fn winget_table_items(output: &str) -> Vec<String> {
         })
         .filter(|item| !item.is_empty())
         .collect()
+}
+
+/// Where winget's four or five columns begin, or None where the headings don't tell.
+///
+/// A heading can be two words, as two of them are in Korean, so there may be more words than columns. winget leaves a
+/// space in front of every column, so a word below which a row has text right in front begins none.
+fn column_starts(header: &str, rows: &[&str]) -> Option<Vec<usize>> {
+    let mut starts = word_starts(header);
+    if starts.len() > 5 {
+        starts.retain(|start| start.checked_sub(1).is_none_or(|before| !rows.iter().any(|row| has_text(row, before))));
+    }
+    (4..=5).contains(&starts.len()).then_some(starts)
+}
+
+/// Whether the line has anything but a space at column `at`, where a wide character takes up two.
+fn has_text(line: &str, at: usize) -> bool {
+    let mut end = 0;
+    line.chars()
+        .find(|char| {
+            end += if is_wide(*char) { 2 } else { 1 };
+            at < end
+        })
+        .is_some_and(|char| !char.is_whitespace())
 }
 
 /// The columns at which the words of a line begin.
@@ -982,6 +1005,51 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         assert!(winget_table_items(&TABLE.lines().skip(1).collect::<Vec<_>>().join("\n")).is_empty());
     }
 
+    /// winget's table as it pads it: each column as wide as its widest entry or its heading, with a space behind it.
+    fn table(headings: [&str; 5], rows: &[[&str; 5]]) -> String {
+        let widest = |column: usize| rows.iter().map(|row| width(row[column])).max().unwrap_or(0);
+        let widths: Vec<usize> = (0..5).map(|column| widest(column).max(width(headings[column]))).collect();
+        let line = |cells: &[&str; 5]| {
+            let pad = |(cell, wide): (&&str, &usize)| format!("{cell}{}", " ".repeat(wide - width(cell)));
+            cells.iter().zip(&widths).map(pad).collect::<Vec<_>>().join(" ").trim_end().to_owned()
+        };
+        let rule = "-".repeat(widths.iter().sum::<usize>() + 4);
+        let rows: Vec<String> = rows.iter().map(line).collect();
+        format!("{}\n{rule}\n{}\n", line(&headings), rows.join("\n"))
+    }
+
+    /// The headings in Korean, two of which are two words.
+    const KOREAN: [&str; 5] = ["이름", "장치 ID", "버전", "사용 가능", "원본"];
+
+    #[test]
+    fn headings_of_two_words_don_t_shift_the_columns() {
+        let output = table(
+            KOREAN,
+            &[
+                ["Mozilla Firefox", "Mozilla.Firefox", "145.0.1", "146.0", "winget"],
+                ["카카오톡", "Kakao.KakaoTalk", "4.5.0", "4.6.10", "winget"],
+                ["7-Zip", "7zip.7zip", "< 24.09", "25.01", "winget"],
+            ],
+        );
+        assert_eq!(count_winget_table(&output, 0), Some(3));
+        let expected = ["Mozilla Firefox 145.0.1 → 146.0", "카카오톡 4.5.0 → 4.6.10", "7-Zip → 25.01"];
+        assert_eq!(winget_table_items(&output), expected);
+    }
+
+    #[test]
+    fn a_wide_character_in_front_of_a_word_counts_as_text_there() {
+        assert!(has_text("앱 1", 0) && has_text("앱 1", 1) && has_text("앱 1", 3));
+        assert!(!has_text("앱 1", 2) && !has_text("앱 1", 4));
+    }
+
+    #[test]
+    fn versions_too_short_to_tell_the_columns_give_no_names() {
+        // No version reaches the second word of its heading, so that one could begin a column too.
+        let output = table(KOREAN, &[["Paint.NET", "dotPDN.PaintDotNet", "5.0", "5.1", "winget"]]);
+        assert_eq!(count_winget_table(&output, 0), Some(1));
+        assert!(winget_table_items(&output).is_empty());
+    }
+
     #[test]
     fn counts_are_described_in_the_words_of_the_step() {
         assert_eq!(describe("winget", 1, 0), "1 upgrade waiting");
@@ -1222,6 +1290,26 @@ Spotify   9NCBCSZSJRSB      1.2.40    1.2.45    msstore\n\
         assert_eq!(checks.items(WINGET), [newer_epic, newer_firefox]);
         assert_eq!(checks.skipped(WINGET), [TEAMSPEAK]);
         assert_eq!(checks.remembered_skips(WINGET), BTreeSet::from([TEAMSPEAK.to_owned()]));
+    }
+
+    #[test]
+    fn a_skipped_package_counts_again_with_a_newer_version_whatever_the_headings() {
+        let listed = |available: &str| {
+            let row = ["Epic Online Services", "EpicGames.EpicOnlineServices", "4.0.1", available, "winget"];
+            let items = winget_table_items(&table(KOREAN, &[row]));
+            Found { items, ..Found::count(1) }
+        };
+        let answer = Arc::new(Mutex::new(listed("4.3.1")));
+        let mut checks = changing(&answer);
+        checks.remember_skips(WINGET, BTreeSet::from([EPIC.to_owned()]));
+        checks.refresh([WINGET], false);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::NothingPending);
+
+        *answer.lock().unwrap() = listed("4.4.0");
+        checks.refresh([WINGET], true);
+        wait_for(&mut checks);
+        assert_eq!(checks.status(WINGET), Status::Pending(1));
     }
 
     #[test]
