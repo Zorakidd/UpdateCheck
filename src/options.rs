@@ -87,6 +87,8 @@ const FEEDBACK: &str = r"Software\Microsoft\Siuf\Rules";
 const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\SearchSettings";
 const WEB_SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\Search";
 const WEB_SEARCH_ON: &str = "BingSearchEnabled";
+/// Beside it, the answer Cortana once asked for. With a 1 left there, search goes on the web whatever the other says.
+const CORTANA: &str = "CortanaConsent";
 /// Named the same below HKEY_LOCAL_MACHINE.
 const SPEECH: &str = r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy";
 const TYPING_POLICY: &str = r"SOFTWARE\Policies\Microsoft\InputPersonalization";
@@ -309,13 +311,21 @@ impl Switch {
         }
     }
 
-    fn sets(&self, on: bool, windows: Windows) -> Vec<Set> {
-        let set = |value: &Value| Set {
-            key: value.key.to_owned(),
-            value: value.value.to_owned(),
-            to: if on { value.on } else { Some(value.off) }.map(RegData::dword),
+    /// What to write. `read` says what is there now.
+    fn sets(&self, on: bool, windows: Windows, read: impl Fn(&str, &str) -> Option<u32>) -> Vec<Set> {
+        let set = |key: &str, value: &str, to: Option<u32>| Set {
+            key: key.to_owned(),
+            value: value.to_owned(),
+            to: to.map(RegData::dword),
         };
-        self.values(windows).map(set).collect()
+        let mut sets: Vec<Set> = self
+            .values(windows)
+            .map(|value| set(value.key, value.value, if on { value.on } else { Some(value.off) }))
+            .collect();
+        if self.id == "web-results" && !on && read(WEB_SEARCH, CORTANA) == Some(1) {
+            sets.push(set(WEB_SEARCH, CORTANA, Some(0)));
+        }
+        sets
     }
 }
 
@@ -343,9 +353,13 @@ fn has_web_policy(edition: &str) -> bool {
     ["Enterprise", "Education", "IoTEnterprise"].iter().any(|name| edition.starts_with(name))
 }
 
+/// The value now, the way Windows takes it.
+fn read_setting(key: &str, value: &str) -> Option<u32> {
+    setting(key, |hive| system::reg_dword(hive, key, value))
+}
+
 pub fn items() -> Vec<Item> {
-    let value = |key: &str, value: &str| setting(key, |hive| system::reg_dword(hive, key, value));
-    items_by(Windows::here(), value, read_policy)
+    items_by(Windows::here(), read_setting, read_policy)
 }
 
 /// The switches with these values and policies.
@@ -354,14 +368,16 @@ fn items_by(
     value: impl Fn(&str, &str) -> Option<u32>,
     policy: impl Fn(&str, &str) -> Option<u32>,
 ) -> Vec<Item> {
-    let without_web = windows != Windows::Ten && without_web(&value, &policy);
+    let consent = value(WEB_SEARCH, CORTANA) == Some(1);
+    let value = |key: &str, name: &str| if consent && name == WEB_SEARCH_ON { None } else { value(key, name) };
+    let without_web = windows != Windows::Ten && without_web(value, &policy);
     let item = |switch: &Switch| {
         let kept = match switch.kept(&policy) {
             Some(on) => Some(if on { KEPT_ON } else { KEPT_OFF }),
             None if switch.id == "highlights" && without_web => Some(NO_WEB),
             None => None,
         };
-        switch.item(kept, switch.on(windows, &value), windows)
+        switch.item(kept, switch.on(windows, value), windows)
     };
     SWITCHES.iter().map(item).collect()
 }
@@ -383,7 +399,7 @@ fn turn(journal: &Journal, items: &[Item], on: bool, windows: Windows) -> Result
     for switch in SWITCHES.iter().filter(|switch| items.iter().any(|item| item.id == switch.id)) {
         let detail = if on { switch.about } else { switch.happens };
         let title = format!("Turned {word}: {}", switch.name);
-        match changes::all(journal.set(&title, detail, &switch.sets(on, windows))) {
+        match changes::all(journal.set(&title, detail, &switch.sets(on, windows, read_setting))) {
             Ok(()) => done.push(switch),
             Err(error) => {
                 applog::warning("options", format!("Couldn't turn {word} {}: {error}", switch.name));
@@ -421,7 +437,7 @@ mod tests {
     fn the_picture_in_the_search_box_goes_only_on_windows_10() {
         let highlights = SWITCHES.iter().find(|switch| switch.id == "highlights").unwrap();
         let written = |on, windows| {
-            let sets = highlights.sets(on, windows);
+            let sets = highlights.sets(on, windows, |_, _| None);
             sets.into_iter().map(|set| (set.value, set.to)).collect::<Vec<_>>()
         };
         let box_set = |number| ("IsDynamicSearchBoxEnabled".to_owned(), Some(RegData::dword(number)));
@@ -470,7 +486,8 @@ mod tests {
         let toggle = "IsGlobalWebSearchProviderToggleEnabled";
         for (windows, counts) in [(Windows::Ten, true), (Windows::Eleven, false), (Windows::ElevenInEurope, true)] {
             assert_eq!(web.on(windows, |_, value| (value == toggle).then_some(0)), !counts, "{windows:?}");
-            assert_eq!(web.sets(false, windows).iter().any(|set| set.value == toggle), counts, "{windows:?}");
+            let sets = web.sets(false, windows, |_, _| None);
+            assert_eq!(sets.iter().any(|set| set.value == toggle), counts, "{windows:?}");
         }
     }
 
@@ -550,8 +567,38 @@ mod tests {
         }
         // Back on, nothing is left of the value that locks it.
         for windows in Windows::ALL {
-            let bing = web.sets(true, windows).into_iter().find(|set| set.value == WEB_SEARCH_ON).unwrap();
-            assert_eq!(bing.to, None);
+            let sets = web.sets(true, windows, |_, _| None);
+            assert_eq!(sets.into_iter().find(|set| set.value == WEB_SEARCH_ON).unwrap().to, None);
+        }
+    }
+
+    #[test]
+    fn an_old_consent_to_cortana_goes_with_the_web_results() {
+        let web = SWITCHES.iter().find(|switch| switch.id == "web-results").unwrap();
+        let left = |consent: Option<u32>| {
+            move |_: &str, value: &str| match value {
+                WEB_SEARCH_ON => Some(0),
+                CORTANA => consent,
+                _ => None,
+            }
+        };
+        for windows in Windows::ALL {
+            let shown = |id: &str, consent| {
+                items_by(windows, left(consent), |_, _| None).into_iter().find(|item| item.id == id).unwrap()
+            };
+            let written = |on, consent| {
+                let sets = web.sets(on, windows, left(consent));
+                sets.into_iter().find(|set| set.value == CORTANA).map(|set| set.to)
+            };
+            // Search is still on the web, and so are its highlights.
+            assert!(shown("web-results", Some(1)).on(), "{windows:?}");
+            assert_eq!(shown("highlights", Some(1)).control, Control::Switch(true), "{windows:?}");
+            assert_eq!(written(false, Some(1)), Some(Some(RegData::dword(0))));
+            assert_eq!(written(true, Some(1)), None);
+            for consent in [None, Some(0)] {
+                assert!(!shown("web-results", consent).on(), "{windows:?}");
+                assert_eq!(written(false, consent), None);
+            }
         }
     }
 

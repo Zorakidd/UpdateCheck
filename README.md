@@ -442,9 +442,10 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `...\Explorer\Advanced` (app launches), `NumberOfSIUFInPeriod` and `PeriodInNanoSeconds` in
   `HKCU\Software\Microsoft\Siuf\Rules` (feedback requests), `IsDynamicSearchBoxEnabled` in
   `...\CurrentVersion\SearchSettings` and, on Windows 10, `ShowDynamicContent` in `...\CurrentVersion\Feeds\DSB`
-  (search highlights), `IsWebSuggestionsEnabled` and, on Windows 10 and in Europe,
-  `IsGlobalWebSearchProviderToggleEnabled` in `SearchSettings` with `BingSearchEnabled` in `...\CurrentVersion\Search`
-  (web results in search; see below) and `HasAccepted` in
+  (search highlights), `IsWebSuggestionsEnabled` in `SearchSettings` with `BingSearchEnabled` in
+  `...\CurrentVersion\Search` and, on Windows 10 and where Windows 11 has a switch of its own for it (the European
+  Economic Area, Switzerland and France's overseas regions), `IsGlobalWebSearchProviderToggleEnabled` in
+  `SearchSettings` (web results in search; see below) and `HasAccepted` in
   `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy` (online speech recognition; without one there,
   Windows goes by the same value under `HKLM`, which the app only reads). Where a policy below
   `HKLM\SOFTWARE\Policies\Microsoft` keeps one of them off or on, whatever the user chooses, the page says so instead of
@@ -453,10 +454,11 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   Education, `ConnectedSearchUseWeb` in `Windows\Windows Search`, `DisableSearchBoxSuggestions` in `Windows\Explorer`
   (web results as well), and `DoNotShowFeedbackNotifications` in `Windows\DataCollection`. The two for typing and inking
   and `DisableSearchBoxSuggestions` can also be set for the user, below `HKCU\SOFTWARE\Policies\Microsoft`. On Windows
-  11 25H2 outside Europe only `BingSearchEnabled` takes the web results away. It is no policy, but with it Settings says
-  under **Privacy & security > Search** that some settings are managed by your organization and keeps Search highlights
-  off, until web results are back on. The app says so before, and **Turn off recommended** leaves web results alone on
-  Windows 11.
+  11 25H2 in any other region, only `BingSearchEnabled` takes the web results away. It is no policy, but with it
+  Settings says under **Privacy & security > Search** that some settings are managed by your organization and keeps
+  Search highlights off, until web results are back on. The app says so before, and **Turn off recommended** leaves web
+  results alone on Windows 11. An old consent to Cortana (`CortanaConsent` beside it at 1) keeps them on all the same,
+  so turning web results off sets that to 0 as well.
 - **Firewall.** Reads the rules in
   `HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules` and lists those
   that let a program through whose file is gone. It leaves out what is on a drive that isn't there or isn't a
