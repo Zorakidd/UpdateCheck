@@ -107,15 +107,22 @@ pub fn set_rate(id: &str, rate: u32, lasting: bool) -> io::Result<()> {
     }
     let before = find_one(id)?;
     change(&before, rate, lasting)?;
-    let size = |found: &Found| (found.signal, found.mode.dmPelsWidth, found.mode.dmPelsHeight);
-    if find_one(id).is_ok_and(|now| size(&now) == size(&before) && now.display.now.abs_diff(rate) <= 1) {
-        return Ok(());
-    }
-    let refused = format!("{} can't do {rate} Hz at this resolution.", before.display.name);
+    let Some(why) = why_not(&before, find_one(id), rate) else { return Ok(()) };
     Err(io::Error::other(match change(&before, before.display.now, lasting) {
-        Ok(()) => refused,
-        Err(error) => format!("{refused} It didn't go back either: {error}"),
+        Ok(()) => why,
+        Err(error) => format!("{why} It didn't go back either: {error}"),
     }))
+}
+
+/// Why the monitor can't stay at the rate it was set to, by what is found of it `now`. None if it can.
+fn why_not(before: &Found, now: io::Result<Found>, rate: u32) -> Option<String> {
+    let size = |found: &Found| (found.signal, found.mode.dmPelsWidth, found.mode.dmPelsHeight);
+    let name = &before.display.name;
+    match now {
+        Ok(now) if size(&now) == size(before) && now.display.now.abs_diff(rate) <= 1 => None,
+        Ok(_) => Some(format!("{name} can't do {rate} Hz at this resolution.")),
+        Err(error) => Some(format!("Windows couldn't check {name} at {rate} Hz: {error}")),
+    }
 }
 
 /// Where a sandbox keeps the rate the monitor would have.
@@ -320,6 +327,23 @@ mod tests {
         assert!(at(60, false).is_at_best() && at(59, false).is_at_best());
         assert!(!at(50, false).is_at_best());
         assert!(at(50, true).is_at_best(), "Windows raises it by itself");
+    }
+
+    #[test]
+    fn a_monitor_that_isnt_found_again_is_not_one_that_cant() {
+        let found = |width, now| Found {
+            display: Display { id: "a".to_owned(), name: "LG".to_owned(), now, best: 240, dynamic: false },
+            adapter: [0; 32],
+            mode: mode(width, 1440, now),
+            signal: (width, 1440),
+        };
+        let why = |now| why_not(&found(2560, 60), now, 240);
+        assert_eq!(why(Ok(found(2560, 239))), None);
+        for now in [found(2560, 60), found(1920, 240)] {
+            assert_eq!(why(Ok(now)).as_deref(), Some("LG can't do 240 Hz at this resolution."));
+        }
+        let gone = why(Err(io::Error::other("The monitor isn't connected.")));
+        assert_eq!(gone.as_deref(), Some("Windows couldn't check LG at 240 Hz: The monitor isn't connected."));
     }
 
     /// Looks at this PC's monitors, which changes nothing:
