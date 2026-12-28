@@ -64,7 +64,7 @@ fn opens_text(action: &str) -> String {
         "ms-settings:windowsupdate" => "Windows Update in Settings",
         "ms-settings:windowsupdate-optionalupdates" => "optional updates in Settings",
         "ms-settings:storagesense" => "Storage in Settings",
-        "ms-windows-store://downloadsandupdates" => "the Library of the Microsoft Store",
+        "ms-windows-store://downloadsandupdates" => "Updates & downloads in the Microsoft Store",
         "windowsdefender://threat" => "Virus & threat protection",
         "winget upgrade --all" => return "Updates desktop apps with winget".to_owned(),
         other => other,

@@ -87,7 +87,7 @@ pub fn default_steps() -> Vec<Step> {
         Step::with_id("Graphics drivers", "", "", GRAPHICS_STEP),
         Step::with_id(
             "Microsoft Store apps",
-            "Open the Library and click \u{201c}Get updates\u{201d}.",
+            "Click \u{201c}Check for updates\u{201d}.",
             "ms-windows-store://downloadsandupdates",
             "store",
         ),
@@ -441,6 +441,9 @@ impl State {
     /// value doesn't cost the whole checklist.
     pub fn from_json(data: &Map<String, Value>) -> State {
         let text = |value: Option<&Value>| value.and_then(Value::as_str).unwrap_or_default().to_owned();
+        // Windows gives its pages and buttons new names, and nobody can change these steps in the app. So they say
+        // what this version says, whatever an older one saved.
+        let own = default_steps();
         let steps = data
             .get("steps")
             .and_then(Value::as_array)
@@ -454,6 +457,9 @@ impl State {
                             return None;
                         }
                         let id = text(step.get("id"));
+                        if let Some(own) = own.iter().find(|own| own.id == id) {
+                            return Some(own.clone());
+                        }
                         Some(Step {
                             title: title.to_owned(),
                             detail: text(step.get("detail")),
@@ -1146,7 +1152,9 @@ pub mod tests {
         let ids: Vec<&str> = state.steps.iter().map(|step| step.id.as_str()).collect();
         // The step added since comes after the last of the earlier default steps the checklist kept.
         assert_eq!(ids, ["windows-update", "drivers", "graphics", "store", "winget", APPS_STEP, FIREWALL_STEP]);
-        assert_eq!(state.steps[3].detail, "Open the Library and click “Get updates”.");
+        // The Store's button has another name by now.
+        assert_eq!(state.steps[3].detail, "Click “Check for updates”.");
+        assert_eq!(state.steps[..5], default_steps()[..5]);
         assert_eq!(state.settings, Settings { autostart: Some(true), ..Settings::default() });
         assert_eq!(state.cycle_start, Some(date(2026, 11, 2)));
         assert_eq!(state.done.len(), 5);
