@@ -440,7 +440,9 @@ pub fn processor_summary(name: &str, cores: usize, threads: usize) -> String {
     if cores == 0 || threads == 0 {
         return name.to_owned();
     }
-    let count = if threads != cores { format!("{cores} cores, {threads} threads") } else { format!("{cores} cores") };
+    // Virtual machines often have a single one.
+    let core_count = if cores == 1 { "1 core".to_owned() } else { format!("{cores} cores") };
+    let count = if threads != cores { format!("{core_count}, {threads} threads") } else { core_count };
     if name.is_empty() { count } else { format!("{name}\n{count}") }
 }
 
@@ -1057,6 +1059,8 @@ mod tests {
     fn processor_details_name_the_kinds_of_cores_and_the_caches() {
         assert_eq!(processor_summary("Intel Core i7", 12, 20), "Intel Core i7\n12 cores, 20 threads");
         assert_eq!(processor_summary("AMD Ryzen 5", 6, 6), "AMD Ryzen 5\n6 cores");
+        assert_eq!(processor_summary("Virtual CPU", 1, 2), "Virtual CPU\n1 core, 2 threads");
+        assert_eq!(processor_summary("Virtual CPU", 1, 1), "Virtual CPU\n1 core");
         assert_eq!(processor_summary("Name", 0, 8), "Name");
         assert_eq!(core_text(&[8, 4]), "12 (8 performance + 4 efficient)");
         assert_eq!(core_text(&[6, 8, 2]), "16 (6 performance + 8 efficient + 2 low-power efficient)");
