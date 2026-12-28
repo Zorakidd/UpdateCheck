@@ -54,7 +54,7 @@ const EXTENDED_GAP: i64 = 100;
 const PACKAGES: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages";
 /// How the names of the monthly updates begin.
 const MONTHLY: &str = "Package_for_RollupFix~";
-/// The state of a package that is installed. One a newer update replaced has another, and no time.
+/// The state of a package that is installed. One a newer update replaced has another.
 const INSTALLED: u32 = 112;
 /// What a sandbox files another version under, as "Professional 26100 1", to see what the app says then.
 const PRETENDED: &str = "windows version";

@@ -781,7 +781,7 @@ impl Found {
                 guide(
                     "delivery-optimization",
                     "Delivery Optimization",
-                    "Turn off Allow downloads from other PCs.",
+                    "Turn off downloads from other PCs.",
                     "ms-settings:delivery-optimization",
                 )
             }),
