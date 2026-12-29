@@ -756,6 +756,16 @@ fn carry(
     }
 }
 
+/// Why there is too little room for as many bytes, if so. Without any to copy there is always enough, as for leaving a
+/// broken drive.
+fn lacks_room(bytes: u64, room: u64) -> Option<String> {
+    let needed = bytes.saturating_add(SPARE);
+    (bytes > 0 && room < needed).then(|| {
+        let (needed, room) = (system::size(needed), system::size(room));
+        format!("Nothing was moved: {needed} have to be free there, but only {room} are.")
+    })
+}
+
 fn copy_all(
     moves: &[(PathBuf, PathBuf)],
     stays: &[PathBuf],
@@ -779,12 +789,9 @@ fn copy_all(
     let total = moves.iter().zip(&trees).map(|((_, to), tree)| to_copy((to, tree))).sum::<u64>();
     if let Some((_, to)) = moves.first()
         && let Some((room, _)) = system::disk_space(&to.to_string_lossy())
-        && room < total.saturating_add(SPARE)
+        && let Some(why) = lacks_room(total, room)
     {
-        let (needed, room) = (system::size(total.saturating_add(SPARE)), system::size(room));
-        return Err(io::Error::other(format!(
-            "Nothing was moved: {needed} have to be free there, but only {room} are."
-        )));
+        return Err(io::Error::other(why));
     }
 
     let mut done = 0;
