@@ -2119,7 +2119,7 @@ fn show_dialog(ctx: &egui::Context, id: Id, text: &DialogText, focus: bool, delt
                 ui::text(ui, &text.body, ui::regular(13.0), p.text);
             }
             for (index, point) in text.points.iter().enumerate() {
-                if index > 0 {
+                if index > 0 || !text.body.is_empty() {
                     ui.add_space(10.0);
                 }
                 let color = if point.warn { p.danger_text } else { p.muted };
@@ -2367,13 +2367,14 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                     if drive.used { "Used now".to_owned() } else { format!("{} free", system::size(drive.free)) };
                 (drive.name(), note, index == *picked)
             };
+            // Nothing on a new PC, or if the drive they are on isn't there.
+            let size = if offer.size > 0 { format!(", {} in all", system::size(offer.size)) } else { String::new() };
             let body = format!(
-                "All files in {} move there, {} in all. Windows then saves new files there too.\n\nThe desktop and \
+                "All files in {} move there{size}. Windows then saves new files there too.\n\nThe desktop and \
                  Update Check's own folder stay where they are. A program that remembers the old folder, such as a \
                  browser or one that records videos, has to be shown the new one.\n\nUndo is under \
                  Settings\u{a0}>\u{a0}Changes and moves everything back.",
-                folders::names(&offer.places),
-                system::size(offer.size)
+                folders::names(&offer.places)
             );
             let stays = offer.choices.get(*picked).is_some_and(|drive| drive.used);
             let warn = |label: String, text: String| tidy::Point { label, text, warn: true };
@@ -3331,8 +3332,10 @@ mod tests {
         let mut dialog = asked(0, true);
         if let Dialog::ChooseDrive { offer, .. } = &mut dialog {
             offer.missing = Some("E:".to_owned());
+            offer.size = 0;
         }
-        let points = dialog_text(&dialog, &settings).points;
+        let DialogText { body, points, .. } = dialog_text(&dialog, &settings);
+        assert!(body.starts_with("All files in Music and Videos move there. Windows"), "{body}");
         assert_eq!((points.len(), points[0].label.as_str()), (2, "Windows can't reach E: right now"));
     }
 
