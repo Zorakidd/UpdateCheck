@@ -272,9 +272,23 @@ fn letter_of(path: &Path) -> Option<char> {
 /// The drives of the places that aren't there right now, such as one that isn't connected. A folder there looks like
 /// one that is empty, and nothing in it can move along. Asked without waking a drive.
 pub fn missing_drives(places: &[Place]) -> Option<String> {
-    let is_missing = |place: &&Place| letter_of(&place.path).is_some_and(|letter| !is_there(letter));
-    let missing: Vec<Place> = places.iter().filter(is_missing).cloned().collect();
+    let missing: Vec<Place> = places.iter().filter(|place| is_out_of_reach(place)).cloned().collect();
     (!missing.is_empty()).then(|| drives(&missing))
+}
+
+/// The folders that aren't where they should be though the drive is there, as when another one has its letter by now.
+/// Nothing can come from them either.
+fn missing_folders(places: &[Place]) -> Vec<Place> {
+    let is_missing = |place: &&Place| {
+        !is_out_of_reach(place)
+            && fs::symlink_metadata(long(&place.path)).is_err_and(|error| says_it_isnt_there(&error))
+    };
+    places.iter().filter(is_missing).cloned().collect()
+}
+
+/// Whether a place is on a drive that isn't there.
+fn is_out_of_reach(place: &Place) -> bool {
+    letter_of(&place.path).is_some_and(|letter| !is_there(letter))
 }
 
 fn is_there(letter: char) -> bool {
@@ -466,6 +480,9 @@ pub fn relocate(from: &[Place], to: &[Place]) -> io::Result<Option<String>> {
     let Some(_running) = Running::start() else {
         return Err(io::Error::other("The folders are being moved already."));
     };
+    if let Some(why) = cant_move_to(to) {
+        return Err(io::Error::other(why));
+    }
     let moves: Vec<(PathBuf, PathBuf)> =
         from.iter().zip(to).map(|(from, to)| (long(&from.path), long(&to.path))).collect();
     let watch = |done, total| {
@@ -478,8 +495,8 @@ pub fn relocate(from: &[Place], to: &[Place]) -> io::Result<Option<String>> {
         }
         redirect(from, to, tell_windows)
     };
-    // Looked at before, as it can also go missing later, which is an error then.
-    let missing = missing_drives(from);
+    // Looked at before, as the old folders go, and as a drive can also go missing later, which is an error then.
+    let (gone, missing) = (missing_folders(from), missing_drives(from));
     let left = carry(&moves, &what_stays(), &watch, tell)?;
     if let Some(home) = home() {
         clear_account_folder(from, &home);
@@ -498,20 +515,35 @@ pub fn relocate(from: &[Place], to: &[Place]) -> io::Result<Option<String>> {
     if let Some(missing) = &missing {
         applog::warning("folders", format!("{missing} wasn't there, so what is on it stays."));
     }
-    Ok(what_to_know(missing.as_deref(), left, own_files))
+    for place in &gone {
+        applog::warning("folders", format!("{} wasn't there, so nothing came from it.", place.path.display()));
+    }
+    Ok(what_to_know(missing.as_deref(), &gone, left, own_files))
 }
 
-/// What the user should know about a move that worked, if anything: which drives were `missing`, how many files are
-/// `left` at the old places, and why the app's `own_files` couldn't come along.
-fn what_to_know(missing: Option<&str>, left: usize, own_files: Option<String>) -> Option<String> {
+/// Why nothing can move to these places right now, if so.
+fn cant_move_to(places: &[Place]) -> Option<String> {
+    missing_drives(places).map(|drives| {
+        format!("Nothing was moved: Windows can't reach {drives} right now. Connect {drives} first, then try again.")
+    })
+}
+
+/// What the user should know about a move that worked, if anything: which drives were `missing`, which folders were
+/// `gone` from theirs, how many files are `left` at the old places, and why the app's `own_files` couldn't come along.
+fn what_to_know(missing: Option<&str>, gone: &[Place], left: usize, own_files: Option<String>) -> Option<String> {
     let missing =
         missing.map(|drives| format!("What was on {drives} stayed there, as Windows can't reach it right now."));
+    let gone = match gone {
+        [] => None,
+        [_] => Some(format!("The folder {} wasn't on {}, so no files came from it.", names(gone), drives(gone))),
+        _ => Some(format!("The folders {} weren't on {}, so no files came from them.", names(gone), drives(gone))),
+    };
     let left = match left {
         0 => None,
         1 => Some("1 file is still at the old place, as Windows didn't let go of it.".to_owned()),
         _ => Some(format!("{left} files are still at the old place, as Windows didn't let go of them.")),
     };
-    let notes: Vec<String> = [missing, left, own_files].into_iter().flatten().collect();
+    let notes: Vec<String> = [missing, gone, left, own_files].into_iter().flatten().collect();
     (!notes.is_empty()).then(|| notes.join(" "))
 }
 
@@ -1279,20 +1311,55 @@ pub mod tests {
 
     #[test]
     fn a_missing_drive_is_not_an_empty_folder() {
-        let here = Place { folder: Folder::Videos, path: format!(r"{}:\Someone\Videos", system_letter()).into() };
-        assert_eq!(missing_drives(std::slice::from_ref(&here)), None);
+        let here = || Place { folder: Folder::Videos, path: format!(r"{}:\Someone\Videos", system_letter()).into() };
+        assert_eq!(missing_drives(&[here()]), None);
         let Some(gone) = on_a_missing_drive() else { return };
         let drive = drives(std::slice::from_ref(&gone));
-        assert_eq!(missing_drives(&[here, gone.clone()]), Some(drive.clone()));
+        assert_eq!(missing_drives(&[here(), gone.clone()]), Some(drive.clone()));
         // It looks like one, and the move goes on, so that a broken drive can be left. The user has to hear of it.
         assert!(tree(&long(&gone.path), &[]).unwrap().folders.is_empty());
         let stayed = format!("What was on {drive} stayed there, as Windows can't reach it right now.");
-        assert_eq!(what_to_know(Some(&drive), 0, None), Some(stayed.clone()));
+        assert_eq!(what_to_know(Some(&drive), &[], 0, None), Some(stayed.clone()));
         let left = "1 file is still at the old place, as Windows didn't let go of it.";
         let own = || Some("Copy them.".to_owned());
-        assert_eq!(what_to_know(Some(&drive), 1, own()), Some(format!("{stayed} {left} Copy them.")));
-        assert_eq!(what_to_know(None, 1, None).as_deref(), Some(left));
-        assert_eq!(what_to_know(None, 0, None), None);
+        assert_eq!(what_to_know(Some(&drive), &[], 1, own()), Some(format!("{stayed} {left} Copy them.")));
+        assert_eq!(what_to_know(None, &[], 1, None).as_deref(), Some(left));
+        assert_eq!(what_to_know(None, &[], 0, None), None);
+        // The way back to it isn't open either.
+        assert_eq!(cant_move_to(&[here()]), None);
+        let why = cant_move_to(&[here(), gone]).unwrap();
+        assert!(
+            why.ends_with(&format!("can't reach {drive} right now. Connect {drive} first, then try again.")),
+            "{why}"
+        );
+    }
+
+    /// As when a drive broke and another one has its letter by now.
+    #[test]
+    fn folders_that_arent_on_their_drive_anymore_are_named() {
+        let dir = temp_dir("folders-gone");
+        let folders = [Folder::Music, Folder::Videos, Folder::Pictures];
+        let places = folders.map(|folder| Place { folder, path: dir.join(folder.name()) });
+        fs::create_dir(&places[0].path).unwrap();
+        let drive = drives(&places);
+        let gone = missing_folders(&places);
+        assert_eq!(gone, places[1..]);
+        let note = |gone: &[Place]| what_to_know(None, gone, 0, None).unwrap();
+        assert_eq!(note(&gone[..1]), format!("The folder Videos wasn't on {drive}, so no files came from it."));
+        let both = format!("The folders Videos and Pictures weren't on {drive}, so no files came from them.");
+        assert_eq!(note(&gone), both);
+        // Of those on a drive that isn't there, nobody knows.
+        assert!(on_a_missing_drive().is_none_or(|away| missing_folders(&[away]).is_empty()));
+    }
+
+    #[test]
+    fn only_files_need_room() {
+        const ONE: u64 = 1 << 30;
+        assert_eq!(lacks_room(0, 0), None);
+        assert_eq!(lacks_room(ONE, ONE + SPARE), None);
+        let (needed, room) = (system::size(ONE + SPARE), system::size(ONE));
+        let why = format!("Nothing was moved: {needed} have to be free there, but only {room} are.");
+        assert_eq!(lacks_room(ONE, ONE), Some(why));
     }
 
     #[test]
