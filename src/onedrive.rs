@@ -2,16 +2,17 @@
 //! signed in to it, files may be in it that only it can open, so then the app leaves that to them.
 
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_Pictures};
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_Pictures, KF_FLAG_DONT_VERIFY,
+};
 
 use crate::apps::Outcome;
 use crate::system::{self, Hive};
 use crate::temp_files::{self, Age};
-use crate::{applog, changes, sandbox, setup, startup_apps};
+use crate::{applog, changes, sandbox, setup, startup_apps, state};
 
 /// What the apps call it. Ignore sets it aside under this too.
 pub const NAME: &str = "Microsoft OneDrive";
@@ -74,10 +75,12 @@ fn own_folder() -> Option<PathBuf> {
 
 /// Whether someone is signed in, files are left in its folder, or folders of this account are kept in it.
 fn in_use() -> bool {
+    // Where they are set to be, even if that can't be reached right now.
     let folders = [FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Pictures];
+    let mut folders = folders.iter().filter_map(|id| system::known_folder_as(id, KF_FLAG_DONT_VERIFY));
     startup_apps::onedrive_signed_in()
         || own_folder().is_some_and(|folder| folder.is_absolute() && holds_files(&folder))
-        || folders.iter().filter_map(system::known_folder).any(|folder| is_kept_in_onedrive(&folder))
+        || folders.any(|folder| is_kept_in_onedrive(&folder))
 }
 
 /// Whether a folder is in one of OneDrive's, which are called "OneDrive" or, at work, "OneDrive - " and the company.
@@ -163,13 +166,13 @@ fn set_aside(folder: &Path, temp: &Path, moved: &mut u32) {
 /// The icon of its folder, which its setup puts there.
 const ICON: &str = "desktop.ini";
 
-/// Whether there is anything in a folder of OneDrive's but its icon, or no telling.
+/// Whether there is anything in a folder of OneDrive's but its icon, or no telling, as when its drive isn't there.
 pub fn holds_files(folder: &Path) -> bool {
     match fs::read_dir(folder) {
         Ok(entries) => {
             entries.into_iter().any(|entry| entry.map_or(true, |entry| !entry.file_name().eq_ignore_ascii_case(ICON)))
         }
-        Err(error) => error.kind() != ErrorKind::NotFound,
+        Err(error) => !state::says_it_is_gone(&error, folder),
     }
 }
 
@@ -195,7 +198,7 @@ fn clear_folder(folder: &Path) -> bool {
             }
         }
         Ok(_) => false,
-        Err(error) => error.kind() == ErrorKind::NotFound,
+        Err(error) => state::says_it_is_gone(&error, folder),
     }
 }
 
@@ -312,6 +315,14 @@ mod tests {
         assert!(!clear_folder(&other) && !clear_folder(Path::new("OneDrive")));
         assert!(other.exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_onedrive_folder_on_a_missing_drive_may_hold_files() {
+        let gone = std::env::temp_dir().join("update-check-test-no-such-folder").join("OneDrive");
+        assert!(!holds_files(&gone) && clear_folder(&gone));
+        let away = state::tests::missing_drive().join("Someone").join("OneDrive");
+        assert!(holds_files(&away) && !clear_folder(&away));
     }
 
     #[test]

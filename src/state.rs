@@ -12,7 +12,9 @@ use chrono::{
     DateTime, Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Timelike,
 };
 use serde_json::{Map, Value, json};
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION,
+};
 
 use crate::applog;
 
@@ -622,7 +624,7 @@ pub fn load(path: &Path) -> io::Result<State> {
 pub fn read(path: &Path) -> io::Result<Option<State>> {
     let text = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(State::default())),
+        Err(error) if says_it_is_gone(&error, path) => return Ok(Some(State::default())),
         Err(error) => return Err(error),
     };
     let parsed = std::str::from_utf8(text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text))
@@ -632,6 +634,17 @@ pub fn read(path: &Path) -> io::Result<Option<State>> {
         Some(Value::Object(data)) => Some(State::from_json(&data)),
         _ => None,
     })
+}
+
+/// Whether the error of looking at `path` says that nothing is there. Rust's `NotFound` says so of a drive or a network
+/// too that can't be reached right now. What is there isn't gone, so it must not be taken for empty and replaced.
+pub fn says_it_is_gone(error: &io::Error, path: &Path) -> bool {
+    match error.raw_os_error().map(|code| code as u32) {
+        Some(ERROR_FILE_NOT_FOUND) => true,
+        // Windows says this of a missing folder, but of a missing drive as well.
+        Some(ERROR_PATH_NOT_FOUND) => path.ancestors().last().is_none_or(|root| !root.has_root() || root.exists()),
+        _ => false,
+    }
 }
 
 /// Where a damaged file is kept: beside the new one, under the first name not taken. One kept earlier may be the only
@@ -1079,6 +1092,27 @@ pub mod tests {
     /// A drive that isn't there.
     pub fn missing_drive() -> PathBuf {
         ('D'..='Z').rev().map(|letter| PathBuf::from(format!(r"{letter}:\"))).find(|drive| !drive.exists()).unwrap()
+    }
+
+    #[test]
+    fn what_cant_be_reached_isnt_gone() {
+        use windows_sys::Win32::Foundation::{ERROR_BAD_NET_NAME, ERROR_BAD_NETPATH};
+
+        let dir = temp_dir("gone");
+        let error = |path: &Path| std::fs::read(path).unwrap_err();
+        for path in [dir.join("state.json"), dir.join("UpdateCheck").join("state.json")] {
+            assert!(says_it_is_gone(&error(&path), &path));
+            assert_eq!(read(&path).unwrap(), Some(State::default()));
+        }
+        let away = missing_drive().join("UpdateCheck").join("state.json");
+        assert_eq!(error(&away).kind(), io::ErrorKind::NotFound);
+        assert!(!says_it_is_gone(&error(&away), &away));
+        assert!(read(&away).is_err() && load(&away).is_err());
+        for code in [ERROR_BAD_NETPATH, ERROR_BAD_NET_NAME] {
+            let error = io::Error::from_raw_os_error(code as i32);
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert!(!says_it_is_gone(&error, Path::new(r"\\nas\share\state.json")));
+        }
     }
 
     #[test]

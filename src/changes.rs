@@ -425,7 +425,7 @@ impl Journal {
     fn read(&self) -> io::Result<Saved> {
         let bytes = match std::fs::read(&self.0) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Saved::default()),
+            Err(error) if state::says_it_is_gone(&error, &self.0) => return Ok(Saved::default()),
             Err(error) => return Err(error),
         };
         let file: Option<Map<String, Value>> = serde_json::from_slice(&bytes).ok();
@@ -838,7 +838,7 @@ pub fn all(results: Vec<io::Result<()>>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::tests::{TestDir, temp_dir};
+    use crate::state::tests::{TestDir, missing_drive, temp_dir};
     use crate::system::TestKey;
 
     fn dword(key: &TestKey, value: &str) -> Option<u32> {
@@ -1086,6 +1086,14 @@ mod tests {
         let results = journal.set("Test", "", &[Set::dword(&key, "A", 0)]);
         assert!(results[0].as_ref().unwrap_err().to_string().contains("undo"));
         assert_eq!(dword(&key, "A"), None);
+    }
+
+    /// Taken for an empty one, it would be replaced as soon as its drive is back.
+    #[test]
+    fn a_list_that_cant_be_reached_isnt_an_empty_one() {
+        let dir = temp_dir("changes-away");
+        assert!(journal_in(&dir).list().unwrap().is_empty());
+        assert!(Journal(missing_drive().join("UpdateCheck").join("changes.json")).list().is_err());
     }
 
     #[test]

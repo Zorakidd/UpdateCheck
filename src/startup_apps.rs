@@ -179,12 +179,12 @@ fn entries(places: &Places) -> Vec<Entry> {
     found
 }
 
-/// The entries turned off here, by their keys. If another program has the file locked, that is an error: taken for an
-/// empty one, it would be written again without what is on it.
+/// The entries turned off here, by their keys. If another program has the file locked, or its drive isn't there, that
+/// is an error: taken for an empty one, it would be written again without what is on it.
 fn record(places: &Places) -> io::Result<BTreeSet<String>> {
     let text = match std::fs::read(&places.record) {
         Ok(text) => String::from_utf8_lossy(&text).into_owned(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) if crate::state::says_it_is_gone(&error, &places.record) => String::new(),
         Err(error) => {
             let message = format!("can't read which apps were turned off here: {error}");
             return Err(io::Error::new(error.kind(), message));
@@ -196,7 +196,7 @@ fn record(places: &Places) -> io::Result<BTreeSet<String>> {
 fn write_record(places: &Places, keys: &BTreeSet<String>) -> io::Result<()> {
     if keys.is_empty() {
         return match std::fs::remove_file(&places.record) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            Err(error) if !crate::state::says_it_is_gone(&error, &places.record) => Err(error),
             _ => Ok(()),
         };
     }
@@ -490,6 +490,16 @@ mod tests {
         assert_eq!(status_in(&places), status(&["Steam"], &["Discord"]));
 
         clean_up(&places);
+    }
+
+    #[test]
+    fn a_list_on_a_missing_drive_isnt_an_empty_one() {
+        let (_key, mut places) = places("startup-apps-away");
+        assert!(record(&places).unwrap().is_empty());
+        write_record(&places, &BTreeSet::new()).unwrap();
+        places.record = crate::state::tests::missing_drive().join("UpdateCheck").join("startup-apps.txt");
+        assert!(record(&places).is_err());
+        assert!(write_record(&places, &BTreeSet::new()).is_err());
     }
 
     /// One turned on in Task Manager and off there again was turned off there, and one gone is forgotten.
