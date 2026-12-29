@@ -552,8 +552,8 @@ fn take_own_files_along(from: &[Place], to: &[Place]) -> Option<String> {
             Err(error) => {
                 applog::warning("folders", format!("Couldn't copy the app's own files: {error}"));
                 failed = Some(format!(
-                    "Update Check couldn't copy its own files from {} to {}. Copy them there yourself, or it starts \
-                     without your checklist and the list of changes next time. ({error})",
+                    "Update Check couldn't copy its own files from {} to {}. Close it, then copy them there \
+                     yourself, or it starts without your checklist and the list of changes next time. ({error})",
                     folder.display(),
                     new.display()
                 ));
@@ -1300,7 +1300,8 @@ pub mod tests {
         // It didn't give up at once.
         assert!(start.elapsed() >= Duration::from_millis(5 + 10 + 20 + 40 + 80));
         drop(open);
-        copy_own_files(&old, &new).unwrap();
+        // A virus scanner may still be looking at them.
+        state::once_free(8, || copy_own_files(&old, &new)).unwrap();
         assert_eq!(list(&new), ["changes.json", "state.json"]);
         assert_eq!(read(&new, "state.json"), "checklist");
     }
