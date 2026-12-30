@@ -264,11 +264,26 @@ The reason is [the first seconds on the desktop](https://devblogs.microsoft.com/
 everything starting at once, not even Start would open.
 
 The tweak that goes around for it sets `StartupDelayInMSec` and `WaitforIdleState` to 0 under
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize`. `explorer.exe` does contain both names. The app
-doesn't offer it: Microsoft documents neither value, the gain was only ever timed by people trying it, and on a slow PC
-the desktop would stutter instead. Turning off programs nobody needs at sign-in, as **Startup apps** does, shortens the
-queue without that; the first 14 to 22 seconds stay. Update Check itself says it is ready first thing when it starts and
-holds up the next program for about 0.1 seconds.
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize`. Microsoft documents neither value. On throwaway PCs
+that start three tiny programs, Explorer read its first list of programs this long after its own start, for two
+sign-ins each:
+
+| Set to 0 | Windows 10 22H2 | Windows 11 26H2 |
+|---|---|---|
+| neither | 15.9 and 16.3 s | 31.9 and 29.1 s |
+| only `StartupDelayInMSec` | 7.2 and 6.8 s | 24.7 and 31.2 s |
+| only `WaitforIdleState` | 16.6 and 17.1 s | 18.0 and 19.0 s |
+| both | 7.1 and 6.2 s | 8.9 and 7.8 s |
+
+Windows 10 waits for about 10 seconds, and its `explorer.exe` doesn't contain the name `WaitforIdleState`. Windows 11
+also waits for the PC to have little to do, so it takes both. On the PC above, both brought the wait down to 0, and all
+programs were open after 6 to 7 seconds instead of 28 to 49. These are only two sign-ins, and other settings had changed
+by then too. Whether the desktop stutters meanwhile wasn't measured, nor was a PC with a hard disk.
+
+**Set up** offers it as optional, and only with Windows on an SSD: on a slower disk, programs that all start at once are
+what the wait is there for. Turning off programs nobody needs at sign-in, as **Startup apps** does, shortens the queue
+as well. Update Check itself says it is ready first thing when it starts and holds up the next program for about 0.1
+seconds.
 
 ## Deliberately left out
 
