@@ -189,15 +189,20 @@ rest you tick off yourself.
   your graphics. winget doesn't have them, so **Download** opens the maker's page.
 - **Windows**, in the order Settings lists them: night light, your monitors' refresh rate, your headphones or
   speakers, your microphone, where your files are saved, network, dark mode, the arrows on shortcuts, the taskbar (on
-  Windows 10 its Task view button, and how to turn off News and interests), the shortcuts for Sticky Keys and Delivery
-  Optimization. **Turn on**, **Apply** and **Hide** make Night light's schedule, dark mode and the taskbar changes as
-  Settings does, for your account; **Open** opens the page for the others. **Turn off** for Sticky Keys ends the
-  questions that come up when you press Shift five times, or hold the right Shift or Num Lock for a few seconds, as
-  happens in games: Windows then asks to turn on Sticky Keys, Filter Keys or Toggle Keys. The ones you use keep their
-  shortcut. Night light is also set to strength 53. Windows may only take it up when you sign in again, and where
-  you never used Night light, it is **Open** as well. Hiding the shortcut arrows and **Turn off** for Delivery
-  Optimization take administrator rights and are for every account; the arrows are fully gone after you sign in again.
+  Windows 10 its Task view button, and how to turn off News and interests), the delay for startup apps, the shortcuts
+  for Sticky Keys and Delivery Optimization. **Turn on**, **Apply** and **Hide** make Night light's schedule, dark
+  mode and the taskbar changes as Settings does, for your account; **Open** opens the page for the others. **Turn
+  off** for Sticky Keys ends the questions that come up when you press Shift five times, or hold the right Shift or
+  Num Lock for a few seconds, as happens in games: Windows then asks to turn on Sticky Keys, Filter Keys or Toggle
+  Keys. The ones you use keep their shortcut. Night light is also set to strength 53. Windows may only take it up when
+  you sign in again, and where you never used Night light, it is **Open** as well. Hiding the shortcut arrows and
+  **Turn off** for Delivery Optimization take administrator rights and are for every account; the arrows are fully
+  gone after you sign in again.
   With Delivery Optimization off, updates come only from Microsoft, and your PC sends none on to others.
+  After the sign-in, Windows holds the startup apps back for several seconds, so that the desktop runs smoothly first.
+  **Turn off** for the startup app delay ends that from the next sign-in. It is optional and only offered with Windows
+  on an SSD, as the desktop may stutter until the apps are open. Microsoft doesn't document it, so an update of Windows
+  may end it.
   Windows often runs a new monitor at 60 Hz, even where it can do 144. **Raise** picks the highest rate at the
   resolution you use, never one Settings marks with an asterisk, as Windows lowers the resolution for those and
   the monitor stretches the picture. It then asks whether the picture looks right, and goes back by itself
@@ -381,6 +386,9 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   Sticky Keys, Filter Keys and Toggle Keys are the bit `4` of `Flags` in `StickyKeys`, `Keyboard Response` and
   `ToggleKeys` under `HKCU\Control Panel\Accessibility`; the other bits stay, and `SystemParametersInfoW` has Windows
   go by it at once, as [Microsoft's guide for games](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/disabling-shortcut-keys-in-games) does.
+  The delay for startup apps is off with `StartupDelayInMSec` and `WaitforIdleState` at `0` in
+  `HKCU\...\CurrentVersion\Explorer\Serialize`, a key only Explorer reads. What it gains is in
+  [docs/debloat.md](docs/debloat.md#looked-at-why-start-up-programs-come-late).
   Night light's schedule and color are inside `Data` in
   `HKCU\...\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.settings`; the hours in
   it stay, and a value of an unknown form is left alone. Delivery Optimization is read through WMI and

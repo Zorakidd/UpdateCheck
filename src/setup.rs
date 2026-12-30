@@ -16,7 +16,9 @@ use crate::folders::{self, Whereabouts};
 use crate::graphics::{self, Vendor};
 use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
-use crate::{applog, apps, cleanup, delivery, devices, firefox, night_light, nvidia, razer, steam, sticky_keys, store};
+use crate::{
+    applog, apps, cleanup, delivery, devices, firefox, hardware, night_light, nvidia, razer, steam, sticky_keys, store,
+};
 
 // --- Windows settings ---------------------------------------------------------------------------------------
 
@@ -30,6 +32,8 @@ const RIGHT_AT_FIRST: [&str; 6] =
 const HIDE_EXTENSIONS: &str = "HideFileExt";
 /// Where Explorer takes the icons it draws from in place of its own, for every account.
 const SHELL_ICONS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons";
+/// Where Explorer looks for how long to hold back the startup apps after the sign-in. Windows comes without this key.
+const SERIALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize";
 /// What the Microsoft Store's settings are filed under, whether they are made here or by hand.
 const STORE: &str = "store-settings";
 /// The number of the arrow Explorer draws over the icons of shortcuts.
@@ -49,6 +53,9 @@ pub enum Tweak {
     /// What the app changes on the taskbar of Windows 10. News and interests is the user's to turn off, as Windows keeps
     /// its value from other programs too.
     TaskView,
+    /// The wait Explorer adds before it opens the startup apps. Settings has no switch for it and Microsoft doesn't
+    /// document it. Only offered with Windows on an SSD, as anything slower needs the wait.
+    StartupDelay,
     StickyKeys,
     /// Only in the developer build, as most people get by without them.
     FileExtensions,
@@ -63,12 +70,13 @@ pub enum Tweak {
 }
 
 impl Tweak {
-    pub const ALL: [Tweak; 14] = [
+    pub const ALL: [Tweak; 15] = [
         Tweak::NightLight,
         Tweak::DarkMode,
         Tweak::ShortcutArrows,
         Tweak::Taskbar,
         Tweak::TaskView,
+        Tweak::StartupDelay,
         Tweak::StickyKeys,
         Tweak::FileExtensions,
         Tweak::DeliveryOptimization,
@@ -87,6 +95,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "shortcut-arrows",
             Tweak::Taskbar => "taskbar",
             Tweak::TaskView => "task-view",
+            Tweak::StartupDelay => "startup-delay",
             Tweak::StickyKeys => "sticky-keys",
             Tweak::FileExtensions => "file-extensions",
             Tweak::DeliveryOptimization => "delivery-optimization",
@@ -106,6 +115,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "Shortcut arrows",
             Tweak::Taskbar => "Taskbar",
             Tweak::TaskView => "Task view button",
+            Tweak::StartupDelay => "Startup app delay",
             Tweak::StickyKeys => "Sticky Keys shortcuts",
             Tweak::FileExtensions => "File extensions",
             Tweak::DeliveryOptimization => "Delivery Optimization",
@@ -131,6 +141,10 @@ impl Tweak {
                  an icon with its label, and the Task view button is gone."
             }
             Tweak::TaskView => "Off the taskbar. Windows key+Tab does the same.",
+            Tweak::StartupDelay => {
+                "Startup apps open right after you sign in instead of several seconds later. The desktop may stutter until \
+                 they are open."
+            }
             Tweak::StickyKeys => {
                 "Pressing Shift five times or holding it, as in games, no longer brings up a question. Goes for \
                  Filter Keys and Toggle Keys too."
@@ -171,11 +185,17 @@ impl Tweak {
         }
     }
 
-    /// What the page says beside the button: the note, and whether Undo can take it back.
+    /// Whether it isn't for every PC, so the page is done without it as well.
+    pub fn is_optional(self) -> bool {
+        self == Tweak::StartupDelay
+    }
+
+    /// What the page says beside the button: whether it is optional, the note, and whether Undo can take it back.
     pub fn before(self) -> String {
+        let optional = if self.is_optional() { "Optional. " } else { "" };
         match self.undone_by() {
-            Some(who) => format!("{} Undo can't take this back, only {who} can.", self.note()),
-            None => self.note().to_owned(),
+            Some(who) => format!("{optional}{} Undo can't take this back, only {who} can.", self.note()),
+            None => format!("{optional}{}", self.note()),
         }
     }
 
@@ -187,6 +207,7 @@ impl Tweak {
             Tweak::ShortcutArrows => "Hid the arrows on shortcuts",
             Tweak::Taskbar => "Changed the taskbar",
             Tweak::TaskView => "Hid the Task view button",
+            Tweak::StartupDelay => "Turned off the delay for startup apps",
             Tweak::StickyKeys => "Turned off the shortcuts for Sticky Keys",
             Tweak::FileExtensions => "Turned on file extensions",
             Tweak::DeliveryOptimization => "Turned off downloads from other PCs",
@@ -202,7 +223,11 @@ impl Tweak {
     pub fn button(self) -> &'static str {
         match self {
             Tweak::NightLight | Tweak::DarkMode | Tweak::FileExtensions => "Turn on",
-            Tweak::StickyKeys | Tweak::DeliveryOptimization | Tweak::Store | Tweak::NvidiaRewards => "Turn off",
+            Tweak::StartupDelay
+            | Tweak::StickyKeys
+            | Tweak::DeliveryOptimization
+            | Tweak::Store
+            | Tweak::NvidiaRewards => "Turn off",
             Tweak::Firefox | Tweak::Steam => "Change",
             Tweak::Taskbar => "Apply",
             Tweak::RazerExtras => "Patch",
@@ -216,7 +241,8 @@ impl Tweak {
         self == Tweak::UblockOrigin
     }
 
-    /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name. None for the shortcut arrows,
+    /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name, or for the startup delay those
+    /// Explorer reads. None for the shortcut arrows,
     /// Delivery Optimization and Razer's services, which are the PC's, for Night light and Sticky Keys, whose values
     /// are more than a number, and for the apps, which keep their settings in places of their own.
     fn values(self) -> &'static [(&'static str, &'static str, u32)] {
@@ -247,6 +273,8 @@ impl Tweak {
                 (ADVANCED, "TaskbarFlashing", 1),
             ],
             Tweak::TaskView => &[(ADVANCED, "ShowTaskViewButton", 0)],
+            // The wait itself, and whether Explorer then goes on waiting until the PC has little to do.
+            Tweak::StartupDelay => &[(SERIALIZE, "StartupDelayInMSec", 0), (SERIALIZE, "WaitforIdleState", 0)],
             Tweak::FileExtensions => &[(ADVANCED, HIDE_EXTENSIONS, 0)],
         }
     }
@@ -269,7 +297,7 @@ impl Tweak {
             Tweak::NvidiaRewards => nvidia::rewards_off(),
             Tweak::RazerExtras => razer::extras_off(),
             Tweak::Steam => Some(steam::is_set()),
-            Tweak::DarkMode | Tweak::Taskbar | Tweak::TaskView | Tweak::FileExtensions => {
+            Tweak::DarkMode | Tweak::Taskbar | Tweak::TaskView | Tweak::StartupDelay | Tweak::FileExtensions => {
                 Some(is_set_under(self.values(), ""))
             }
         }
@@ -321,7 +349,7 @@ impl Tweak {
                 self.set_for_good(&changes::journal(), back, steam::set)
             }
             Tweak::StickyKeys => self.write(&sticky_keys::without_shortcuts()),
-            Tweak::DarkMode | Tweak::Taskbar | Tweak::TaskView | Tweak::FileExtensions => {
+            Tweak::DarkMode | Tweak::Taskbar | Tweak::TaskView | Tweak::StartupDelay | Tweak::FileExtensions => {
                 self.write(&sets_under(self.values(), ""))
             }
         }
@@ -774,6 +802,8 @@ impl Found {
                 text: "Right-click an empty spot on the taskbar, then News and interests > Turn off.",
                 open: None,
             })),
+            // Apps > Startup
+            tweak(Tweak::StartupDelay),
             // Accessibility > Keyboard
             tweak(Tweak::StickyKeys),
             // Windows Update, Advanced options
@@ -915,6 +945,7 @@ pub fn look() -> Found {
         .filter(|tweak| match tweak {
             Tweak::Taskbar => windows_11,
             Tweak::TaskView => !windows_11,
+            Tweak::StartupDelay => hardware::on_ssd(&system::windows_dir()),
             Tweak::FileExtensions => cleanup::DEVELOPER,
             _ => true,
         })
@@ -1009,6 +1040,11 @@ impl Setting {
             Setting::RefreshRate(_) => "refresh-rate",
             Setting::Folders(_) => FOLDERS,
         }
+    }
+
+    /// Whether it is part of what there is to do. An optional one only is once it is made.
+    pub fn counts(&self) -> bool {
+        !matches!(self, Setting::Made(tweak, false) if tweak.is_optional())
     }
 
     /// Whether it is done. `ticked` are the keys of what the user ticked off.
@@ -1266,6 +1302,7 @@ mod tests {
             (Tweak::DarkMode, true),
             (Tweak::ShortcutArrows, false),
             (Tweak::Taskbar, false),
+            (Tweak::StartupDelay, false),
             (Tweak::StickyKeys, true),
         ];
         let keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
@@ -1277,6 +1314,7 @@ mod tests {
                 "dark-mode",
                 "shortcut-arrows",
                 "taskbar",
+                "startup-delay",
                 "sticky-keys",
                 "delivery-optimization"
             ]
@@ -1287,7 +1325,7 @@ mod tests {
         let windows = found.windows();
         assert_eq!(windows.iter().map(Setting::key).collect::<Vec<_>>(), keys);
         assert_eq!(windows[0], Setting::Made(Tweak::NightLight, true));
-        assert_eq!(windows[6], Setting::Made(Tweak::DeliveryOptimization, false));
+        assert_eq!(windows[7], Setting::Made(Tweak::DeliveryOptimization, false));
         // Monitors and devices to choose from come where Settings has them.
         found.displays = vec![monitor("LG", 60)];
         found.speakers = vec![device("Headset", true, true)];
@@ -1297,6 +1335,16 @@ mod tests {
         // The normal build never finds this one.
         found.tweaks.push((Tweak::FileExtensions, false));
         assert_eq!(found.windows()[4], Setting::Made(Tweak::FileExtensions, false));
+    }
+
+    #[test]
+    fn what_is_optional_says_so_and_is_nothing_left_to_do() {
+        for tweak in Tweak::ALL {
+            let optional = tweak == Tweak::StartupDelay;
+            assert_eq!(tweak.before().starts_with("Optional. "), optional, "{tweak:?}");
+            assert_eq!(Setting::Made(tweak, false).counts(), !optional, "{tweak:?}");
+            assert!(Setting::Made(tweak, true).counts(), "{tweak:?}");
+        }
     }
 
     #[test]

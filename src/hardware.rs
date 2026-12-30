@@ -472,6 +472,16 @@ impl Disk {
         }
     }
 
+    /// Whether it is an SSD, so not where Windows can't tell. A memory card and the memory chip of a small laptop have
+    /// no moving parts either, but most are slower.
+    pub fn is_ssd(&self) -> bool {
+        match self.bus {
+            BUS_NVME => true,
+            BUS_SD | BUS_MMC | BUS_UFS | BUS_VIRTUAL | BUS_FILE_BACKED_VIRTUAL => false,
+            _ => self.solid_state == Some(true) && !self.removable_media,
+        }
+    }
+
     /// The drive letters of its volumes, such as "C:".
     pub fn letters(&self) -> Vec<String> {
         let mut letters: Vec<String> = self
@@ -674,6 +684,12 @@ pub fn disks_holding(path: &std::path::Path) -> Option<Vec<u32>> {
     let real = real.to_string_lossy();
     let volume = real.strip_prefix(r"\\?\Volume{").and_then(|rest| rest.find('}')).map(|end| &real[..12 + end])?;
     volume_disks(&open_device(volume)?)
+}
+
+/// Whether `path` is on an SSD, or on several disks that all are.
+pub fn on_ssd(path: &std::path::Path) -> bool {
+    let is_ssd = |&number: &u32| disk(number, &mut HashMap::new()).is_some_and(|disk| disk.is_ssd());
+    disks_holding(path).is_some_and(|disks| !disks.is_empty() && disks.iter().all(is_ssd))
 }
 
 /// The drive letters and folders a volume is mounted at. `room` UTF-16 units are tried first, and as many as the
@@ -1014,6 +1030,51 @@ mod tests {
         let paths = volume_paths(&name, 1024);
         assert!(paths.iter().any(|path| path.eq_ignore_ascii_case(&root)), "{root} not in {paths:?}");
         assert_eq!(volume_paths(&name, 1), paths);
+    }
+
+    #[test]
+    fn only_an_ssd_is_taken_for_one() {
+        let disk = |bus, solid_state, removable_media| Disk {
+            number: 0,
+            model: String::new(),
+            serial: String::new(),
+            size: 1,
+            bus,
+            removable_media,
+            solid_state,
+            volumes: Vec::new(),
+        };
+        for (bus, solid_state, expected) in [
+            (BUS_NVME, Some(true), true),
+            (BUS_NVME, None, true),
+            (BUS_SATA, Some(true), true),
+            (BUS_SATA, Some(false), false),
+            (BUS_SATA, None, false),
+            (BUS_RAID, Some(true), true),
+            (BUS_RAID, Some(false), false),
+            (BUS_SPACES, None, false),
+            // Nothing in them moves either, but they aren't SSDs.
+            (BUS_MMC, Some(true), false),
+            (BUS_SD, Some(true), false),
+            (BUS_UFS, Some(true), false),
+            // What they are kept on is anyone's guess.
+            (BUS_VIRTUAL, Some(true), false),
+            (BUS_FILE_BACKED_VIRTUAL, Some(true), false),
+        ] {
+            assert_eq!(disk(bus, solid_state, false).is_ssd(), expected, "bus {bus}, {solid_state:?}");
+        }
+        assert!(!disk(BUS_USB, Some(true), true).is_ssd(), "a USB stick");
+    }
+
+    #[test]
+    fn a_path_is_on_an_ssd_if_all_its_disks_are() {
+        let windows = system::windows_dir();
+        let numbers = disks_holding(&windows).expect("the Windows folder's disk");
+        let listed: Vec<Disk> = disks().into_iter().filter(|disk| numbers.contains(&disk.number)).collect();
+        assert_eq!(listed.len(), numbers.len());
+        assert_eq!(on_ssd(&windows), listed.iter().all(Disk::is_ssd));
+        // A share is on no disk of this PC.
+        assert!(!on_ssd(std::path::Path::new(r"\\localhost\C$\Windows")));
     }
 
     #[test]

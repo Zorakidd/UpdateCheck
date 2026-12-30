@@ -237,9 +237,10 @@ impl App {
             return;
         };
         let setup_done = &self.state.setup_done;
+        let settings = || windows.iter().chain(app_settings).filter(|setting| setting.counts());
         let done = drivers.iter().filter(|offer| offer.installed).count()
-            + windows.iter().chain(app_settings).filter(|setting| setting.is_done(setup_done)).count();
-        let total = drivers.len() + windows.len() + app_settings.len();
+            + settings().filter(|setting| setting.is_done(setup_done)).count();
+        let total = drivers.len() + settings().count();
 
         ui::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());

@@ -16,10 +16,11 @@ use crate::system;
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
 /// What the app reads and may change, copied into a new sandbox so the window shows what it would on this PC.
-const COPIED: [&str; 22] = [
+const COPIED: [&str; 23] = [
     r"Software\Microsoft\Windows\CurrentVersion\Run",
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved",
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize",
     r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager",
     r"Software\Microsoft\Windows\CurrentVersion\SearchSettings",
     r"Software\Microsoft\Windows\CurrentVersion\Search",
