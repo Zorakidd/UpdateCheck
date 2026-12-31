@@ -146,7 +146,8 @@ so you see at a glance which steps matter this week.
   you are signed in to it, since only it can open your files that are online only.
 - **For the whole PC** lists services, scheduled tasks, optional features and old extras of Windows that most PCs
   never need, where the PC has them: Telemetry (recommended, except on a PC that an organization manages, which may
-  need it), Program Compatibility Assistant, Intel's ME WMI provider, the location service (only on desktop PCs, as
+  need it), Program Compatibility Assistant, Windows Health and Optimized Experiences (only on desktop PCs, as it
+  runs the adaptive energy saver on laptops), Intel's ME WMI provider, the location service (only on desktop PCs, as
   laptops need it for the time zone and Find my device), Windows' AI components (set to start only when a feature
   asks for them), the search for a mobile data modem, offline maps, Work Folders, SMB Direct, PowerShell 2.0
   (recommended), SMB 1.0, Internet Explorer 11 (only on Windows 10),
@@ -375,7 +376,8 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   along; the apps kept for new accounts from
   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications`. Changing them runs one
   PowerShell script as administrator that calls Windows' own programs: `sc.exe config` and `stop` (Telemetry, the
-  compatibility assistant, the ME provider, location and offline maps to Disabled, the AI components to Manual),
+  compatibility assistant, the health service `whesvc`, the ME provider, location and offline maps to Disabled, the AI
+  components to Manual),
   `schtasks.exe /Change /DISABLE` (the telemetry tasks `Customer Experience Improvement Program\Consolidator` and
   `UsbCeip`, `Feedback\Siuf\DmClient` and `DmClientOnScenarioDownload`, `WwanSvc\OobeDiscovery`, and
   `Maps\MapsToastTask` and `MapsUpdateTask`) and `Dism.exe` with `/Disable-Feature`, `/Remove-Capability` or

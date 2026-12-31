@@ -125,7 +125,7 @@ struct Spec {
     feature: Option<Feature>,
 }
 
-const PARTS: [Spec; 15] = [
+const PARTS: [Spec; 16] = [
     Spec {
         key: "DiagTrack",
         name: "Telemetry",
@@ -150,6 +150,17 @@ const PARTS: [Spec; 15] = [
         recommended: false,
         only: Only::Any,
         services: &[Service { name: "PcaSvc", off: Start::Disabled }],
+        tasks: &[],
+        feature: None,
+    },
+    Spec {
+        key: "whesvc",
+        name: "Windows Health and Optimized Experiences",
+        note: "Records what the PC is doing when Windows gets slow, for the reports you send in Feedback Hub. On \
+               laptops it also runs the adaptive energy saver.",
+        recommended: false,
+        only: Only::Desktop,
+        services: &[Service { name: "whesvc", off: Start::Disabled }],
         tasks: &[],
         feature: None,
     },
@@ -950,9 +961,10 @@ mod tests {
         // is used for.
         let picked: Vec<&str> = Part::all().filter(|part| part.recommended()).map(Part::key).collect();
         assert_eq!(picked, ["DiagTrack", "PowerShellV2"]);
-        // Location is never offered on a laptop, and Internet Explorer not where its file only opens Edge.
+        // The health service and location are never offered on a laptop, and Internet Explorer not where its file only
+        // opens Edge.
         let only = |only: Only| Part::all().filter(|part| part.spec().only == only).map(Part::key).collect::<Vec<_>>();
-        assert_eq!(only(Only::Desktop), ["lfsvc"]);
+        assert_eq!(only(Only::Desktop), ["whesvc", "lfsvc"]);
         assert_eq!(only(Only::Windows10), ["InternetExplorer"]);
         for part in Part::all() {
             let spec = part.spec();
