@@ -30,6 +30,13 @@ const RIGHT_AT_FIRST: [&str; 6] =
     ["TaskbarAl", "TaskbarGlomLevel", "MMTaskbarGlomLevel", "MMTaskbarEnabled", "TaskbarBadges", "TaskbarFlashing"];
 /// The value in it that has Explorer leave the ending off the names of files.
 const HIDE_EXTENSIONS: &str = "HideFileExt";
+/// The one that says whether Explorer shows hidden files: 1 for yes, 2 for no.
+const HIDDEN: &str = "Hidden";
+/// Most of what Settings has for the Start menu of Windows 11.
+const START: &str = r"Software\Microsoft\Windows\CurrentVersion\Start";
+const CLIPBOARD: &str = r"Software\Microsoft\Clipboard";
+/// The first build with a clipboard history, version 1809 of Windows 10.
+const FIRST_WITH_CLIPBOARD_HISTORY: u32 = 17763;
 /// Where Explorer takes the icons it draws from in place of its own, for every account.
 const SHELL_ICONS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons";
 /// Where Explorer looks for how long to hold back the startup apps after the sign-in. Windows comes without this key.
@@ -47,6 +54,8 @@ pub enum Tweak {
     NightLight,
     DarkMode,
     ShortcutArrows,
+    /// What the Start menu of Windows 11 shows, all at once. Its tips and ads go with Windows ads on the Apps tab.
+    StartMenu,
     /// How the taskbar of Windows 11 looks, all at once. The Widgets button goes with Widgets on the Apps tab, as
     /// Windows keeps its value from other programs, and so it does what is pinned.
     Taskbar,
@@ -59,6 +68,9 @@ pub enum Tweak {
     StickyKeys,
     /// Only in the developer build, as most people get by without them.
     FileExtensions,
+    /// Those of the user and of programs. Windows' own protected ones have a value of their own and stay hidden.
+    HiddenFiles,
+    ClipboardHistory,
     DeliveryOptimization,
     Firefox,
     UblockOrigin,
@@ -70,15 +82,18 @@ pub enum Tweak {
 }
 
 impl Tweak {
-    pub const ALL: [Tweak; 15] = [
+    pub const ALL: [Tweak; 18] = [
         Tweak::NightLight,
         Tweak::DarkMode,
         Tweak::ShortcutArrows,
+        Tweak::StartMenu,
         Tweak::Taskbar,
         Tweak::TaskView,
         Tweak::StartupDelay,
         Tweak::StickyKeys,
         Tweak::FileExtensions,
+        Tweak::HiddenFiles,
+        Tweak::ClipboardHistory,
         Tweak::DeliveryOptimization,
         Tweak::Firefox,
         Tweak::UblockOrigin,
@@ -93,11 +108,14 @@ impl Tweak {
             Tweak::NightLight => "night-light",
             Tweak::DarkMode => "dark-mode",
             Tweak::ShortcutArrows => "shortcut-arrows",
+            Tweak::StartMenu => "start-menu",
             Tweak::Taskbar => "taskbar",
             Tweak::TaskView => "task-view",
             Tweak::StartupDelay => "startup-delay",
             Tweak::StickyKeys => "sticky-keys",
             Tweak::FileExtensions => "file-extensions",
+            Tweak::HiddenFiles => "hidden-files",
+            Tweak::ClipboardHistory => "clipboard-history",
             Tweak::DeliveryOptimization => "delivery-optimization",
             Tweak::Firefox => "firefox-settings",
             Tweak::UblockOrigin => "ublock-origin",
@@ -113,11 +131,14 @@ impl Tweak {
             Tweak::NightLight => "Night light",
             Tweak::DarkMode => "Dark mode",
             Tweak::ShortcutArrows => "Shortcut arrows",
+            Tweak::StartMenu => "Start menu",
             Tweak::Taskbar => "Taskbar",
             Tweak::TaskView => "Task view button",
             Tweak::StartupDelay => "Startup app delay",
             Tweak::StickyKeys => "Sticky Keys shortcuts",
             Tweak::FileExtensions => "File extensions",
+            Tweak::HiddenFiles => "Hidden files",
+            Tweak::ClipboardHistory => "Clipboard history",
             Tweak::DeliveryOptimization => "Delivery Optimization",
             Tweak::Firefox => "Firefox",
             Tweak::UblockOrigin => "uBlock Origin",
@@ -136,6 +157,10 @@ impl Tweak {
             }
             Tweak::DarkMode => "Windows and apps in dark colors.",
             Tweak::ShortcutArrows => "Off shortcut icons for every account, after signing in again.",
+            Tweak::StartMenu => {
+                "Pinned apps, then all apps as a list. No recently added or most used apps, websites or recent files, \
+                 which also go from File Explorer and jump lists."
+            }
             Tweak::Taskbar => {
                 "Icons in the middle, one for each app, on every display. They can flash and show numbers. Search is \
                  an icon with its label, and the Task view button is gone."
@@ -150,6 +175,13 @@ impl Tweak {
                  Filter Keys and Toggle Keys too."
             }
             Tweak::FileExtensions => "Full names in File Explorer, such as main.rs. An open folder may need F5.",
+            Tweak::HiddenFiles => {
+                "Shown pale in File Explorer, such as the folder AppData. Windows' own protected files stay hidden. An \
+                 open folder may need F5."
+            }
+            Tweak::ClipboardHistory => {
+                "Windows key+V shows the last things you copied, passwords too. A restart clears all but what you pin."
+            }
             Tweak::DeliveryOptimization => "Updates only from Microsoft, and none sent on to other PCs.",
             Tweak::Firefox => {
                 "Strict tracking protection, HTTPS only, and websites are told not to sell your data. Usage data, \
@@ -187,7 +219,7 @@ impl Tweak {
 
     /// Whether it isn't for every PC, so the page is done without it as well.
     pub fn is_optional(self) -> bool {
-        self == Tweak::StartupDelay
+        matches!(self, Tweak::StartupDelay | Tweak::HiddenFiles | Tweak::ClipboardHistory)
     }
 
     /// What the page says beside the button: whether it is optional, the note, and whether Undo can take it back.
@@ -205,11 +237,14 @@ impl Tweak {
             Tweak::NightLight => "Turned on Night light's schedule",
             Tweak::DarkMode => "Turned on dark mode",
             Tweak::ShortcutArrows => "Hid the arrows on shortcuts",
+            Tweak::StartMenu => "Changed the Start menu",
             Tweak::Taskbar => "Changed the taskbar",
             Tweak::TaskView => "Hid the Task view button",
             Tweak::StartupDelay => "Turned off the delay for startup apps",
             Tweak::StickyKeys => "Turned off the shortcuts for Sticky Keys",
             Tweak::FileExtensions => "Turned on file extensions",
+            Tweak::HiddenFiles => "Made hidden files visible",
+            Tweak::ClipboardHistory => "Turned on the clipboard history",
             Tweak::DeliveryOptimization => "Turned off downloads from other PCs",
             Tweak::Firefox => "Changed Firefox's settings",
             Tweak::UblockOrigin => "",
@@ -222,14 +257,15 @@ impl Tweak {
 
     pub fn button(self) -> &'static str {
         match self {
-            Tweak::NightLight | Tweak::DarkMode | Tweak::FileExtensions => "Turn on",
+            Tweak::NightLight | Tweak::DarkMode | Tweak::FileExtensions | Tweak::ClipboardHistory => "Turn on",
             Tweak::StartupDelay
             | Tweak::StickyKeys
             | Tweak::DeliveryOptimization
             | Tweak::Store
             | Tweak::NvidiaRewards => "Turn off",
             Tweak::Firefox | Tweak::Steam => "Change",
-            Tweak::Taskbar => "Apply",
+            Tweak::StartMenu | Tweak::Taskbar => "Apply",
+            Tweak::HiddenFiles => "Show",
             Tweak::RazerExtras => "Patch",
             Tweak::UblockOrigin => "Open",
             Tweak::ShortcutArrows | Tweak::TaskView => "Hide",
@@ -258,6 +294,14 @@ impl Tweak {
             | Tweak::NvidiaRewards
             | Tweak::RazerExtras
             | Tweak::Steam => &[],
+            Tweak::StartMenu => &[
+                (START, "ShowRecentList", 0),
+                (START, "ShowFrequentList", 0),
+                (ADVANCED, "Start_TrackDocs", 0),
+                (ADVANCED, "Start_RecoPersonalizedSites", 0),
+                // 0 sorts all apps into categories, 1 makes them a grid, and 2 a list.
+                (START, "AllAppsViewMode", 2),
+            ],
             Tweak::Taskbar => &[
                 // 0 hides search, 1 shows its icon, 2 the box, and 3 the icon with its label.
                 (SEARCH, "SearchboxTaskbarMode", 3),
@@ -276,6 +320,8 @@ impl Tweak {
             // The wait itself, and whether Explorer then goes on waiting until the PC has little to do.
             Tweak::StartupDelay => &[(SERIALIZE, "StartupDelayInMSec", 0), (SERIALIZE, "WaitforIdleState", 0)],
             Tweak::FileExtensions => &[(ADVANCED, HIDE_EXTENSIONS, 0)],
+            Tweak::HiddenFiles => &[(ADVANCED, HIDDEN, 1)],
+            Tweak::ClipboardHistory => &[(CLIPBOARD, "EnableClipboardHistory", 1)],
         }
     }
 
@@ -297,9 +343,15 @@ impl Tweak {
             Tweak::NvidiaRewards => nvidia::rewards_off(),
             Tweak::RazerExtras => razer::extras_off(),
             Tweak::Steam => Some(steam::is_set()),
-            Tweak::DarkMode | Tweak::Taskbar | Tweak::TaskView | Tweak::StartupDelay | Tweak::FileExtensions => {
-                Some(is_set_under(self.values(), ""))
-            }
+            Tweak::ClipboardHistory if clipboard_history_is_barred() => None,
+            Tweak::DarkMode
+            | Tweak::StartMenu
+            | Tweak::Taskbar
+            | Tweak::TaskView
+            | Tweak::StartupDelay
+            | Tweak::FileExtensions
+            | Tweak::HiddenFiles
+            | Tweak::ClipboardHistory => Some(is_set_under(self.values(), "")),
         }
     }
 
@@ -349,9 +401,14 @@ impl Tweak {
                 self.set_for_good(&changes::journal(), back, steam::set)
             }
             Tweak::StickyKeys => self.write(&sticky_keys::without_shortcuts()),
-            Tweak::DarkMode | Tweak::Taskbar | Tweak::TaskView | Tweak::StartupDelay | Tweak::FileExtensions => {
-                self.write(&sets_under(self.values(), ""))
-            }
+            Tweak::DarkMode
+            | Tweak::StartMenu
+            | Tweak::Taskbar
+            | Tweak::TaskView
+            | Tweak::StartupDelay
+            | Tweak::FileExtensions
+            | Tweak::HiddenFiles
+            | Tweak::ClipboardHistory => self.write(&sets_under(self.values(), "")),
         }
     }
 
@@ -397,7 +454,7 @@ pub fn announce_values<'a>(values: impl Iterator<Item = (&'a str, &'a str)>) {
     for (key, name) in values {
         colors |= key == PERSONALIZE;
         keyboard |= sticky_keys::KEYS.contains(&key);
-        names |= key == ADVANCED && name == HIDE_EXTENSIONS;
+        names |= key == ADVANCED && [HIDE_EXTENSIONS, HIDDEN].contains(&name);
         taskbar |= key == SEARCH || key == ADVANCED;
     }
     if names {
@@ -415,6 +472,12 @@ pub fn announce_values<'a>(values: impl Iterator<Item = (&'a str, &'a str)>) {
             announce(windows_sys::w!("TraySettings"));
         }
     }
+}
+
+/// Whether an organization keeps the clipboard history off for every account.
+fn clipboard_history_is_barred() -> bool {
+    let policy = r"SOFTWARE\Policies\Microsoft\Windows\System";
+    system::reg_dword(Hive::LocalMachine, policy, "AllowClipboardHistory") == Some(0)
 }
 
 /// Has Explorer draw an empty icon in place of the arrow on shortcuts. That is set for the whole PC, so reg.exe
@@ -782,6 +845,9 @@ impl Found {
             self.folders.clone().map(Setting::Folders),
             // System > Advanced
             tweak(Tweak::FileExtensions),
+            tweak(Tweak::HiddenFiles),
+            // System > Clipboard
+            tweak(Tweak::ClipboardHistory),
             // Network & internet
             guide(
                 "network",
@@ -793,6 +859,8 @@ impl Found {
             tweak(Tweak::DarkMode),
             // Themes, Desktop icon settings
             tweak(Tweak::ShortcutArrows),
+            // Start
+            tweak(Tweak::StartMenu),
             // Taskbar
             tweak(Tweak::Taskbar),
             tweak(Tweak::TaskView),
@@ -943,10 +1011,11 @@ pub fn look() -> Found {
     let tweaks = Tweak::ALL
         .into_iter()
         .filter(|tweak| match tweak {
-            Tweak::Taskbar => windows_11,
+            Tweak::StartMenu | Tweak::Taskbar => windows_11,
             Tweak::TaskView => !windows_11,
             Tweak::StartupDelay => hardware::on_ssd(&system::windows_dir()),
             Tweak::FileExtensions => cleanup::DEVELOPER,
+            Tweak::ClipboardHistory => build.is_some_and(|build| build >= FIRST_WITH_CLIPBOARD_HISTORY),
             _ => true,
         })
         .filter_map(|tweak| Some((tweak, tweak.is_set()?)))
@@ -1301,6 +1370,7 @@ mod tests {
         found.tweaks = vec![
             (Tweak::DarkMode, true),
             (Tweak::ShortcutArrows, false),
+            (Tweak::StartMenu, false),
             (Tweak::Taskbar, false),
             (Tweak::StartupDelay, false),
             (Tweak::StickyKeys, true),
@@ -1313,6 +1383,7 @@ mod tests {
                 "network",
                 "dark-mode",
                 "shortcut-arrows",
+                "start-menu",
                 "taskbar",
                 "startup-delay",
                 "sticky-keys",
@@ -1325,7 +1396,7 @@ mod tests {
         let windows = found.windows();
         assert_eq!(windows.iter().map(Setting::key).collect::<Vec<_>>(), keys);
         assert_eq!(windows[0], Setting::Made(Tweak::NightLight, true));
-        assert_eq!(windows[7], Setting::Made(Tweak::DeliveryOptimization, false));
+        assert_eq!(windows[8], Setting::Made(Tweak::DeliveryOptimization, false));
         // Monitors and devices to choose from come where Settings has them.
         found.displays = vec![monitor("LG", 60)];
         found.speakers = vec![device("Headset", true, true)];
@@ -1334,13 +1405,15 @@ mod tests {
         assert_eq!(keys[..5], ["night-light", "refresh-rate", "main-speakers", "main-microphone", "network"]);
         // The normal build never finds this one.
         found.tweaks.push((Tweak::FileExtensions, false));
-        assert_eq!(found.windows()[4], Setting::Made(Tweak::FileExtensions, false));
+        found.tweaks.extend([(Tweak::ClipboardHistory, true), (Tweak::HiddenFiles, false)]);
+        let keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
+        assert_eq!(keys[4..8], ["file-extensions", "hidden-files", "clipboard-history", "network"]);
     }
 
     #[test]
     fn what_is_optional_says_so_and_is_nothing_left_to_do() {
         for tweak in Tweak::ALL {
-            let optional = tweak == Tweak::StartupDelay;
+            let optional = [Tweak::StartupDelay, Tweak::HiddenFiles, Tweak::ClipboardHistory].contains(&tweak);
             assert_eq!(tweak.before().starts_with("Optional. "), optional, "{tweak:?}");
             assert_eq!(Setting::Made(tweak, false).counts(), !optional, "{tweak:?}");
             assert!(Setting::Made(tweak, true).counts(), "{tweak:?}");

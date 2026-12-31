@@ -188,10 +188,11 @@ rest you tick off yourself.
 - **Drivers**: first AMD's or Intel's chipset driver for your processor, then NVIDIA App or AMD Software for
   your graphics. winget doesn't have them, so **Download** opens the maker's page.
 - **Windows**, in the order Settings lists them: night light, your monitors' refresh rate, your headphones or
-  speakers, your microphone, where your files are saved, network, dark mode, the arrows on shortcuts, the taskbar (on
-  Windows 10 its Task view button, and how to turn off News and interests), the delay for startup apps, the shortcuts
-  for Sticky Keys and Delivery Optimization. **Turn on**, **Apply** and **Hide** make Night light's schedule, dark
-  mode and the taskbar changes as Settings does, for your account; **Open** opens the page for the others. **Turn
+  speakers, your microphone, where your files are saved, hidden files, the clipboard history, network, dark mode, the
+  arrows on shortcuts, on Windows 11 the Start menu, the taskbar (on Windows 10 its Task view button, and how to turn
+  off News and interests), the delay for startup apps, the shortcuts for Sticky Keys and Delivery Optimization. **Turn
+  on**, **Show**, **Apply** and **Hide** make Night light's schedule, dark mode, hidden files, the clipboard history,
+  the Start menu and the taskbar as Settings does, for your account; **Open** opens the page for the others. **Turn
   off** for Sticky Keys ends the questions that come up when you press Shift five times, or hold the right Shift or
   Num Lock for a few seconds, as happens in games: Windows then asks to turn on Sticky Keys, Filter Keys or Toggle
   Keys. The ones you use keep their shortcut. Night light is also set to strength 53. Windows may only take it up when
@@ -210,6 +211,13 @@ rest you tick off yourself.
   Windows keeps one device for sound and another for calls, as in Discord or Teams, which is why a call can
   end up on the wrong one. **Choose** lists your devices, and **Use this one** makes the one you picked both.
   Nothing changes before that. With a mixer that has a channel for each, leave them as they are.
+  **Hidden files** and **Clipboard history** are optional. File Explorer then shows files and folders that are hidden,
+  though not the ones Windows protects, and Windows key+V lists what you copied, which can be a password too. Windows
+  forgets it with a restart, except for what you pinned.
+  The Start menu's **Apply** leaves your pinned apps and a list of all apps. Recently added and most used apps, recent
+  files and websites go, and with them the recent files in File Explorer and in jump lists, as Windows has one switch
+  for all three. The list needs a Windows 11 with the Start menu that shows all apps below the pinned ones; an older
+  one has the list anyway. Tips and ads in Start go with Windows ads on the **Apps** tab.
   **Apply** sets the whole taskbar at once: icons in the middle, one for each app, on every display, with numbers and
   flashing, search as an icon with its label, and no Task view button. Only what differs is changed, and Undo under
   **Settings > Changes** brings it back. Some of it may show only after you sign in again. What is pinned stays as it
@@ -379,7 +387,10 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `HKCU\...\CurrentVersion\Themes\Personalize` to `0`. The taskbar is `SearchboxTaskbarMode` in
   `HKCU\...\CurrentVersion\Search` at `3`, and in `HKCU\...\CurrentVersion\Explorer\Advanced` `ShowTaskViewButton`,
   `TaskbarGlomLevel` and `MMTaskbarGlomLevel` at `0`, and `TaskbarAl`, `MMTaskbarEnabled`, `TaskbarBadges` and
-  `TaskbarFlashing` at `1`. File extensions set `HideFileExt` there to `0`. Each is followed by the
+  `TaskbarFlashing` at `1`. File extensions set `HideFileExt` there to `0`, and hidden files `Hidden` to `1`. The Start
+  menu sets `Start_TrackDocs` and `Start_RecoPersonalizedSites` there to `0`, and in `HKCU\...\CurrentVersion\Start`
+  `ShowRecentList` and `ShowFrequentList` to `0` and `AllAppsViewMode` to `2`. The clipboard history is
+  `EnableClipboardHistory` in `HKCU\Software\Microsoft\Clipboard` at `1`. Each is followed by the
   `WM_SETTINGCHANGE` Settings sends, and none is a policy, so Settings can still change them. News and interests on
   Windows 10 is only read, from `ShellFeedsTaskbarViewMode` and `UnpinReason` in `HKCU\...\CurrentVersion\Feeds` and
   the policy `EnableFeeds` in `HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds`. The shortcuts for
