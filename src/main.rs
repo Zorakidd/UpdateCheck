@@ -31,6 +31,7 @@ mod onedrive;
 mod options;
 mod pcinfo;
 mod pending;
+mod power;
 mod programs;
 mod protection;
 mod provisioned;

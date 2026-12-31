@@ -18,6 +18,7 @@ use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
 use crate::{
     applog, apps, cleanup, delivery, devices, firefox, hardware, night_light, nvidia, razer, steam, sticky_keys, store,
+    tweaks,
 };
 
 // --- Windows settings ---------------------------------------------------------------------------------------
@@ -71,6 +72,8 @@ pub enum Tweak {
     /// Those of the user and of programs. Windows' own protected ones have a value of their own and stay hidden.
     HiddenFiles,
     ClipboardHistory,
+    /// Without it, shutting down ends Windows completely. Hibernation itself stays as it is.
+    FastStartup,
     DeliveryOptimization,
     Firefox,
     UblockOrigin,
@@ -82,7 +85,7 @@ pub enum Tweak {
 }
 
 impl Tweak {
-    pub const ALL: [Tweak; 18] = [
+    pub const ALL: [Tweak; 19] = [
         Tweak::NightLight,
         Tweak::DarkMode,
         Tweak::ShortcutArrows,
@@ -94,6 +97,7 @@ impl Tweak {
         Tweak::FileExtensions,
         Tweak::HiddenFiles,
         Tweak::ClipboardHistory,
+        Tweak::FastStartup,
         Tweak::DeliveryOptimization,
         Tweak::Firefox,
         Tweak::UblockOrigin,
@@ -116,6 +120,7 @@ impl Tweak {
             Tweak::FileExtensions => "file-extensions",
             Tweak::HiddenFiles => "hidden-files",
             Tweak::ClipboardHistory => "clipboard-history",
+            Tweak::FastStartup => "fast-startup",
             Tweak::DeliveryOptimization => "delivery-optimization",
             Tweak::Firefox => "firefox-settings",
             Tweak::UblockOrigin => "ublock-origin",
@@ -139,6 +144,7 @@ impl Tweak {
             Tweak::FileExtensions => "File extensions",
             Tweak::HiddenFiles => "Hidden files",
             Tweak::ClipboardHistory => "Clipboard history",
+            Tweak::FastStartup => "Fast startup",
             Tweak::DeliveryOptimization => "Delivery Optimization",
             Tweak::Firefox => "Firefox",
             Tweak::UblockOrigin => "uBlock Origin",
@@ -182,6 +188,10 @@ impl Tweak {
             Tweak::ClipboardHistory => {
                 "Windows key+V shows the last things you copied, passwords too. A restart clears all but what you pin."
             }
+            Tweak::FastStartup => {
+                "Shutting down ends Windows and its drivers completely, as a restart does. The PC then takes longer to \
+                 start."
+            }
             Tweak::DeliveryOptimization => "Updates only from Microsoft, and none sent on to other PCs.",
             Tweak::Firefox => {
                 "Strict tracking protection, HTTPS only, and websites are told not to sell your data. Usage data, \
@@ -219,7 +229,7 @@ impl Tweak {
 
     /// Whether it isn't for every PC, so the page is done without it as well.
     pub fn is_optional(self) -> bool {
-        matches!(self, Tweak::StartupDelay | Tweak::HiddenFiles | Tweak::ClipboardHistory)
+        matches!(self, Tweak::StartupDelay | Tweak::HiddenFiles | Tweak::ClipboardHistory | Tweak::FastStartup)
     }
 
     /// What the page says beside the button: whether it is optional, the note, and whether Undo can take it back.
@@ -245,6 +255,7 @@ impl Tweak {
             Tweak::FileExtensions => "Turned on file extensions",
             Tweak::HiddenFiles => "Made hidden files visible",
             Tweak::ClipboardHistory => "Turned on the clipboard history",
+            Tweak::FastStartup => "Turned off fast startup",
             Tweak::DeliveryOptimization => "Turned off downloads from other PCs",
             Tweak::Firefox => "Changed Firefox's settings",
             Tweak::UblockOrigin => "",
@@ -259,6 +270,7 @@ impl Tweak {
         match self {
             Tweak::NightLight | Tweak::DarkMode | Tweak::FileExtensions | Tweak::ClipboardHistory => "Turn on",
             Tweak::StartupDelay
+            | Tweak::FastStartup
             | Tweak::StickyKeys
             | Tweak::DeliveryOptimization
             | Tweak::Store
@@ -287,6 +299,7 @@ impl Tweak {
             Tweak::NightLight
             | Tweak::ShortcutArrows
             | Tweak::StickyKeys
+            | Tweak::FastStartup
             | Tweak::DeliveryOptimization
             | Tweak::Firefox
             | Tweak::UblockOrigin
@@ -334,6 +347,7 @@ impl Tweak {
                 Some(system::reg_string(Hive::LocalMachine, SHELL_ICONS, SHORTCUT_ARROW).is_some())
             }
             Tweak::StickyKeys => sticky_keys::shortcuts_off(),
+            Tweak::FastStartup => tweaks::fast_startup_is_off(),
             Tweak::DeliveryOptimization => {
                 delivery::mode().filter(|mode| delivery::can_set(*mode)).map(|mode| mode == delivery::OFF)
             }
@@ -368,6 +382,10 @@ impl Tweak {
             Tweak::DeliveryOptimization => {
                 let before = delivery::mode().ok_or("Windows doesn't say how it is set now.")?;
                 self.apply(vec![Step::Downloads { before, after: delivery::OFF }])
+            }
+            Tweak::FastStartup => {
+                let step = tweaks::turn_off_fast_startup().ok_or("Windows doesn't say how it is set now.")?;
+                self.apply(vec![step])
             }
             Tweak::ShortcutArrows => {
                 let back = format!(
@@ -841,6 +859,8 @@ impl Found {
             (!self.displays.is_empty()).then(|| Setting::RefreshRate(self.displays.clone())),
             sound(Kind::Speakers, &self.speakers),
             sound(Kind::Microphones, &self.microphones),
+            // Power
+            tweak(Tweak::FastStartup),
             // Storage
             self.folders.clone().map(Setting::Folders),
             // System > Advanced
@@ -1405,15 +1425,21 @@ mod tests {
         assert_eq!(keys[..5], ["night-light", "refresh-rate", "main-speakers", "main-microphone", "network"]);
         // The normal build never finds this one.
         found.tweaks.push((Tweak::FileExtensions, false));
-        found.tweaks.extend([(Tweak::ClipboardHistory, true), (Tweak::HiddenFiles, false)]);
+        found.tweaks.extend([
+            (Tweak::ClipboardHistory, true),
+            (Tweak::HiddenFiles, false),
+            (Tweak::FastStartup, false),
+        ]);
         let keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
-        assert_eq!(keys[4..8], ["file-extensions", "hidden-files", "clipboard-history", "network"]);
+        let expected = ["fast-startup", "file-extensions", "hidden-files", "clipboard-history", "network"];
+        assert_eq!(keys[4..9], expected);
     }
 
     #[test]
     fn what_is_optional_says_so_and_is_nothing_left_to_do() {
         for tweak in Tweak::ALL {
-            let optional = [Tweak::StartupDelay, Tweak::HiddenFiles, Tweak::ClipboardHistory].contains(&tweak);
+            let optional =
+                [Tweak::StartupDelay, Tweak::HiddenFiles, Tweak::ClipboardHistory, Tweak::FastStartup].contains(&tweak);
             assert_eq!(tweak.before().starts_with("Optional. "), optional, "{tweak:?}");
             assert_eq!(Setting::Made(tweak, false).counts(), !optional, "{tweak:?}");
             assert!(Setting::Made(tweak, true).counts(), "{tweak:?}");

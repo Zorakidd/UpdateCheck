@@ -2,7 +2,7 @@
 //! Windows down, or do nothing. Each goes back to what Windows ships with, and can be undone.
 //!
 //! Only settings whose own value is known for certain are here, and only those Windows still reads. Where each comes
-//! from is in docs/tuning-leftovers.md. `TOPICS` is also all that may be changed as administrator.
+//! from is in docs/tuning-leftovers.md. `TOPICS` and `FAST_STARTUP` are also all that may be changed as administrator.
 
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::changes::{self, Step};
 use crate::system::{self, Hive, RegData};
 use crate::tidy::{Control, Group, Item, Preview};
-use crate::{applog, machine, sandbox, services, state};
+use crate::{applog, machine, power, sandbox, services, state};
 
 /// What Windows is started with, from the boot options. Anyone may read it, while bcdedit takes an administrator.
 const START_OPTIONS: &str = r"SYSTEM\CurrentControlSet\Control";
@@ -299,6 +299,37 @@ const TOPICS: [Topic; 11] = [
     },
 ];
 
+/// What shuts Windows down only halfway, so that it starts faster. Windows ships with it, and Set up turns it off.
+const FAST_STARTUP: (&str, Right) = (
+    r"SYSTEM\CurrentControlSet\Control\Session Manager\Power\HiberbootEnabled",
+    Right::InsteadOf("dword 1", "dword 0"),
+);
+
+/// Where fast startup is set and how, or none where Windows has no file for it or an organization sets it.
+fn fast_startup() -> Option<(Place, String)> {
+    let policies = r"SOFTWARE\Policies\Microsoft\Windows\System";
+    let free = system::reg_dword(Hive::LocalMachine, policies, "HiberbootEnabled").is_none();
+    let place = Place::from_name(FAST_STARTUP.0).filter(|_| free && power::has_hibernation())?;
+    let now = place.read()?;
+    Some((place, now))
+}
+
+/// Whether fast startup is off, or none if it can't be set here.
+pub fn fast_startup_is_off() -> Option<bool> {
+    match fast_startup()?.1.as_str() {
+        "dword 0" => Some(true),
+        "dword 1" => Some(false),
+        _ => None,
+    }
+}
+
+/// The step that turns fast startup off, or none if it isn't on.
+pub fn turn_off_fast_startup() -> Option<Step> {
+    let (place, before) = fast_startup()?;
+    let after = FAST_STARTUP.1.instead_of(&before)?.to_owned();
+    Some(Step::Tweak { place, before, after, at: state::local_now() })
+}
+
 /// One setting to change: where, what it is now and what it should be.
 type Wrong = (Place, String, &'static str);
 
@@ -423,14 +454,17 @@ fn is_at(place: &Place, name: &str) -> bool {
 
 /// What the user should know about a step that was made or undone.
 pub fn note(step: &Step) -> Option<String> {
-    matches!(step, Step::Tweak { place, .. } if *place != Place::ReceiveWindow).then(|| RESTART.to_owned())
+    let Step::Tweak { place, .. } = step else { return None };
+    // Windows looks at the one only when it shuts down.
+    let at_once = *place == Place::ReceiveWindow || is_at(place, FAST_STARTUP.0);
+    (!at_once).then(|| RESTART.to_owned())
 }
 
 /// The call for `machine` that sets the place to `after`, or with `back` to `before` again. The list of changes is a
 /// file anyone could write to, so only what this app would do itself is done as administrator.
 pub fn call(place: &Place, before: &str, after: &str, back: bool) -> Result<Value, String> {
     let known = |(name, right): &(&str, Right)| is_at(place, name) && right.instead_of(before) == Some(after);
-    if !TOPICS.iter().flat_map(|topic| topic.settings).any(known) {
+    if !TOPICS.iter().flat_map(|topic| topic.settings).chain([&FAST_STARTUP]).any(known) {
         return Err(format!("The list of changes names a setting this app never changes: {}", place.name()));
     }
     let to = if back { before } else { after };
@@ -596,12 +630,17 @@ mod tests {
         assert_eq!(call("boot useplatformclock", "yes", NONE, false), Ok(json!(["useplatformclock", ""])));
         assert_eq!(call("boot useplatformclock", "yes", NONE, true), Ok(json!(["useplatformclock", "yes"])));
         assert_eq!(call("tcp receive window", "restricted", "normal", true), Ok(json!(["restricted"])));
+        let (power, fast) = (r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled");
+        let set = |data: &str| Ok(json!([power, fast, "REG_DWORD", data]));
+        assert_eq!(call(FAST_STARTUP.0, "dword 1", "dword 0", false), set("0"));
+        assert_eq!(call(FAST_STARTUP.0, "dword 1", "dword 0", true), set("1"));
 
         // Another place, a deeper key, a value the app never sets, and one Windows ships with.
         assert!(call(r"SYSTEM\CurrentControlSet\Services\WinDefend\Start", "dword 4", "dword 2", true).is_err());
         assert!(call(&INTERFACE.replace("{0-1}", r"{0-1}\{2}"), "dword 1", NONE, true).is_err());
         assert!(call(INTERFACE, "dword 1", "dword 2", false).is_err());
         assert!(call(INTERFACE, NONE, NONE, true).is_err());
+        assert!(call(FAST_STARTUP.0, "dword 0", "dword 1", false).is_err());
         assert!(call("boot testsigning", "yes", NONE, true).is_err());
         assert!(call("tcp receive window", "normal&calc", "normal", true).is_err());
         assert!(call(INTERFACE, "binary 00", NONE, true).is_err());
@@ -651,6 +690,17 @@ mod tests {
         assert_eq!(receive_window(""), None);
         // The real one: every Windows has a word for it.
         assert!(Place::ReceiveWindow.read().is_some());
+    }
+
+    #[test]
+    fn only_what_takes_a_restart_asks_for_one() {
+        let note = |name: &str| {
+            let place = Place::from_name(name).unwrap();
+            note(&Step::Tweak { place, before: String::new(), after: String::new(), at: state::local_now() })
+        };
+        assert_eq!(note("boot useplatformclock").as_deref(), Some(RESTART));
+        assert_eq!(note(INTERFACE).as_deref(), Some(RESTART));
+        assert_eq!((note("tcp receive window"), note(FAST_STARTUP.0)), (None, None));
     }
 
     #[test]

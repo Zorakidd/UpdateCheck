@@ -188,17 +188,17 @@ rest you tick off yourself.
 - **Drivers**: first AMD's or Intel's chipset driver for your processor, then NVIDIA App or AMD Software for
   your graphics. winget doesn't have them, so **Download** opens the maker's page.
 - **Windows**, in the order Settings lists them: night light, your monitors' refresh rate, your headphones or
-  speakers, your microphone, where your files are saved, hidden files, the clipboard history, network, dark mode, the
-  arrows on shortcuts, on Windows 11 the Start menu, the taskbar (on Windows 10 its Task view button, and how to turn
-  off News and interests), the delay for startup apps, the shortcuts for Sticky Keys and Delivery Optimization. **Turn
-  on**, **Show**, **Apply** and **Hide** make Night light's schedule, dark mode, hidden files, the clipboard history,
-  the Start menu and the taskbar as Settings does, for your account; **Open** opens the page for the others. **Turn
-  off** for Sticky Keys ends the questions that come up when you press Shift five times, or hold the right Shift or
-  Num Lock for a few seconds, as happens in games: Windows then asks to turn on Sticky Keys, Filter Keys or Toggle
-  Keys. The ones you use keep their shortcut. Night light is also set to strength 53. Windows may only take it up when
-  you sign in again, and where you never used Night light, it is **Open** as well. Hiding the shortcut arrows and
-  **Turn off** for Delivery Optimization take administrator rights and are for every account; the arrows are fully
-  gone after you sign in again.
+  speakers, your microphone, fast startup, where your files are saved, hidden files, the clipboard history, network,
+  dark mode, the arrows on shortcuts, on Windows 11 the Start menu, the taskbar (on Windows 10 its Task view button, and
+  how to turn off News and interests), the delay for startup apps, the shortcuts for Sticky Keys and Delivery
+  Optimization. **Turn on**, **Show**, **Apply** and **Hide** make Night light's schedule, dark mode, hidden files, the
+  clipboard history, the Start menu and the taskbar as Settings does, for your account; **Open** opens the page for the
+  others. **Turn off** for Sticky Keys ends the questions that come up when you press Shift five times, or hold the
+  right Shift or Num Lock for a few seconds, as happens in games: Windows then asks to turn on Sticky Keys, Filter Keys
+  or Toggle Keys. The ones you use keep their shortcut. Night light is also set to strength 53. Windows may only take it
+  up when you sign in again, and where you never used Night light, it is **Open** as well. Hiding the shortcut arrows
+  and **Turn off** for fast startup and Delivery Optimization take administrator rights and are for every account; the
+  arrows are fully gone after you sign in again.
   With Delivery Optimization off, updates come only from Microsoft, and your PC sends none on to others.
   After the sign-in, Windows holds the startup apps back for several seconds, so that the desktop runs smoothly first.
   **Turn off** for the startup app delay ends that from the next sign-in. It is optional and only offered with Windows
@@ -214,6 +214,9 @@ rest you tick off yourself.
   **Hidden files** and **Clipboard history** are optional. File Explorer then shows files and folders that are hidden,
   though not the ones Windows protects, and Windows key+V lists what you copied, which can be a password too. Windows
   forgets it with a restart, except for what you pinned.
+  **Fast startup** is optional as well. To start faster, Windows saves its core and the drivers when you shut down and
+  goes on from there, so what went wrong in one of them lasts until you restart. Without it, shutting down is as
+  thorough as a restart, and the PC takes longer to start. Hibernation stays as it is.
   The Start menu's **Apply** leaves your pinned apps and a list of all apps. Recently added and most used apps, recent
   files and websites go, and with them the recent files in File Explorer and in jump lists, as Windows has one switch
   for all three. The list needs a Windows 11 with the Start menu that shows all apps below the pinned ones; an older
@@ -334,8 +337,8 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   up to date.
 - **Rights.** The app runs without administrator rights. Check system files, Repair Windows, Clean up Windows,
   Clear DNS cache, Reset a USB drive, Set back, the parts for the whole PC, the apps for new accounts, Copilot, removing
-  firewall rules, hiding the shortcut arrows, turning off Delivery Optimization and Patch for Razer Synapse ask through
-  UAC, as does OneDrive's own uninstaller.
+  firewall rules, hiding the shortcut arrows, turning off fast startup or Delivery Optimization and Patch for Razer
+  Synapse ask through UAC, as does OneDrive's own uninstaller.
   The reminder is a per-user sign-in entry (`HKCU\...\Run`) and a per-user Task Scheduler task,
   `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users on one PC each have their
   own. The task also runs on battery and catches up after sleep. Both are re-registered if the .exe moves. Windows
@@ -389,9 +392,10 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `TaskbarGlomLevel` and `MMTaskbarGlomLevel` at `0`, and `TaskbarAl`, `MMTaskbarEnabled`, `TaskbarBadges` and
   `TaskbarFlashing` at `1`. File extensions set `HideFileExt` there to `0`, and hidden files `Hidden` to `1`. The Start
   menu sets `Start_TrackDocs` and `Start_RecoPersonalizedSites` there to `0`, and in `HKCU\...\CurrentVersion\Start`
-  `ShowRecentList` and `ShowFrequentList` to `0` and `AllAppsViewMode` to `2`. The clipboard history is
-  `EnableClipboardHistory` in `HKCU\Software\Microsoft\Clipboard` at `1`. Each is followed by the
-  `WM_SETTINGCHANGE` Settings sends, and none is a policy, so Settings can still change them. News and interests on
+  `ShowRecentList` and `ShowFrequentList` to `0` and `AllAppsViewMode` to `2`. Each is followed by the
+  `WM_SETTINGCHANGE` Settings sends. The clipboard history is `EnableClipboardHistory` in
+  `HKCU\Software\Microsoft\Clipboard` at `1`, which Windows notices without one. None is a policy, so Settings can
+  still change them. News and interests on
   Windows 10 is only read, from `ShellFeedsTaskbarViewMode` and `UnpinReason` in `HKCU\...\CurrentVersion\Feeds` and
   the policy `EnableFeeds` in `HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds`. The shortcuts for
   Sticky Keys, Filter Keys and Toggle Keys are the bit `4` of `Flags` in `StickyKeys`, `Keyboard Response` and
@@ -400,6 +404,9 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   The delay for startup apps is off with `StartupDelayInMSec` and `WaitforIdleState` at `0` in
   `HKCU\...\CurrentVersion\Explorer\Serialize`, a key only Explorer reads. What it gains is in
   [docs/debloat.md](docs/debloat.md#looked-at-why-start-up-programs-come-late).
+  Fast startup is off with `HiberbootEnabled` at `0` in
+  `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power`, set as administrator. It is only offered where Windows
+  has a file for hibernation and no policy of the same name is set.
   Night light's schedule and color are inside `Data` in
   `HKCU\...\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.settings`; the hours in
   it stay, and a value of an unknown form is left alone. Delivery Optimization is read through WMI and
