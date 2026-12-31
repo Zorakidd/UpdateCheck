@@ -858,7 +858,12 @@ fn make(step: &Step, back: bool) -> io::Result<Option<String>> {
         | Step::Firewall { .. }
         | Step::Downloads { .. }
         | Step::Driver { .. } => Ok(()),
-        Step::Tweak { .. } => return Ok(tweaks::note(step)),
+        Step::Tweak { place, .. } => {
+            if tweaks::is_shortcut_arrow(place) {
+                setup::announce_file_types();
+            }
+            return Ok(tweaks::note(step));
+        }
     };
     made.map(|()| None)
 }

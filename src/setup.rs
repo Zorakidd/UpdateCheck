@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -38,14 +37,10 @@ const START: &str = r"Software\Microsoft\Windows\CurrentVersion\Start";
 const CLIPBOARD: &str = r"Software\Microsoft\Clipboard";
 /// The first build with a clipboard history, version 1809 of Windows 10.
 const FIRST_WITH_CLIPBOARD_HISTORY: u32 = 17763;
-/// Where Explorer takes the icons it draws from in place of its own, for every account.
-const SHELL_ICONS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons";
 /// Where Explorer looks for how long to hold back the startup apps after the sign-in. Windows comes without this key.
 const SERIALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize";
 /// What the Microsoft Store's settings are filed under, whether they are made here or by hand.
 const STORE: &str = "store-settings";
-/// The number of the arrow Explorer draws over the icons of shortcuts.
-const SHORTCUT_ARROW: &str = "29";
 
 /// A setting the page makes itself the way Settings does: with the values Settings writes for the user, and the
 /// notice it sends so Windows shows the change at once. Those of apps are the values these write. uBlock Origin
@@ -234,7 +229,6 @@ impl Tweak {
     /// Who can take it back where Undo can't.
     fn undone_by(self) -> Option<&'static str> {
         match self {
-            Tweak::ShortcutArrows => Some("an administrator"),
             Tweak::Firefox => Some("Firefox's own settings"),
             Tweak::NvidiaRewards => Some("NVIDIA App's own settings"),
             Tweak::Steam => Some("Steam's own settings"),
@@ -370,9 +364,7 @@ impl Tweak {
         match self {
             Tweak::NetworkDriver => network_driver::is_new(),
             Tweak::NightLight => night_light::scheduled(),
-            Tweak::ShortcutArrows => {
-                Some(system::reg_string(Hive::LocalMachine, SHELL_ICONS, SHORTCUT_ARROW).is_some())
-            }
+            Tweak::ShortcutArrows => Some(tweaks::hide_shortcut_arrows().is_none()),
             Tweak::StickyKeys => sticky_keys::shortcuts_off(),
             Tweak::Power => power::steps().map(|steps| steps.is_empty()),
             Tweak::FastStartup => tweaks::fast_startup_is_off(),
@@ -420,13 +412,7 @@ impl Tweak {
                 let step = tweaks::turn_off_fast_startup().ok_or("Windows doesn't say how it is set now.")?;
                 self.apply(vec![step])
             }
-            Tweak::ShortcutArrows => {
-                let back = format!(
-                    "An administrator can bring them back by deleting the value {SHORTCUT_ARROW} in \
-                     HKEY_LOCAL_MACHINE\\{SHELL_ICONS}."
-                );
-                self.set_for_good(&changes::journal(), &back, hide_shortcut_arrows)
-            }
+            Tweak::ShortcutArrows => self.apply(tweaks::hide_shortcut_arrows().into_iter().collect()),
             Tweak::Firefox => {
                 let back = "Firefox's own settings turn each of them back.";
                 self.set_for_good(&changes::journal(), back, || firefox::set().map(|()| None))
@@ -531,34 +517,11 @@ fn clipboard_history_is_barred() -> bool {
     system::reg_dword(Hive::LocalMachine, policy, "AllowClipboardHistory") == Some(0)
 }
 
-/// Has Explorer draw an empty icon in place of the arrow on shortcuts. That is set for the whole PC, so reg.exe
-/// sets it as administrator. Explorer keeps the arrows it has drawn until the next sign-in; the notice that file
-/// types changed has it draw what it can again at once. An error means that nothing was changed.
-fn hide_shortcut_arrows() -> Result<Option<String>, String> {
-    match system::run_elevated(&system::system32("reg.exe"), &shortcut_arrows_command(), Duration::from_secs(30)) {
-        Ok(Some(0)) => {
-            announce_file_types();
-            Ok(None)
-        }
-        Ok(Some(code)) => Err(format!("reg.exe stopped with code {code}.")),
-        // It goes on by itself.
-        Ok(None) => Ok(Some("reg.exe didn't finish within 30 seconds. It may still hide them.".to_owned())),
-        Err(system::ERROR_CANCELLED) => Err("Nothing changed: Windows didn't get administrator rights.".to_owned()),
-        Err(code) => Err(system::error_text(code)),
-    }
-}
-
-/// Has Explorer draw its files again, as it does once a file type changed.
-fn announce_file_types() {
+/// Has Explorer draw its files again, as it does once a file type changed. The arrows it has drawn on shortcuts can
+/// stay until the next sign-in even so.
+pub fn announce_file_types() {
     // SAFETY: SHCNE_ASSOCCHANGED takes no items, and both are null.
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
-}
-
-/// What reg.exe gets. Icon 50 of shell32.dll is empty at every size, and stays that number from one Windows to the
-/// next, while the 197th icon of imageres.dll that many guides give leaves a shadow on Windows 11.
-fn shortcut_arrows_command() -> String {
-    let blank = format!("{},-50", system::system32("shell32.dll").display());
-    format!(r#"add "HKLM\{SHELL_ICONS}" /v {SHORTCUT_ARROW} /t REG_SZ /d "{blank}" /f"#)
 }
 
 /// `key` inside `root`, which tests use to keep away from the real settings.
@@ -1313,17 +1276,6 @@ mod tests {
         assert_eq!(listed(), 1, "the rest was changed");
         assert_eq!(set(Ok(None)), Ok(()));
         assert_eq!(listed(), 2);
-    }
-
-    #[test]
-    fn shortcut_arrows_are_hidden_with_an_empty_icon_of_windows() {
-        let command = shortcut_arrows_command();
-        assert!(
-            command.starts_with(r#"add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons" /v 29 "#)
-        );
-        assert!(command.contains(" /t REG_SZ /d "));
-        // ",-50" is the icon numbered 50, where ",50" would be the 51st icon in the file.
-        assert!(command.ends_with(r#"\System32\shell32.dll,-50" /f"#), "{command}");
     }
 
     #[test]

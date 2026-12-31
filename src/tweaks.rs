@@ -2,7 +2,8 @@
 //! Windows down, or do nothing. Each goes back to what Windows ships with, and can be undone.
 //!
 //! Only settings whose own value is known for certain are here, and only those Windows still reads. Where each comes
-//! from is in docs/tuning-leftovers.md. `TOPICS` and `FAST_STARTUP` are also all that may be changed as administrator.
+//! from is in docs/tuning-leftovers.md. `TOPICS`, `FAST_STARTUP` and `SHORTCUT_ARROW` are also all that may be changed
+//! as administrator.
 
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ const RECEIVE_WINDOWS: [&str; 4] = ["disabled", "highlyrestricted", "restricted"
 /// What the Apps tab says where something was found.
 pub const FOUND: &str = "Some settings aren't as Windows ships them. Old tuning guides change these.";
 const RESTART: &str = "Restart the PC for it to take effect.";
+const SIGN_IN: &str = "Sign out and in again for it to show everywhere.";
 
 /// Where a setting is. The settings themselves are told as text: "dword 10", "text Medium", "yes", or `NONE` where
 /// there is none.
@@ -330,6 +332,28 @@ pub fn turn_off_fast_startup() -> Option<Step> {
     Some(Step::Tweak { place, before, after, at: state::local_now() })
 }
 
+/// Where Explorer looks for an icon to draw over those of shortcuts in place of its arrow, for every account.
+const SHORTCUT_ARROW: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons\29";
+
+/// An icon with nothing to see in it. Icon 50 of shell32.dll is empty at every size, and stays that number from one
+/// Windows to the next, while the 197th icon of imageres.dll that many guides give leaves a shadow on Windows 11.
+fn empty_icon() -> String {
+    // ",50" would be the 51st icon in the file.
+    format!("text {},-50", system::system32("shell32.dll").display())
+}
+
+/// The step that hides the arrows on shortcuts, or none if there is another icon in their place already.
+pub fn hide_shortcut_arrows() -> Option<Step> {
+    let place = Place::from_name(SHORTCUT_ARROW)?;
+    let before = place.read().filter(|now| now == NONE)?;
+    Some(Step::Tweak { place, before, after: empty_icon(), at: state::local_now() })
+}
+
+/// Whether it is about the arrows on shortcuts, which Explorer only draws again once it is told to.
+pub fn is_shortcut_arrow(place: &Place) -> bool {
+    is_at(place, SHORTCUT_ARROW)
+}
+
 /// One setting to change: where, what it is now and what it should be.
 type Wrong = (Place, String, &'static str);
 
@@ -455,6 +479,9 @@ fn is_at(place: &Place, name: &str) -> bool {
 /// What the user should know about a step that was made or undone.
 pub fn note(step: &Step) -> Option<String> {
     let Step::Tweak { place, .. } = step else { return None };
+    if is_shortcut_arrow(place) {
+        return Some(SIGN_IN.to_owned());
+    }
     // Windows looks at the one only when it shuts down.
     let at_once = *place == Place::ReceiveWindow || is_at(place, FAST_STARTUP.0);
     (!at_once).then(|| RESTART.to_owned())
@@ -464,16 +491,18 @@ pub fn note(step: &Step) -> Option<String> {
 /// file anyone could write to, so only what this app would do itself is done as administrator.
 pub fn call(place: &Place, before: &str, after: &str, back: bool) -> Result<Value, String> {
     let known = |(name, right): &(&str, Right)| is_at(place, name) && right.instead_of(before) == Some(after);
-    if !TOPICS.iter().flat_map(|topic| topic.settings).chain([&FAST_STARTUP]).any(known) {
+    let arrows = is_shortcut_arrow(place) && before == NONE && after.eq_ignore_ascii_case(&empty_icon());
+    if !arrows && !TOPICS.iter().flat_map(|topic| topic.settings).chain([&FAST_STARTUP]).any(known) {
         return Err(format!("The list of changes names a setting this app never changes: {}", place.name()));
     }
     let to = if back { before } else { after };
+    let is_plain = |data: &str| arrows || data.chars().all(|one| one.is_ascii_alphanumeric());
     let call = match (place, to.split_once(' ')) {
         (Place::Value { key, name }, None) if to == NONE => Some(machine::value(key, name, "", "")),
         (Place::Value { key, name }, Some(("dword", data))) if data.parse::<u32>().is_ok() => {
             Some(machine::value(key, name, "REG_DWORD", data))
         }
-        (Place::Value { key, name }, Some(("text", data))) if data.chars().all(|one| one.is_ascii_alphanumeric()) => {
+        (Place::Value { key, name }, Some(("text", data))) if is_plain(data) => {
             Some(machine::value(key, name, "REG_SZ", data))
         }
         (Place::Value { key, name }, Some(("texts", data))) if data.is_empty() || !back => {
@@ -634,6 +663,10 @@ mod tests {
         let set = |data: &str| Ok(json!([power, fast, "REG_DWORD", data]));
         assert_eq!(call(FAST_STARTUP.0, "dword 1", "dword 0", false), set("0"));
         assert_eq!(call(FAST_STARTUP.0, "dword 1", "dword 0", true), set("1"));
+        let icons = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons";
+        let empty = system::system32("shell32.dll").display().to_string() + ",-50";
+        assert_eq!(call(SHORTCUT_ARROW, NONE, &empty_icon(), false), Ok(json!([icons, "29", "REG_SZ", empty])));
+        assert_eq!(call(SHORTCUT_ARROW, NONE, &empty_icon(), true), Ok(json!([icons, "29", "", ""])));
 
         // Another place, a deeper key, a value the app never sets, and one Windows ships with.
         assert!(call(r"SYSTEM\CurrentControlSet\Services\WinDefend\Start", "dword 4", "dword 2", true).is_err());
@@ -641,6 +674,9 @@ mod tests {
         assert!(call(INTERFACE, "dword 1", "dword 2", false).is_err());
         assert!(call(INTERFACE, NONE, NONE, true).is_err());
         assert!(call(FAST_STARTUP.0, "dword 0", "dword 1", false).is_err());
+        assert!(call(SHORTCUT_ARROW, NONE, r"text D:\other.dll,-50", false).is_err());
+        assert!(call(SHORTCUT_ARROW, r"text D:\other.dll,0", &empty_icon(), true).is_err());
+        assert!(call(&SHORTCUT_ARROW.replace("29", "3"), NONE, &empty_icon(), false).is_err());
         assert!(call("boot testsigning", "yes", NONE, true).is_err());
         assert!(call("tcp receive window", "normal&calc", "normal", true).is_err());
         assert!(call(INTERFACE, "binary 00", NONE, true).is_err());
@@ -701,6 +737,7 @@ mod tests {
         assert_eq!(note("boot useplatformclock").as_deref(), Some(RESTART));
         assert_eq!(note(INTERFACE).as_deref(), Some(RESTART));
         assert_eq!((note("tcp receive window"), note(FAST_STARTUP.0)), (None, None));
+        assert_eq!(note(SHORTCUT_ARROW).as_deref(), Some(SIGN_IN));
     }
 
     #[test]

@@ -449,7 +449,7 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   only in the cloud, and links you made to other folders, stop the move before it begins.
   The shortcut arrows get `29` in `HKLM\...\CurrentVersion\Explorer\Shell Icons` set to
   `%SystemRoot%\System32\shell32.dll,-50`, an empty icon, by `reg.exe` as administrator, followed by
-  `SHChangeNotify(SHCNE_ASSOCCHANGED)`. Deleting the value brings them back at the next sign-in.
+  `SHChangeNotify(SHCNE_ASSOCCHANGED)`. Undo deletes the value again, and at the next sign-in they are all back.
   **Install selected** runs `winget install --id <package> --exact --source winget
   --accept-package-agreements --accept-source-agreements` for each app in a console, as the signed-in user, after
   registering `Microsoft.DesktopAppInstaller_8wekyb3d8bbwe` for the account if there is no winget yet; installers that
@@ -519,9 +519,9 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
 - **Undo.** Before the app changes a setting, service, scheduled task, firewall rule or driver, it writes down what is
   there. Settings > Changes lists it with an Undo button that puts exactly that back, and leaves alone what was changed
   again since. What it can't read just then, such as the rate of a monitor that isn't connected, stays on the list to
-  be undone later. What the app can't bring back, such as a removed app and its data, the shortcut arrows or the
-  settings of Firefox, NVIDIA App and Steam, is marked there. What a console does, such as an upgrade or an
-  installation, and erasing a USB drive aren't on the list.
+  be undone later. What the app can't bring back, such as a removed app and its data or the settings of Firefox,
+  NVIDIA App and Steam, is marked there. What a console does, such as an upgrade or an installation, and erasing a
+  USB drive aren't on the list.
 
 ## Build it yourself
 
