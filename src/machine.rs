@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::changes::Step;
 use crate::elevated::{self, Ran};
 use crate::services::{self, Start};
-use crate::{applog, delivery, firewall, sandbox, tweaks};
+use crate::{applog, delivery, firewall, sandbox, tips, tweaks};
 
 pub const NO_RIGHTS: &str = "Nothing changed: Windows didn't get administrator rights.";
 /// PowerShell runs no more than simple commands on this PC, which App Control for Business can see to.
@@ -40,17 +40,18 @@ pub fn dism_advice(code: u32) -> Option<String> {
 
 /// Whether the step is one of those made here.
 pub fn needs_admin(step: &Step) -> bool {
-    !matches!(
-        step,
+    match step {
         Step::Registry { .. }
-            | Step::NightLight { .. }
-            | Step::NightColor { .. }
-            | Step::Sound { .. }
-            | Step::RefreshRate { .. }
-            | Step::Store { .. }
-            | Step::Power { .. }
-            | Step::Folders { .. }
-    )
+        | Step::NightLight { .. }
+        | Step::NightColor { .. }
+        | Step::Sound { .. }
+        | Step::RefreshRate { .. }
+        | Step::Store { .. }
+        | Step::Power { .. }
+        | Step::Folders { .. } => false,
+        Step::Task { path, .. } => !tips::has(path),
+        Step::Service { .. } | Step::Firewall { .. } | Step::Downloads { .. } | Step::Tweak { .. } => true,
+    }
 }
 
 /// The call that brings the step about, or with `back` undoes it: one of the functions in `WORK`, and its arguments.
@@ -309,6 +310,19 @@ mod tests {
         let task = Step::Task { path: r"\Maker\Updater".to_owned(), before: true, after: false };
         assert!(call(&task, true).is_err());
         assert!(call(&Step::Downloads { before: 100, after: 0 }, true).is_err());
+    }
+
+    #[test]
+    fn only_the_accounts_own_tasks_for_tips_need_no_administrator() {
+        let task = |account: &str| Step::Task {
+            path: format!(r"\SoftLanding\{account}\SoftLandingCreativeManagementTask"),
+            before: true,
+            after: false,
+        };
+        let own = task(&system::account_sid().unwrap());
+        assert!(!needs_admin(&own) && call(&own, true).is_err());
+        let other = task("S-1-5-21-1-2-3-1001");
+        assert!(needs_admin(&other) && call(&other, true).is_err());
     }
 
     #[test]

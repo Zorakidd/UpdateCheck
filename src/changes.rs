@@ -14,7 +14,9 @@ use crate::folders::{Folder, Place};
 use crate::services::{self, Start, TaskState};
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
-use crate::{applog, delivery, display, firewall, folders, machine, night_light, power, setup, sound, store, tweaks};
+use crate::{
+    applog, delivery, display, firewall, folders, machine, night_light, power, setup, sound, store, tips, tweaks,
+};
 
 /// How many changes the list keeps. The oldest that can't be undone go first.
 const KEPT: usize = 300;
@@ -74,6 +76,17 @@ pub struct Set {
 impl Set {
     pub fn dword(key: &str, value: &str, data: u32) -> Set {
         Set { key: key.to_owned(), value: value.to_owned(), to: Some(RegData::dword(data)) }
+    }
+
+    /// The step that brings it about: none where it is so already.
+    pub fn step(&self) -> Option<Step> {
+        let before = system::reg_data(Hive::CurrentUser, &self.key, &self.value);
+        (before != self.to).then(|| Step::Registry {
+            key: self.key.clone(),
+            value: self.value.clone(),
+            before,
+            after: self.to.clone(),
+        })
     }
 }
 
@@ -569,23 +582,11 @@ impl Journal {
     /// Sets the values, going on past one that fails, and says for each how it went. What was there before is
     /// written down first; without that, nothing is changed. Values that are already as wanted stay out of it.
     pub fn set(&self, title: &str, detail: &str, sets: &[Set]) -> Vec<io::Result<()>> {
-        let before: Vec<Option<RegData>> =
-            sets.iter().map(|set| system::reg_data(Hive::CurrentUser, &set.key, &set.value)).collect();
-        let steps: Vec<Step> = sets
-            .iter()
-            .zip(&before)
-            .filter(|(set, before)| set.to != **before)
-            .map(|(set, before)| Step::Registry {
-                key: set.key.clone(),
-                value: set.value.clone(),
-                before: before.clone(),
-                after: set.to.clone(),
-            })
-            .collect();
-        if steps.is_empty() {
+        let steps: Vec<Option<Step>> = sets.iter().map(Set::step).collect();
+        if steps.iter().all(Option::is_none) {
             return sets.iter().map(|_| Ok(())).collect();
         }
-        let id = match self.begin(title, detail, steps, None) {
+        let id = match self.begin(title, detail, steps.iter().flatten().cloned().collect(), None) {
             Ok(id) => id,
             Err(error) => {
                 let failed = || io::Error::new(error.kind(), format!("can't write down how to undo it: {error}"));
@@ -594,17 +595,15 @@ impl Journal {
         };
         let results: Vec<io::Result<()>> = sets
             .iter()
-            .zip(&before)
-            .map(|(set, before)| if set.to == *before { Ok(()) } else { put(&set.key, &set.value, set.to.as_ref()) })
+            .zip(&steps)
+            .map(|(set, step)| if step.is_none() { Ok(()) } else { put(&set.key, &set.value, set.to.as_ref()) })
             .collect();
         for (set, result) in sets.iter().zip(&results) {
             if let Err(error) = result {
                 applog::warning("changes", format!("Couldn't set {} in {}: {error}", set.value, set.key));
             }
         }
-        let changed =
-            sets.iter().zip(&before).zip(&results).any(|((set, before), result)| set.to != *before && result.is_ok());
-        if !changed {
+        if !steps.iter().zip(&results).any(|(step, result)| step.is_some() && result.is_ok()) {
             self.forget(id);
         }
         results
@@ -829,6 +828,9 @@ fn make(step: &Step, back: bool) -> io::Result<Option<String>> {
         }
         Step::Store { setting, before, after } => store::set(*setting, if back { *before } else { *after }),
         Step::Power { part, before, after } => power::set(*part, if back { before } else { after }),
+        Step::Task { path, before, after } if tips::has(path) => {
+            tips::switch(path, if back { *before } else { *after })
+        }
         Step::Service { .. } | Step::Task { .. } | Step::Firewall { .. } | Step::Downloads { .. } => Ok(()),
         Step::Tweak { .. } => return Ok(tweaks::note(step)),
     };

@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use serde_json::Value;
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, VARIANT_BOOL};
+use windows::Win32::Foundation::VARIANT_BOOL;
 
 use crate::applog;
 use crate::apps::Outcome;
@@ -619,9 +619,7 @@ impl TaskState {
     fn of(answer: windows::core::Result<VARIANT_BOOL>) -> TaskState {
         match answer.map_err(|error| error.code()) {
             Ok(enabled) => TaskState::Enabled(enabled.as_bool()),
-            Err(code) if [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND].iter().any(|gone| code == gone.to_hresult()) => {
-                TaskState::Gone
-            }
+            Err(code) if system::is_no_task(code) => TaskState::Gone,
             Err(_) => TaskState::Unread,
         }
     }

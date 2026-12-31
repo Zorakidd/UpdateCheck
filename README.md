@@ -360,7 +360,9 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   `HKCU\...\CurrentVersion\Privacy`, `Enabled` in `HKCU\...\CurrentVersion\AdvertisingInfo`, `IsMSACloudSearchEnabled`
   and `IsAADCloudSearchEnabled` in `HKCU\...\CurrentVersion\SearchSettings` to `0` and `HttpAcceptLanguageOptOut` in
   `HKCU\Control Panel\International\User Profile` to `1`, the values Settings writes. Setting them to `1` and deleting
-  `HttpAcceptLanguageOptOut` undoes it. **Startup apps** writes what Task Manager does: for a sign-in entry in
+  `HttpAcceptLanguageOptOut` undoes it. It also turns off the scheduled tasks behind the tips, which Settings leaves
+  on: `SoftLandingCreativeManagementTask` and those a tip gets, in the folder `\SoftLanding\<your account's SID>` of
+  Task Scheduler. **Startup apps** writes what Task Manager does: for a sign-in entry in
   `HKCU\...\CurrentVersion\Run`, the binary value of the same name in
   `HKCU\...\CurrentVersion\Explorer\StartupApproved\Run` (`03 00 00 00` and the time, `02` and zeros to turn it on);
   for a Store app's startup task, `State` under

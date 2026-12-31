@@ -20,11 +20,11 @@ use windows::ApplicationModel::PackageSignatureKind;
 use windows::Management::Deployment::{PackageManager, PackageTypes};
 use windows::core::{HRESULT, HSTRING};
 
-use crate::changes::{self, Set};
+use crate::changes::{self, Set, Step};
 use crate::provisioned::{self, Package};
 use crate::services::{self, Part, Start};
 use crate::system::{self, Hive};
-use crate::{applog, copilot, onedrive, pcinfo, sandbox, startup_apps};
+use crate::{applog, copilot, onedrive, pcinfo, sandbox, startup_apps, tips};
 
 /// An app on the list, by the name of its package.
 pub struct Known {
@@ -982,7 +982,7 @@ fn ads_on() -> Option<bool> {
         return None;
     }
     let on = |(key, value, off): &(&str, &str, u32)| system::reg_dword(Hive::CurrentUser, key, value) != Some(*off);
-    Some(tailored() || ADS.iter().any(on))
+    Some(tailored() || ADS.iter().any(on) || !tips::on().is_empty())
 }
 
 /// Whether the older switch for offers is on.
@@ -998,10 +998,16 @@ fn is_tailored(value: Option<u32>, windows_10: bool) -> bool {
     }
 }
 
-/// Turns all of the switches off, and goes on past one that fails. The error is the first one.
+/// Turns all of the switches off and the tasks behind the tips, and goes on past one that fails.
 fn turn_off_ads() -> io::Result<()> {
-    let detail = "Ads, tips and suggested apps in Windows, for your account.";
-    changes::all(changes::journal().set("Turned off Windows ads", detail, &ads_off(tailored())))
+    let tasks = tips::on().into_iter().map(|path| Step::Task { path, before: true, after: false });
+    let steps: Vec<Step> = ads_off(tailored()).iter().filter_map(Set::step).chain(tasks).collect();
+    if steps.is_empty() {
+        return Ok(());
+    }
+    let title = "Turned off Windows ads".to_owned();
+    let detail = "Ads, tips and suggested apps in Windows, for your account.".to_owned();
+    changes::journal().apply(steps, |_| (title.clone(), detail.clone())).map_err(io::Error::other)
 }
 
 /// The values that turn them off, with the older switch only where it is on.

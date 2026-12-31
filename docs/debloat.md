@@ -142,6 +142,7 @@ Desktop programs, found by the start of their name. The name has to go on with a
   - `UserProfileEngagement\ScoobeSystemSettingEnabled` ("finish setting up your PC").
   - `Notifications\Settings\Windows.SystemToast.Suggested\Enabled` (notifications that suggest Microsoft's services).
   - `CDP\EnablePromotionalAppsForShare` (promoted apps in the Share window).
+- With them go the scheduled tasks behind the tips, in the account's folder `\SoftLanding\<SID>` of Task Scheduler. `SoftLandingCreativeManagementTask` looks for new tips every day, and a tip can get tasks of its own (`ActionCenterTriggerTask-…` and others) that check whether to show it. On the PC that was checked, one of those ran every minute although all the values above were 0. With them off, no new ones came in the four days after. They belong to the account, so it takes no administrator rights.
 - And one more switch of Settings, under Privacy & security: `Privacy\PersonalizedOffersEnabled` (offers and tips picked by how the PC is used). In Windows 10 and the first versions of Windows 11 it is [Tailored experiences](https://support.microsoft.com/en-us/windows/privacy/diagnostics-feedback-and-privacy-in-windows), `Privacy\TailoredExperiencesWithDiagnosticDataEnabled`. That goes from 1 to 0 as well, and from 2 on Windows 10, whose Settings shows a 2 as on (seen on 19045). Newer versions of Windows 11 have a 2 there, which stays.
 - A missing value counts as on, as Windows treats it. Missing keys are created.
 - Left out from the same file:

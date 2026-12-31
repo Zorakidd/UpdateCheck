@@ -1342,6 +1342,52 @@ fn run_as_admin(program: &Path, parameters: &str, show: i32, timeout: Duration) 
     Ok(finished.then_some(code))
 }
 
+/// The identifier of the account this runs as, such as "S-1-5-21-…". It is as good as a name, so it stays out of what
+/// the app shows and sends.
+pub fn account_sid() -> Option<String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: The handle of this process needs no closing, and the pointer is to a local that outlives the call.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    // SAFETY: Windows just opened it, and nothing else closes it.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    // Room for the struct and the longest identifier there is behind it, 68 bytes.
+    let mut user = [0_u64; 12];
+    let mut length = 0;
+    // SAFETY: The buffer is as long as said, and like `length` it outlives the call.
+    let read = unsafe {
+        let room = size_of_val(&user) as u32;
+        GetTokenInformation(token.as_raw_handle(), TokenUser, user.as_mut_ptr().cast(), room, &mut length)
+    };
+    if read == 0 {
+        return None;
+    }
+    let mut text = std::ptr::null_mut();
+    // SAFETY: The buffer begins with the struct, is aligned for it, and holds the identifier it points to.
+    let told = unsafe { ConvertSidToStringSidW((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text) };
+    if told == 0 {
+        return None;
+    }
+    // SAFETY: Windows gave out text that ends in a zero.
+    let sid = unsafe { from_wide_pointer(text) };
+    // SAFETY: It is ours to free like this, and isn't used after that.
+    unsafe { LocalFree(text.cast()) };
+    Some(sid)
+}
+
+/// Whether the error says that a task or its folder isn't there.
+pub fn is_no_task(code: windows::core::HRESULT) -> bool {
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+
+    [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND].iter().any(|gone| code == gone.to_hresult())
+}
+
 /// Lends Task Scheduler to `work`.
 pub fn with_scheduler<T>(
     work: impl FnOnce(&windows::Win32::System::TaskScheduler::ITaskService) -> windows::core::Result<T>,

@@ -51,6 +51,7 @@ mod system;
 mod system_fonts;
 mod temp_files;
 mod tidy;
+mod tips;
 mod tweaks;
 mod ui;
 mod update_services;
