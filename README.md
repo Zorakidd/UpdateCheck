@@ -184,7 +184,9 @@ so you see at a glance which steps matter this week.
 
 The **Set up** tab is in beta and shows once you turn it on under **Beta** in **Settings**. It is for a new
 PC, or one just reset, and is done once, best from the top down. What the app can see ticks itself off; the
-rest you tick off yourself.
+rest you tick off yourself. **Apply all** makes every setting that needs nothing but a click on its own button. It
+lists them first and asks whether you want the optional ones too. Windows then asks for administrator rights once for
+all of them, and once more for the network driver. Each stays an entry of its own in the list of changes.
 
 - **Drivers**: first AMD's or Intel's chipset driver for your processor, then NVIDIA App or AMD Software for
   your graphics. winget doesn't have them, so **Download** opens the maker's page. If your PC has the network card

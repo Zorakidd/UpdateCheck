@@ -10,13 +10,14 @@ use eframe::egui;
 use egui::{Id, Rect, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 
 use super::checklist::{capitalized, winget_text};
-use super::{Action, AfterWinget, App, Console, Dialog, Page, Tab, Task, finished};
+use super::{Action, AfterWinget, App, Console, Dialog, DialogText, Page, Tab, Task, button_row, finished};
 use crate::display::Display;
 use crate::folders::{self, Progress, Whereabouts};
 use crate::setup::{self, Found, Guide, Offer, Setting, Source, Tweak};
 use crate::sound::{Device, Kind};
+use crate::tidy::Point;
 use crate::ui::{self, Look};
-use crate::{app_installer, applog, changes, system, winget};
+use crate::{app_installer, applog, apps, changes, system, winget};
 
 /// What the consoles and pages the tab opens are filed under, so the tab looks again once they are done.
 pub(super) const SETUP: &str = "setup";
@@ -38,7 +39,8 @@ pub(super) struct SetupPage {
     again: bool,
     /// The apps ticked for installing, by key.
     selected: BTreeSet<String>,
-    /// A setting being made, which tells every window and may wait a moment for each, or closes Steam first.
+    /// A setting being made, which tells every window and may wait a moment for each, or closes Steam first. With
+    /// Apply all it is one after the other.
     setting: Option<Task<Made>>,
     /// What it changes and since when, for the footer. The trial of a refresh rate and the folders say it themselves.
     changing: Option<(&'static str, Instant)>,
@@ -70,6 +72,7 @@ struct Made {
 /// What was clicked in a list of settings.
 #[derive(Default)]
 struct Clicked {
+    all: bool,
     set: Option<Tweak>,
     choose: Option<(Kind, Vec<Device>, &'static str)>,
     raise: Option<Vec<Display>>,
@@ -241,16 +244,20 @@ impl App {
         let done = settings().filter(|setting| setting.is_done(setup_done)).count();
         let total = settings().count();
 
+        let left = || drivers.iter().chain(windows).chain(app_settings).filter_map(Setting::left_to_make);
+        let enabled = !self.setup_busy() && !self.undoing_change();
+
+        let mut clicked = Clicked::default();
         ui::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let title = if done == total { "All set up".to_owned() } else { format!("{done} of {total} done") };
-            ui::text(ui, title, ui::bold(14.0), p.text);
-            ui.add_space(2.0);
-            ui::text(ui, "For a new PC or one just reset. Best done from the top down.", ui::regular(12.0), p.muted);
+            let text = "For a new PC or one just reset. Best done from the top down.";
+            // It stays when there is nothing left for it to do, so nobody looks for it in vain.
+            let on = enabled && left().next().is_some();
+            clicked.all =
+                button_row(ui, Id::unique("apply-all"), &title, text, "Apply all", Look::Primary, on).clicked();
         });
 
-        let mut clicked = Clicked::default();
-        let enabled = !self.setup_busy() && !self.undoing_change();
         if !drivers.is_empty() {
             ui::section(ui, "Drivers", 18.0);
             card_of(ui, drivers, |ui, setting| setting_row(ui, setting, setup_done, enabled, &mut clicked));
@@ -281,7 +288,11 @@ impl App {
             card_of(ui, app_settings, |ui, setting| setting_row(ui, setting, setup_done, enabled, &mut clicked));
         }
 
-        let Clicked { set, choose, raise, place, toggle, open } = clicked;
+        let Clicked { all, set, choose, raise, place, toggle, open } = clicked;
+        if all {
+            let tweaks = left().collect();
+            self.push_dialog(Dialog::ApplyAll { tweaks, picked: 0 });
+        }
         if let Some(tweak) = set {
             let made = move || Made { title: tweak.title().to_owned(), ticks: None, says: None, result: tweak.set() };
             self.setup.setting = Some(Task::spawn(&self.ctx, "setting", made));
@@ -307,6 +318,17 @@ impl App {
             }
             self.save();
         }
+    }
+
+    /// Makes the settings the user picked, one after the other, and tells which of them couldn't be.
+    pub(super) fn apply_all(&mut self, tweaks: &[Tweak], picked: usize) {
+        let tweaks = chosen(tweaks, picked);
+        let made = move || {
+            let says = not_made(&setup::set_all(&tweaks));
+            Made { title: "all settings".to_owned(), ticks: None, says, result: Ok(()) }
+        };
+        self.setup.setting = Some(Task::spawn(&self.ctx, "settings", made));
+        self.setup.changing = Some(("the settings", Instant::now()));
     }
 
     /// Makes the device the user picked the default, and ticks off that they did.
@@ -600,6 +622,81 @@ fn install_note(chosen: &[&str], winget_missing: bool, busy: Option<String>) -> 
     (title, busy.unwrap_or_else(|| text.to_owned()))
 }
 
+/// The settings Apply all makes: the recommended ones, and with the second choice the optional ones too. With only one
+/// kind left there is nothing to pick.
+fn chosen(tweaks: &[Tweak], picked: usize) -> Vec<Tweak> {
+    let only_optional = tweaks.iter().all(|tweak| tweak.is_optional());
+    tweaks.iter().copied().filter(|tweak| picked > 0 || only_optional || !tweak.is_optional()).collect()
+}
+
+/// What Apply all asks before it changes anything.
+pub(super) fn apply_question(tweaks: &[Tweak], picked: usize) -> DialogText {
+    let names = |tweaks: &[&Tweak]| tweaks.iter().map(|tweak| tweak.title()).collect::<Vec<_>>().join(", ");
+    let mut points = Vec::new();
+    let mut point = |label: &str, text: String, warn: bool| {
+        if !text.is_empty() {
+            points.push(Point { label: label.to_owned(), text, warn });
+        }
+    };
+    // Both are listed whichever is picked, so that the choices below don't jump.
+    let (optional, recommended): (Vec<&Tweak>, Vec<&Tweak>) = tweaks.iter().partition(|tweak| tweak.is_optional());
+    point("Recommended", names(&recommended), false);
+    point("Optional", names(&optional), false);
+    let meanwhile = [
+        (Tweak::Firefox, "Close Firefox first, or its settings stay as they are."),
+        (Tweak::Steam, "Steam closes briefly."),
+        (Tweak::NetworkDriver, "The network is gone for a few seconds."),
+    ];
+    let meanwhile = meanwhile.iter().filter(|(tweak, _)| tweaks.contains(tweak)).map(|(_, text)| *text);
+    point("What happens", meanwhile.collect::<Vec<_>>().join(" "), false);
+    let chosen_now = chosen(tweaks, picked);
+    let lasting: Vec<String> =
+        chosen_now.iter().filter(|tweak| tweak.undone_by().is_some()).map(|tweak| tweak.title().to_owned()).collect();
+    if !lasting.is_empty() {
+        let whose = if lasting.len() == 1 { "its" } else { "their" };
+        let text = format!("{}. Only {whose} own settings can do that.", apps::and_list(&lasting));
+        point("Can't be undone here", text, true);
+    }
+    let asks = match (chosen_now.iter().any(|tweak| tweak.shares_question()), tweaks.contains(&Tweak::NetworkDriver)) {
+        (true, true) => "Windows asks for your permission next, and once more for the network driver.",
+        (true, false) | (false, true) => "Windows asks for your permission next.",
+        (false, false) => "",
+    };
+    point("Administrator", asks.to_owned(), false);
+    let choice = |(index, name): (usize, &str)| {
+        let count = chosen(tweaks, index).len();
+        let note = if count == 1 { "1 setting".to_owned() } else { format!("{count} settings") };
+        (name.to_owned(), note, index == picked)
+    };
+    let to_pick = !recommended.is_empty() && !optional.is_empty();
+    let choices = ["Only the recommended ones", "The optional ones too"].into_iter().enumerate();
+    DialogText {
+        title: "Apply all settings?".to_owned(),
+        body: "Each does what the page says beside it. To undo one, go to Settings\u{a0}>\u{a0}Changes.".to_owned(),
+        buttons: vec![("Apply".to_owned(), Look::Primary), ("Cancel".to_owned(), Look::Secondary)],
+        focus: usize::from(!lasting.is_empty()),
+        points,
+        choices: if to_pick { choices.map(choice).collect() } else { Vec::new() },
+    }
+}
+
+/// What to say about the settings that couldn't be made, as a title and a text that has each reason once.
+fn not_made(failed: &[(Tweak, String)]) -> Option<(String, String)> {
+    if let [(tweak, error)] = failed {
+        return Some((format!("Couldn't change \u{201c}{}\u{201d}", tweak.title()), error.clone()));
+    }
+    let mut reasons: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (tweak, error) in failed {
+        match reasons.iter_mut().find(|(reason, _)| reason == error) {
+            Some((_, names)) => names.push(tweak.title()),
+            None => reasons.push((error, vec![tweak.title()])),
+        }
+    }
+    let text = reasons.iter().map(|(reason, names)| format!("{}\n{reason}", names.join(", ")));
+    let text = text.collect::<Vec<_>>().join("\n\n");
+    (!text.is_empty()).then(|| ("Some settings couldn't be changed".to_owned(), text))
+}
+
 /// What the footer says about a setting that has been in the making this long, or how long it still keeps quiet.
 fn change_note(title: &str, so_far: Duration) -> Result<String, Duration> {
     match SAID_AFTER.saturating_sub(so_far) {
@@ -611,6 +708,52 @@ fn change_note(title: &str, so_far: Duration) -> Result<String, Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_optional_settings_only_come_along_if_picked() {
+        let tweaks = [Tweak::NetworkDriver, Tweak::Power, Tweak::FastStartup, Tweak::DarkMode, Tweak::Steam];
+        let without = [Tweak::NetworkDriver, Tweak::DarkMode, Tweak::Steam];
+        assert_eq!((chosen(&tweaks, 0), chosen(&tweaks, 1)), (without.to_vec(), tweaks.to_vec()));
+        let text_of = |text: &DialogText, label: &str| {
+            text.points.iter().find(|point| point.label == label).map(|point| point.text.clone()).unwrap_or_default()
+        };
+        let text = apply_question(&tweaks, 0);
+        assert_eq!(text_of(&text, "Recommended"), "Network driver, Dark mode, Steam");
+        assert_eq!(text_of(&text, "Optional"), "Power, Fast startup");
+        assert!(text_of(&text, "What happens").starts_with("Steam closes briefly. The network"));
+        assert_eq!(text_of(&text, "Can't be undone here"), "Steam. Only its own settings can do that.");
+        assert_eq!(text.focus, 1);
+        let choice = |name: &str, note: &str, picked| (name.to_owned(), note.to_owned(), picked);
+        let (only, all) = ("Only the recommended ones", "The optional ones too");
+        assert_eq!(text.choices, [choice(only, "3 settings", true), choice(all, "5 settings", false)]);
+        // Of these, only an optional one is asked for together with others.
+        assert!(!text_of(&text, "Administrator").contains("once more"));
+        assert!(text_of(&apply_question(&tweaks, 1), "Administrator").contains("once more"));
+        // With only one kind left there is nothing to pick, and nothing said about what isn't there.
+        let text = apply_question(&[Tweak::Power], 0);
+        assert_eq!(chosen(&[Tweak::Power], 0), [Tweak::Power]);
+        assert!(text.choices.is_empty() && text.points.len() == 1 && text.focus == 0);
+        let text = apply_question(&[Tweak::Firefox, Tweak::Steam], 0);
+        assert_eq!(text_of(&text, "Can't be undone here"), "Firefox and Steam. Only their own settings can do that.");
+    }
+
+    #[test]
+    fn what_couldnt_be_set_is_told_once_for_each_reason() {
+        let failed = |list: &[(Tweak, &str)]| {
+            not_made(&list.iter().map(|(tweak, error)| (*tweak, (*error).to_owned())).collect::<Vec<_>>())
+        };
+        assert_eq!(failed(&[]), None);
+        let (title, text) = failed(&[(Tweak::Firefox, "Close Firefox first.")]).unwrap();
+        assert_eq!(
+            (title.as_str(), text.as_str()),
+            ("Couldn't change \u{201c}Firefox\u{201d}", "Close Firefox first.")
+        );
+        let (title, text) =
+            failed(&[(Tweak::FastStartup, "No."), (Tweak::Firefox, "Close it."), (Tweak::NetworkDriver, "No.")])
+                .unwrap();
+        assert_eq!(title, "Some settings couldn't be changed");
+        assert_eq!(text, "Fast startup, Network driver\nNo.\n\nFirefox\nClose it.");
+    }
 
     #[test]
     fn what_is_ticked_when_it_starts_gets_installed() {

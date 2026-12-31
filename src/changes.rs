@@ -631,13 +631,42 @@ impl Journal {
     /// Brings the steps about as one change, of this account and of the whole PC. What takes an administrator comes
     /// first, so a "no" there changes nothing. `says` is the change's title and detail for the steps it is of, which
     /// are fewer once it only half worked. The error is for the user.
-    pub fn apply(&self, mut steps: Vec<Step>, says: impl Fn(&[Step]) -> (String, String)) -> Result<(), String> {
-        let (title, detail) = says(&steps);
-        let id = self
-            .begin(&title, &detail, steps.clone(), None)
-            .map_err(|error| format!("Nothing changed: the way back can't be written down. ({error})"))?;
-        let admin: Vec<&Step> = steps.iter().filter(|step| machine::needs_admin(step)).collect();
-        let (mut result, refused) = match machine::apply(&admin, false) {
+    pub fn apply(&self, steps: Vec<Step>, says: impl Fn(&[Step]) -> (String, String)) -> Result<(), String> {
+        self.apply_each(vec![(steps, says)]).pop().unwrap_or(Ok(()))
+    }
+
+    /// Does the same for several changes, with a single question from Windows for them all. Each is on the list by
+    /// itself, and is made whatever becomes of the others.
+    pub fn apply_each<S>(&self, changes: Vec<(Vec<Step>, S)>) -> Vec<Result<(), String>>
+    where
+        S: Fn(&[Step]) -> (String, String),
+    {
+        let write_down = |(steps, says): &(Vec<Step>, S)| {
+            let (title, detail) = says(steps);
+            self.begin(&title, &detail, steps.clone(), None)
+                .map_err(|error| format!("Nothing changed: the way back can't be written down. ({error})"))
+        };
+        let entries: Vec<Result<u64, String>> = changes.iter().map(write_down).collect();
+        let mut admin: Vec<Vec<&Step>> = Vec::new();
+        for ((steps, _), entry) in changes.iter().zip(&entries) {
+            // Of one that isn't written down, none.
+            admin.push(steps.iter().filter(|step| entry.is_ok() && machine::needs_admin(step)).collect());
+        }
+        let admin: Vec<&[&Step]> = admin.iter().map(Vec::as_slice).collect();
+        let results = machine::apply_each(&admin, false);
+        let changes = changes.into_iter().zip(entries).zip(results);
+        changes.map(|(((steps, says), entry), result)| self.finish(entry?, steps, result, says)).collect()
+    }
+
+    /// Makes what is left of a change once what takes an administrator is through with this `result`.
+    fn finish(
+        &self,
+        id: u64,
+        mut steps: Vec<Step>,
+        result: Result<(), machine::Failed>,
+        says: impl Fn(&[Step]) -> (String, String),
+    ) -> Result<(), String> {
+        let (mut result, refused) = match result {
             Ok(()) => (Ok(()), Vec::new()),
             Err(failed) => (Err(failed.error), failed.refused),
         };
@@ -650,7 +679,7 @@ impl Journal {
             }
         }
         let Err(error) = result else { return Ok(()) };
-        applog::warning("changes", format!("{title}: {error}"));
+        applog::warning("changes", format!("{}: {error}", says(&steps).0));
         // One Windows is still working on may yet be made.
         if error == machine::STILL_RUNNING {
             return Err(error);
@@ -1121,6 +1150,32 @@ mod tests {
         let left = journal.keep_what_changed(id, &[unplugged.clone(), gone], says);
         assert_eq!(left, std::slice::from_ref(&unplugged));
         assert_eq!(journal.list().unwrap()[0].steps, [unplugged]);
+    }
+
+    #[test]
+    fn several_changes_at_once_are_each_on_the_list() {
+        let (key, dir) = (TestKey::new("changes-several"), temp_dir("changes-several"));
+        let journal = journal_in(&dir);
+        let step = |value: &str| Step::Registry {
+            key: key.to_string(),
+            value: value.to_owned(),
+            before: None,
+            after: Some(RegData::dword(1)),
+        };
+        // Not the app's to change, so it is refused before Windows is asked.
+        let never = Step::Service { name: "WinDefend".to_owned(), before: Start::Auto, after: Start::Disabled };
+        let says = |title: &'static str| move |_: &[Step]| (title.to_owned(), String::new());
+        let changes = vec![
+            (vec![step("A")], says("First")),
+            (vec![never, step("B")], says("Second")),
+            (vec![step("C")], says("Third")),
+        ];
+        let results = journal.apply_each(changes);
+        assert!(results[0].is_ok() && results[1].is_err() && results[2].is_ok(), "{results:?}");
+        let titles: Vec<String> = journal.list().unwrap().into_iter().map(|change| change.title).collect();
+        assert_eq!(titles.len(), 2, "{titles:?}");
+        assert!(titles.contains(&"First".to_owned()) && titles.contains(&"Third".to_owned()));
+        assert_eq!(["A", "B", "C"].map(|value| dword(&key, value)), [Some(1), None, Some(1)]);
     }
 
     #[test]

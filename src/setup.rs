@@ -16,8 +16,8 @@ use crate::graphics::{self, Vendor};
 use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
 use crate::{
-    applog, apps, cleanup, delivery, devices, firefox, hardware, network_driver, night_light, nvidia, power, razer,
-    steam, sticky_keys, store, tweaks,
+    applog, apps, cleanup, delivery, devices, firefox, hardware, machine, network_driver, night_light, nvidia, power,
+    razer, steam, sticky_keys, store, tweaks,
 };
 
 // --- Windows settings ---------------------------------------------------------------------------------------
@@ -227,7 +227,7 @@ impl Tweak {
     }
 
     /// Who can take it back where Undo can't.
-    fn undone_by(self) -> Option<&'static str> {
+    pub fn undone_by(self) -> Option<&'static str> {
         match self {
             Tweak::Firefox => Some("Firefox's own settings"),
             Tweak::NvidiaRewards => Some("NVIDIA App's own settings"),
@@ -389,11 +389,18 @@ impl Tweak {
         }
     }
 
-    pub fn set(self) -> Result<(), String> {
-        match self {
+    /// Whether all of it takes an administrator. Windows asks only once for all of these together, unlike for the
+    /// network driver, which has a script of its own.
+    pub fn shares_question(self) -> bool {
+        matches!(self, Tweak::ShortcutArrows | Tweak::FastStartup | Tweak::DeliveryOptimization | Tweak::RazerExtras)
+    }
+
+    /// The steps that make it, if it is made of steps.
+    fn steps(self) -> Result<Vec<Step>, String> {
+        Ok(match self {
             Tweak::NetworkDriver => {
                 let before = network_driver::version().ok_or("Windows doesn't say which driver it uses now.")?;
-                self.apply(vec![Step::Driver { before, after: network_driver::VERSION.to_owned() }])
+                vec![Step::Driver { before, after: network_driver::VERSION.to_owned() }]
             }
             Tweak::NightLight => {
                 let after = Some(night_light::EVENING);
@@ -401,23 +408,17 @@ impl Tweak {
                 let color = night_light::color().filter(|before| *before != after);
                 let mut steps: Vec<Step> = color.map(|before| Step::NightColor { before, after }).into_iter().collect();
                 steps.push(Step::NightLight { before: false, after: true });
-                self.apply(steps)
+                steps
             }
             Tweak::DeliveryOptimization => {
                 let before = delivery::mode().ok_or("Windows doesn't say how it is set now.")?;
-                self.apply(vec![Step::Downloads { before, after: delivery::OFF }])
+                vec![Step::Downloads { before, after: delivery::OFF }]
             }
-            Tweak::Power => self.apply(power::steps().ok_or("Windows doesn't say how it is set now.")?),
+            Tweak::Power => power::steps().ok_or("Windows doesn't say how it is set now.")?,
             Tweak::FastStartup => {
-                let step = tweaks::turn_off_fast_startup().ok_or("Windows doesn't say how it is set now.")?;
-                self.apply(vec![step])
+                vec![tweaks::turn_off_fast_startup().ok_or("Windows doesn't say how it is set now.")?]
             }
-            Tweak::ShortcutArrows => self.apply(tweaks::hide_shortcut_arrows().into_iter().collect()),
-            Tweak::Firefox => {
-                let back = "Firefox's own settings turn each of them back.";
-                self.set_for_good(&changes::journal(), back, || firefox::set().map(|()| None))
-            }
-            Tweak::UblockOrigin => firefox::open_ublock_origin(),
+            Tweak::ShortcutArrows => tweaks::hide_shortcut_arrows().into_iter().collect(),
             Tweak::Store => {
                 let mut steps = Vec::new();
                 for setting in store::Setting::ALL {
@@ -426,13 +427,32 @@ impl Tweak {
                         steps.push(Step::Store { setting, before, after: Some(false) });
                     }
                 }
-                self.apply(steps)
+                steps
             }
+            Tweak::RazerExtras => razer::steps(),
+            _ => Vec::new(),
+        })
+    }
+
+    pub fn set(self) -> Result<(), String> {
+        match self {
+            Tweak::NetworkDriver
+            | Tweak::NightLight
+            | Tweak::DeliveryOptimization
+            | Tweak::Power
+            | Tweak::FastStartup
+            | Tweak::ShortcutArrows
+            | Tweak::Store
+            | Tweak::RazerExtras => self.apply(self.steps()?),
+            Tweak::Firefox => {
+                let back = "Firefox's own settings turn each of them back.";
+                self.set_for_good(&changes::journal(), back, || firefox::set().map(|()| None))
+            }
+            Tweak::UblockOrigin => firefox::open_ublock_origin(),
             Tweak::NvidiaRewards => {
                 let back = "NVIDIA App's own settings turn them back on.";
                 self.set_for_good(&changes::journal(), back, || nvidia::turn_rewards_off().map(|()| None))
             }
-            Tweak::RazerExtras => self.apply(razer::steps()),
             Tweak::Steam => {
                 let back = "Steam's own settings turn each of them back on.";
                 self.set_for_good(&changes::journal(), back, steam::set)
@@ -482,6 +502,41 @@ impl Tweak {
         }
         made?.map_or(Ok(()), Err)
     }
+}
+
+/// Makes these settings one after the other. Returns those that couldn't be made, each with the reason for the user.
+/// What Windows asks for permission for comes first, while the user is still there to answer.
+pub fn set_all(tweaks: &[Tweak]) -> Vec<(Tweak, String)> {
+    let left = tweaks.iter().copied().filter(|tweak| tweak.is_set() != Some(true));
+    let (shared, mut others): (Vec<Tweak>, Vec<Tweak>) = left.partition(|tweak| tweak.shares_question());
+    others.sort_by_key(|tweak| *tweak != Tweak::NetworkDriver);
+    let (mut failed, mut asked, mut changes) = (Vec::new(), Vec::new(), Vec::new());
+    for tweak in shared {
+        match tweak.steps() {
+            Ok(steps) if steps.is_empty() => {}
+            Ok(steps) => {
+                asked.push(tweak);
+                changes.push((steps, move |_: &[Step]| (tweak.done().to_owned(), tweak.note().to_owned())));
+            }
+            Err(error) => failed.push((tweak, error)),
+        }
+    }
+    let results = changes::journal().apply_each(changes);
+    failed.extend(asked.into_iter().zip(results).filter_map(|(tweak, result)| Some((tweak, result.err()?))));
+    // Asking once more would only get the same answer.
+    let is_no = |(_, error): &&(Tweak, String)| [machine::NO_RIGHTS, machine::NOT_ALLOWED].contains(&error.as_str());
+    let no = failed.iter().find(is_no).map(|(_, error)| error.clone());
+    for tweak in others {
+        let result = match &no {
+            Some(error) if tweak == Tweak::NetworkDriver => Err(error.clone()),
+            _ => tweak.set(),
+        };
+        failed.extend(result.err().map(|error| (tweak, error)));
+    }
+    for (tweak, error) in &failed {
+        applog::warning("setup", format!("Couldn't set {}: {error}", tweak.title()));
+    }
+    failed
 }
 
 /// Has Windows, Explorer and the apps look again at these values of HKEY_CURRENT_USER, by key and name, if they go by
@@ -1132,6 +1187,14 @@ impl Setting {
             Setting::RefreshRate(_) => "refresh-rate",
             Setting::Folders(_) => FOLDERS,
             Setting::Download(offer, _) => offer.key,
+        }
+    }
+
+    /// The setting, if it isn't made yet and takes no more than a click on its button.
+    pub fn left_to_make(&self) -> Option<Tweak> {
+        match self {
+            Setting::Made(tweak, false) if !tweak.only_opens() => Some(*tweak),
+            _ => None,
         }
     }
 

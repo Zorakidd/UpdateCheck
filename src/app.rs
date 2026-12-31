@@ -38,6 +38,7 @@ use crate::graphics::{DriverChecks, Vendor, VendorApp};
 use crate::pending::{self, PendingChecks, SharedSearch, Status};
 use crate::protection::{self, Protection};
 use crate::services::{self, Kind, Start};
+use crate::setup::Tweak;
 use crate::state::{self, Now, State, Step};
 use crate::tidy::{self, Area};
 use crate::ui::{self, Look};
@@ -554,6 +555,11 @@ enum Dialog {
     /// Which drive the user's files are to be on.
     ChooseDrive {
         offer: folders::Offer,
+        picked: usize,
+    },
+    /// Whether to make all these settings at once, or with the first choice only the recommended ones.
+    ApplyAll {
+        tweaks: Vec<Tweak>,
         picked: usize,
     },
     /// Whether the monitors' new refresh rate looks right. They go back by themselves after `until`.
@@ -1560,6 +1566,11 @@ impl App {
                     self.move_files(offer, picked);
                 }
             }
+            Dialog::ApplyAll { tweaks, picked } => {
+                if answer == Some(0) {
+                    self.apply_all(&tweaks, picked);
+                }
+            }
             Dialog::KeepRate { .. } => self.keep_rate(answer == Some(0)),
         }
     }
@@ -1748,8 +1759,12 @@ impl App {
         let delta = scroll_key(ctx).map(|key| self.dialog_scrolled.delta(key));
         let ShownDialog { modal, picks, scrolled } = show_dialog(ctx, id, &text, focus, delta);
         self.dialog_scrolled = scrolled;
-        if let (Some(index), Some(Dialog::ChooseDevice { picked, .. } | Dialog::ChooseDrive { picked, .. })) =
-            (picks, self.dialogs.front_mut())
+        if let Some(index) = picks
+            && let Some(
+                Dialog::ChooseDevice { picked, .. }
+                | Dialog::ChooseDrive { picked, .. }
+                | Dialog::ApplyAll { picked, .. },
+            ) = self.dialogs.front_mut()
         {
             *picked = index;
         }
@@ -2419,6 +2434,7 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 choices: offer.choices.iter().enumerate().map(choice).collect(),
             }
         }
+        Dialog::ApplyAll { tweaks, picked } => setup_tab::apply_question(tweaks, *picked),
         Dialog::KeepRate { displays, until } => {
             let rate = |display: &Display| {
                 format!("{} now runs at {} Hz instead of {} Hz.", display.name, display.best, display.now)

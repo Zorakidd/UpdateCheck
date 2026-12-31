@@ -210,11 +210,41 @@ pub fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
 /// Brings the steps about as administrator, or with `back` undoes them. In a sandbox it only writes down what they
 /// would have done.
 pub fn apply(steps: &[&Step], back: bool) -> Result<(), Failed> {
+    apply_each(&[steps], back).pop().unwrap_or(Ok(()))
+}
+
+/// Does the same for several changes, each given by its steps, with a single question from Windows for all that the
+/// script does. What goes wrong with one of them doesn't keep the others from being made.
+pub fn apply_each(changes: &[&[&Step]], back: bool) -> Vec<Result<(), Failed>> {
+    let mut calls = Vec::new();
+    // Of each, how many calls come before its own, and the steps these are for.
+    let mut parts = Vec::new();
+    for steps in changes {
+        let first = calls.len();
+        parts.push(prepare(steps, back).map(|(steps, its_calls)| {
+            calls.extend(its_calls);
+            (first, steps)
+        }));
+    }
+    let ran = (!calls.is_empty() && !sandbox::on()).then(|| run("change", Duration::from_secs(120), calls));
+    let end = |(first, steps): (usize, Vec<&Step>)| match &ran {
+        Some(ran) if !steps.is_empty() => judge(part_of(ran, first, steps.len()), &steps, back),
+        Some(_) => Ok(()),
+        None => {
+            steps.iter().for_each(|step| pretend(step, back));
+            Ok(())
+        }
+    };
+    parts.into_iter().map(|part| part.and_then(&end)).collect()
+}
+
+/// Makes the steps that need a script of their own. Returns the others, and the calls for them.
+fn prepare<'a>(steps: &[&'a Step], back: bool) -> Result<(Vec<&'a Step>, Vec<Value>), Failed> {
     let some = |error: String| Failed { error, refused: Vec::new() };
     let none = |error: String| Failed { error, refused: steps.iter().copied().cloned().collect() };
     let own_script = |step: &&Step| matches!(step, Step::Firewall { .. } | Step::Driver { .. });
     let (own, steps): (Vec<&Step>, Vec<&Step>) = steps.iter().copied().partition(own_script);
-    let calls: Vec<Value> = steps.iter().map(|step| call(step, back)).collect::<Result<_, _>>().map_err(none)?;
+    let calls = steps.iter().map(|step| call(step, back)).collect::<Result<_, _>>().map_err(none)?;
     let mut rules = Vec::new();
     for step in own {
         match step {
@@ -226,26 +256,39 @@ pub fn apply(steps: &[&Step], back: bool) -> Result<(), Failed> {
     if !rules.is_empty() {
         firewall::apply(&rules, back).map_err(some)?;
     }
-    if calls.is_empty() {
-        return Ok(());
+    Ok((steps, calls))
+}
+
+/// What the script said about `count` of its calls, after the `first` ones. Once it has a code for each of them, they
+/// are through, even if it is still at a later one.
+fn part_of(ran: &Result<Ran, String>, first: usize, count: usize) -> Result<Ran, String> {
+    let its_codes =
+        |message: &str| -> Vec<String> { codes(message).iter().skip(first).take(count).map(i64::to_string).collect() };
+    match ran {
+        Ok(Ran::Done(code, message)) => Ok(Ran::Done(*code, its_codes(message).join("\n"))),
+        Ok(Ran::TimedOut(message)) => {
+            let codes = its_codes(message);
+            let message = codes.join("\n");
+            Ok(if codes.len() == count { Ran::Done(0, message) } else { Ran::TimedOut(message) })
+        }
+        Ok(Ran::Cancelled) => Ok(Ran::Cancelled),
+        Err(error) => Err(error.clone()),
     }
-    if sandbox::on() {
-        steps.iter().for_each(|step| pretend(step, back));
-        return Ok(());
-    }
-    let count = calls.len();
-    let ran = run("change", Duration::from_secs(120), calls);
-    let refused = refused(&ran, &steps);
-    finished(ran, count).map_err(|error| Failed { error, refused })?;
+}
+
+/// How a change went, from what the script said about its steps.
+fn judge(ran: Result<Ran, String>, steps: &[&Step], back: bool) -> Result<(), Failed> {
+    let refused = refused(&ran, steps);
+    finished(ran, steps.len()).map_err(|error| Failed { error, refused })?;
     // An organization's policy goes before what was set here.
     let kept = |step: &&Step| match step {
         Step::Downloads { before, after } => delivery::stays_other_than(if back { *before } else { *after }),
         _ => false,
     };
     if steps.iter().any(kept) {
-        return Err(some(
-            "Windows took the setting but goes on as before. An organization may be in charge of it.".to_owned(),
-        ));
+        let error =
+            "Windows took the setting but goes on as before. An organization may be in charge of it.".to_owned();
+        return Err(Failed { error, refused: Vec::new() });
     }
     Ok(())
 }
@@ -310,6 +353,27 @@ mod tests {
         assert_eq!(refused(Ok(Ran::Cancelled)), steps());
         assert_eq!(refused(Ok(Ran::Done(elevated::RESTRICTED, String::new()))), steps());
         assert_eq!(refused(Err("no".to_owned())), steps());
+    }
+
+    #[test]
+    fn each_change_goes_by_its_own_codes() {
+        let went = |ran: &Result<Ran, String>, first, count| finished(part_of(ran, first, count), count);
+        let done = Ok(Ran::Done(0, "0\r\n5\r\n0\r\n0\r\n".to_owned()));
+        assert_eq!(went(&done, 0, 1), Ok(()));
+        assert!(went(&done, 1, 1).unwrap_err().contains("error 5"));
+        assert_eq!(went(&done, 2, 2), Ok(()));
+        assert!(went(&done, 3, 2).unwrap_err().contains("stopped"));
+        // Still at the last one, but through with those before it.
+        let late = Ok(Ran::TimedOut("0\n5\n".to_owned()));
+        assert_eq!(went(&late, 0, 1), Ok(()));
+        assert!(went(&late, 1, 1).unwrap_err().contains("error 5"));
+        assert_eq!(went(&late, 2, 1), Err(STILL_RUNNING.to_owned()));
+        assert_eq!(went(&Ok(Ran::Cancelled), 1, 1), Err(NO_RIGHTS.to_owned()));
+        // What isn't the app's to change is never run, and is told of each.
+        let service = Step::Service { name: "WinDefend".to_owned(), before: Start::Auto, after: Start::Disabled };
+        let results = apply_each(&[&[&service], &[], &[&service]], false);
+        assert!(results[1].is_ok() && results.len() == 3);
+        assert_eq!(results[2].as_ref().unwrap_err().refused, [service]);
     }
 
     #[test]
