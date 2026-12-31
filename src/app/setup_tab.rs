@@ -80,7 +80,7 @@ struct Clicked {
 
 /// What the tab lists, made once from a look rather than for each frame.
 struct Lists {
-    drivers: Vec<Offer>,
+    drivers: Vec<Setting>,
     windows: Vec<Setting>,
     apps: Vec<Offer>,
     app_settings: Vec<Setting>,
@@ -237,10 +237,9 @@ impl App {
             return;
         };
         let setup_done = &self.state.setup_done;
-        let settings = || windows.iter().chain(app_settings).filter(|setting| setting.counts());
-        let done = drivers.iter().filter(|offer| offer.installed).count()
-            + settings().filter(|setting| setting.is_done(setup_done)).count();
-        let total = drivers.len() + settings().count();
+        let settings = || drivers.iter().chain(windows).chain(app_settings).filter(|setting| setting.counts());
+        let done = settings().filter(|setting| setting.is_done(setup_done)).count();
+        let total = settings().count();
 
         ui::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -251,27 +250,13 @@ impl App {
         });
 
         let mut clicked = Clicked::default();
+        let enabled = !self.setup_busy() && !self.undoing_change();
         if !drivers.is_empty() {
             ui::section(ui, "Drivers", 18.0);
-            card_of(ui, drivers, |ui, offer| {
-                let note = if offer.installed { "Installed" } else { offer.note };
-                if status_row(
-                    ui,
-                    Id::unique(("driver", offer.key)),
-                    offer.installed,
-                    offer.name,
-                    note,
-                    (!offer.installed).then_some(("Download", Look::Quiet)),
-                    true,
-                ) && let Source::Page(page) = &offer.source
-                {
-                    clicked.open = Some((*page).to_owned());
-                }
-            });
+            card_of(ui, drivers, |ui, setting| setting_row(ui, setting, setup_done, enabled, &mut clicked));
         }
 
         ui::section(ui, "Windows", 18.0);
-        let enabled = !self.setup_busy() && !self.undoing_change();
         card_of(ui, windows, |ui, setting| setting_row(ui, setting, setup_done, enabled, &mut clicked));
 
         ui::section(ui, "Apps", 18.0);
@@ -487,6 +472,13 @@ fn setting_row(ui: &mut Ui, setting: &Setting, setup_done: &BTreeSet<String>, en
             };
             if status_row(ui, id, done, FILES, &note, Some(button), enabled) {
                 clicked.place = Some(found.clone());
+            }
+        }
+        Setting::Download(offer, page) => {
+            let (id, done) = (Id::unique(("driver", offer.key)), offer.installed);
+            let (note, button) = if done { ("Installed", None) } else { (offer.note, Some(("Download", Look::Quiet))) };
+            if status_row(ui, id, done, offer.name, note, button, true) {
+                clicked.open = Some((*page).to_owned());
             }
         }
     }

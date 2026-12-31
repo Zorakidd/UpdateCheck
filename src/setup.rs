@@ -17,8 +17,8 @@ use crate::graphics::{self, Vendor};
 use crate::sound::{self, Device, Kind, Use};
 use crate::system::{self, Hive};
 use crate::{
-    applog, apps, cleanup, delivery, devices, firefox, hardware, night_light, nvidia, power, razer, steam, sticky_keys,
-    store, tweaks,
+    applog, apps, cleanup, delivery, devices, firefox, hardware, network_driver, night_light, nvidia, power, razer,
+    steam, sticky_keys, store, tweaks,
 };
 
 // --- Windows settings ---------------------------------------------------------------------------------------
@@ -52,6 +52,8 @@ const SHORTCUT_ARROW: &str = "29";
 /// is the user's to add, on the page it opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tweak {
+    /// Only for the one card this app knows a better driver for than the one Windows comes with.
+    NetworkDriver,
     NightLight,
     DarkMode,
     ShortcutArrows,
@@ -86,7 +88,8 @@ pub enum Tweak {
 }
 
 impl Tweak {
-    pub const ALL: [Tweak; 20] = [
+    pub const ALL: [Tweak; 21] = [
+        Tweak::NetworkDriver,
         Tweak::NightLight,
         Tweak::DarkMode,
         Tweak::ShortcutArrows,
@@ -111,6 +114,7 @@ impl Tweak {
 
     pub fn key(self) -> &'static str {
         match self {
+            Tweak::NetworkDriver => "network-driver",
             Tweak::NightLight => "night-light",
             Tweak::DarkMode => "dark-mode",
             Tweak::ShortcutArrows => "shortcut-arrows",
@@ -136,6 +140,7 @@ impl Tweak {
 
     pub fn title(self) -> &'static str {
         match self {
+            Tweak::NetworkDriver => "Network driver",
             Tweak::NightLight => "Night light",
             Tweak::DarkMode => "Dark mode",
             Tweak::ShortcutArrows => "Shortcut arrows",
@@ -162,6 +167,9 @@ impl Tweak {
     /// How it is once set.
     pub fn note(self) -> &'static str {
         match self {
+            Tweak::NetworkDriver => {
+                "Killer's own for the network card E3100G, in place of the older one that comes with Windows."
+            }
             Tweak::NightLight => {
                 "Warmer colors in the evening, at strength 53 if turned on here. May only start after you sign in again."
             }
@@ -247,6 +255,9 @@ impl Tweak {
         let optional = if self.is_optional() { "Optional. " } else { "" };
         match self.undone_by() {
             Some(who) => format!("{optional}{} Undo can't take this back, only {who} can.", self.note()),
+            None if self == Tweak::NetworkDriver => {
+                format!("{} The network is gone for a few seconds meanwhile.", self.note())
+            }
             None => format!("{optional}{}", self.note()),
         }
     }
@@ -254,6 +265,7 @@ impl Tweak {
     /// What the list of changes calls it. uBlock Origin isn't on it, as the user adds it.
     fn done(self) -> &'static str {
         match self {
+            Tweak::NetworkDriver => "Installed Killer's network driver",
             Tweak::NightLight => "Turned on Night light's schedule",
             Tweak::DarkMode => "Turned on dark mode",
             Tweak::ShortcutArrows => "Hid the arrows on shortcuts",
@@ -286,6 +298,7 @@ impl Tweak {
             | Tweak::DeliveryOptimization
             | Tweak::Store
             | Tweak::NvidiaRewards => "Turn off",
+            Tweak::NetworkDriver => "Install",
             Tweak::Firefox | Tweak::Steam => "Change",
             Tweak::Power | Tweak::StartMenu | Tweak::Taskbar => "Apply",
             Tweak::HiddenFiles => "Show",
@@ -301,13 +314,14 @@ impl Tweak {
     }
 
     /// The values Settings writes for it under HKEY_CURRENT_USER, by key and name, or for the startup delay those
-    /// Explorer reads. None for the shortcut arrows,
-    /// Delivery Optimization and Razer's services, which are the PC's, for Night light and Sticky Keys, whose values
-    /// are more than a number, and for the apps, which keep their settings in places of their own.
+    /// Explorer reads. None for the driver, the shortcut arrows, Delivery Optimization and Razer's services, which are
+    /// the PC's, for Night light and Sticky Keys, whose values are more than a number, and for the apps, which keep
+    /// their settings in places of their own.
     fn values(self) -> &'static [(&'static str, &'static str, u32)] {
         match self {
             Tweak::DarkMode => &[(PERSONALIZE, "AppsUseLightTheme", 0), (PERSONALIZE, "SystemUsesLightTheme", 0)],
-            Tweak::NightLight
+            Tweak::NetworkDriver
+            | Tweak::NightLight
             | Tweak::ShortcutArrows
             | Tweak::StickyKeys
             | Tweak::Power
@@ -354,6 +368,7 @@ impl Tweak {
     /// decides, and for the shortcuts of Sticky Keys and the like while they are in use.
     pub fn is_set(self) -> Option<bool> {
         match self {
+            Tweak::NetworkDriver => network_driver::is_new(),
             Tweak::NightLight => night_light::scheduled(),
             Tweak::ShortcutArrows => {
                 Some(system::reg_string(Hive::LocalMachine, SHELL_ICONS, SHORTCUT_ARROW).is_some())
@@ -384,6 +399,10 @@ impl Tweak {
 
     pub fn set(self) -> Result<(), String> {
         match self {
+            Tweak::NetworkDriver => {
+                let before = network_driver::version().ok_or("Windows doesn't say which driver it uses now.")?;
+                self.apply(vec![Step::Driver { before, after: network_driver::VERSION.to_owned() }])
+            }
             Tweak::NightLight => {
                 let after = Some(night_light::EVENING);
                 // First, so that it comes on in this color. One that can't be read stays as it is.
@@ -758,9 +777,14 @@ impl Found {
         apps
     }
 
-    /// The drivers and graphics apps to download from their makers, the chipset driver first as the makers advise.
-    pub fn drivers(&self) -> Vec<Offer> {
-        self.offers().into_iter().filter(|offer| matches!(offer.source, Source::Page(_))).collect()
+    /// The drivers and graphics apps to download from their makers, the chipset driver first as the makers advise, and
+    /// the driver this app installs.
+    pub fn drivers(&self) -> Vec<Setting> {
+        let from_makers = self.offers().into_iter().filter_map(|offer| match offer.source {
+            Source::Page(page) => Some(Setting::Download(offer, page)),
+            Source::Winget(_) => None,
+        });
+        from_makers.chain(self.made(Tweak::NetworkDriver)).collect()
     }
 
     fn offers(&self) -> Vec<Offer> {
@@ -1122,9 +1146,9 @@ pub struct Guide {
     pub open: Option<String>,
 }
 
-/// A row of the Windows list: a setting this app makes, and whether it is made, one made by hand, a device to
-/// choose, which only the user knows, the monitors' refresh rates, which only the user can see to be right, or the
-/// drive the user's files are on.
+/// A row of the lists of drivers and settings: a setting this app makes, and whether it is made, one made by hand, a
+/// device to choose, which only the user knows, the monitors' refresh rates, which only the user can see to be right,
+/// the drive the user's files are on, or a driver to download, and its maker's page for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Setting {
     Made(Tweak, bool),
@@ -1132,6 +1156,7 @@ pub enum Setting {
     Sound(Kind, Vec<Device>),
     RefreshRate(Vec<Display>),
     Folders(Whereabouts),
+    Download(Offer, &'static str),
 }
 
 impl Setting {
@@ -1143,6 +1168,7 @@ impl Setting {
             Setting::Sound(Kind::Microphones, _) => "main-microphone",
             Setting::RefreshRate(_) => "refresh-rate",
             Setting::Folders(_) => FOLDERS,
+            Setting::Download(offer, _) => offer.key,
         }
     }
 
@@ -1161,6 +1187,7 @@ impl Setting {
             Setting::RefreshRate(displays) => displays.iter().all(Display::is_at_best),
             // Ticked off once the user said that they stay on the drive with Windows.
             Setting::Folders(found) => found.is_off_system_drive() || ticked.contains(FOLDERS),
+            Setting::Download(offer, _) => offer.installed,
         }
     }
 }
@@ -1354,11 +1381,18 @@ mod tests {
         found.programs = vec!["SetupChipset".into()];
         let keys = |offers: Vec<Offer>| offers.iter().map(|offer| offer.key).collect::<Vec<_>>();
         assert_eq!(keys(found.apps()), ["discord", "firefox", "razer-synapse", "spotify", "steam", "ubisoft-connect"]);
-        assert_eq!(keys(found.drivers()), ["intel-chipset", "nvidia-app"]);
-        assert!(found.drivers()[0].installed);
+        let drivers = |found: &Found| -> Vec<(&str, bool)> {
+            found.drivers().iter().map(|driver| (driver.key(), driver.is_done(&BTreeSet::new()))).collect()
+        };
+        assert_eq!(drivers(&found), [("intel-chipset", true), ("nvidia-app", false)]);
         found.graphics = vec![Vendor::Amd];
         found.processor = Some(Vendor::Amd);
-        assert_eq!(keys(found.drivers()), ["amd-chipset", "amd-software"]);
+        assert_eq!(drivers(&found), [("amd-chipset", false), ("amd-software", false)]);
+        // Its card is there.
+        found.tweaks.push((Tweak::NetworkDriver, false));
+        assert_eq!(drivers(&found)[2], ("network-driver", false));
+        found.tweaks = vec![(Tweak::NetworkDriver, true)];
+        assert_eq!(drivers(&found)[2], ("network-driver", true));
         assert_eq!(found.apps()[1].source, Source::Winget("Mozilla.Firefox.de".into()));
     }
 
@@ -1636,8 +1670,8 @@ mod tests {
         found.speakers = vec![device("Headset", true, true)];
         found.microphones = found.speakers.clone();
         let mut keys: Vec<&str> = found.windows().iter().map(Setting::key).collect();
-        keys.extend(found.app_settings().iter().map(Setting::key));
-        keys.extend(found.apps().iter().chain(&found.drivers()).map(|offer| offer.key));
+        keys.extend(found.app_settings().iter().chain(&found.drivers()).map(Setting::key));
+        keys.extend(found.apps().iter().map(|offer| offer.key));
         let count = keys.len();
         keys.sort_unstable();
         keys.dedup();
@@ -1653,9 +1687,10 @@ mod tests {
         println!("looked in {:?}", started.elapsed());
         println!("tweaks: {:?}", found.tweaks);
         println!("language: {} graphics: {:?} processor: {:?}", found.language, found.graphics, found.processor);
-        for offer in found.apps().iter().chain(&found.drivers()) {
+        for offer in found.offers() {
             println!("{:<16} installed={} {:?}", offer.key, offer.installed, offer.source);
         }
+        println!("drivers: {:?}", found.drivers().iter().map(Setting::key).collect::<Vec<_>>());
         println!("windows: {:?}", found.windows().iter().map(Setting::key).collect::<Vec<_>>());
         println!("app settings: {:?}", found.app_settings().iter().map(Setting::key).collect::<Vec<_>>());
     }

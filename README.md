@@ -187,7 +187,12 @@ PC, or one just reset, and is done once, best from the top down. What the app ca
 rest you tick off yourself.
 
 - **Drivers**: first AMD's or Intel's chipset driver for your processor, then NVIDIA App or AMD Software for
-  your graphics. winget doesn't have them, so **Download** opens the maker's page.
+  your graphics. winget doesn't have them, so **Download** opens the maker's page. If your PC has the network card
+  Killer E3100G and uses the driver that comes with Windows, which is years older, **Install** puts Killer's own in its
+  place. On the one PC it was measured on, 0.04 instead of 0.26 percent of the packets were lost while the line was
+  full, at the same speed. It is one version, downloaded from Microsoft's update catalog and checked to be exactly the
+  file the app knows. Windows asks for administrator rights once, and the network is gone for a few seconds. Undo
+  removes the driver, and Windows goes back to its own.
 - **Windows**, in the order Settings lists them: night light, your monitors' refresh rate, your headphones or
   speakers, your microphone, power, fast startup, where your files are saved, hidden files, the clipboard history,
   network, dark mode, the arrows on shortcuts, on Windows 11 the Start menu, the taskbar (on Windows 10 its Task view
@@ -304,7 +309,7 @@ These tools are at the end of **Settings**. They ask for administrator rights.
 
 ### Updates
 
-When it starts, Update Check looks for a new version here, at most once a day, and installs it by itself. While its
+When it starts, Update Check looks for a new version here, about once a day, and installs it by itself. While its
 window stays open, it looks once a week, and again later when it got no answer. The next start uses the new version, and
 **Settings** offers to restart right away. Before it installs one, it checks the download against the SHA-256
 fingerprint GitHub publishes for it, and doesn't install a download that doesn't match. **Settings** shows the version
@@ -320,8 +325,9 @@ time you open the window, as far as its size has room for the text. It opens lar
 ## Privacy
 
 - No account, no ads, no telemetry.
-- The app itself contacts only GitHub, at most once a day to look for its own updates, and NVIDIA's driver search if
-  your PC has NVIDIA graphics. winget, Windows Update and Microsoft Store reach their own servers as usual.
+- The app itself contacts only GitHub, about once a day to look for its own updates, NVIDIA's driver search if your
+  PC has NVIDIA graphics, and Microsoft's download server when you have it install the network driver. winget, Windows
+  Update and Microsoft Store reach their own servers as usual.
 - Your checklist and the logs stay on your PC, in the folder `UpdateCheck` in your Downloads folder.
 
 ## Uninstall
@@ -341,8 +347,8 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   up to date.
 - **Rights.** The app runs without administrator rights. Check system files, Repair Windows, Clean up Windows,
   Clear DNS cache, Reset a USB drive, Set back, the parts for the whole PC, the apps for new accounts, Copilot, removing
-  firewall rules, hiding the shortcut arrows, turning off fast startup or Delivery Optimization and Patch for Razer
-  Synapse ask through UAC, as does OneDrive's own uninstaller.
+  firewall rules, hiding the shortcut arrows, turning off fast startup or Delivery Optimization, installing the network
+  driver and Patch for Razer Synapse ask through UAC, as does OneDrive's own uninstaller.
   The reminder is a per-user sign-in entry (`HKCU\...\Run`) and a per-user Task Scheduler task,
   `UpdateCheck (<user name>)`, both running `UpdateCheck.exe --check`, so several users on one PC each have their
   own. The task also runs on battery and catches up after sleep. Both are re-registered if the .exe moves. Windows
@@ -413,6 +419,12 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   [docs/debloat.md](docs/debloat.md#looked-at-why-start-up-programs-come-late).
   Power is set with Windows' own functions, as `powercfg` does: `PowerWriteACValueIndex` for the two times in the plan
   High performance and `PowerSetActiveScheme` for the plan. Undo puts back all three.
+  The network driver is offered for the PCI device `VEN_10EC&DEV_3000` in the revisions `03`, `06` and `0E` while its
+  driver came with Windows and is older than `10.75.324.2025`. The app checks the SHA-256 of the downloaded `.cab`, a
+  PowerShell script checks it again as administrator, unpacks it with `expand.exe` into a new folder under Program
+  Files, hands it to `pnputil.exe /add-driver /install` and deletes the folder. Windows itself checks Microsoft's
+  signature on the driver. Undo is `pnputil.exe /delete-driver /uninstall`, and only while the card still uses that
+  version.
   Fast startup is off with `HiberbootEnabled` at `0` in
   `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power`, set as administrator. It is only offered where Windows
   has a file for hibernation and no policy of the same name is set.
@@ -502,7 +514,7 @@ without it. It does no harm. To undo it as well, delete the keys `ms-gamebar`, `
   fixed one, everything in the Windows folder, Store apps, blocking rules, and any rule with a part it doesn't
   know. Removing goes by the rule's ID, never its name, asks once through UAC and checks again that the file is
   missing and the rule is unchanged. The whole rule is written down first, and undo makes it again under a new ID.
-- **Undo.** Before the app changes a setting, service, scheduled task or firewall rule, it writes down what is
+- **Undo.** Before the app changes a setting, service, scheduled task, firewall rule or driver, it writes down what is
   there. Settings > Changes lists it with an Undo button that puts exactly that back, and leaves alone what was changed
   again since. What it can't read just then, such as the rate of a monitor that isn't connected, stays on the list to
   be undone later. What the app can't bring back, such as a removed app and its data, the shortcut arrows or the

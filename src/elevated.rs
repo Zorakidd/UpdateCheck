@@ -107,24 +107,42 @@ impl Data {
     }
 }
 
-/// The script: `work` with what is in the data file as `$d`, if that is still what this app wrote into it. `work`
+/// The script: `work` with the bytes of the data file as `$b`, if they are still what this app wrote into it. `work`
 /// writes a line for each thing it does with `W`.
-pub fn with_data(work: &str, data: &Data, message_file: &Path) -> String {
+pub fn with_bytes(work: &str, data: &Data, message_file: &Path) -> String {
     format!(
         "{PREAMBLE}{CHECK}$m={};function W($c){{[IO.File]::AppendAllText($m,''+$c+[char]10)}};$b=[IO.File]::ReadAllBytes({});\
-         if([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b))-ne'{}'){{exit 3}};\
-         $d=[Text.Encoding]::UTF8.GetString($b)|ConvertFrom-Json;{work}",
+         if([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b))-ne'{}'){{exit 3}};{work}",
         quote(&message_file.to_string_lossy()),
         quote(&data.path.to_string_lossy()),
         data.hash,
     )
 }
 
+/// The same for a data file with JSON, which `work` gets as `$d`.
+pub fn with_data(work: &str, data: &Data, message_file: &Path) -> String {
+    let work = format!("$d=[Text.Encoding]::UTF8.GetString($b)|ConvertFrom-Json;{work}");
+    with_bytes(&work, data, message_file)
+}
+
 /// Runs `work` on the data as administrator, as `run` does. However much data there is, Windows asks once.
 pub fn run_with(purpose: &str, timeout: Duration, work: &str, data: &Value) -> Result<Ran, String> {
-    let data =
-        Data::new(&std::env::temp_dir(), purpose, data.to_string().as_bytes()).map_err(|error| error.to_string())?;
-    let ran = run(purpose, timeout, |message_file| with_data(work, &data, message_file));
+    run_over(purpose, timeout, data.to_string().as_bytes(), |data, message_file| with_data(work, data, message_file))
+}
+
+/// The same with bytes as they are.
+pub fn run_with_bytes(purpose: &str, timeout: Duration, work: &str, bytes: &[u8]) -> Result<Ran, String> {
+    run_over(purpose, timeout, bytes, |data, message_file| with_bytes(work, data, message_file))
+}
+
+fn run_over(
+    purpose: &str,
+    timeout: Duration,
+    bytes: &[u8],
+    script: impl FnOnce(&Data, &Path) -> String,
+) -> Result<Ran, String> {
+    let data = Data::new(&std::env::temp_dir(), purpose, bytes).map_err(|error| error.to_string())?;
+    let ran = run(purpose, timeout, |message_file| script(&data, message_file));
     if matches!(ran, Ok(Ran::TimedOut(_))) {
         // The script may yet read it.
         std::mem::forget(data);

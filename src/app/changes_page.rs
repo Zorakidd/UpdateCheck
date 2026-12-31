@@ -243,6 +243,11 @@ pub(super) fn undo_text(change: &Change) -> String {
             ),
         };
     }
+    if let [Step::Driver { .. }] = change.steps.as_slice() {
+        return "This removes the driver, and Windows goes back to the one it came with. The network is gone for a few \
+                seconds meanwhile.\n\nWindows asks for administrator rights."
+            .to_owned();
+    }
     let (mut settings, mut services, mut tasks, mut rules, mut programs) = (0, Vec::new(), 0, 0, Vec::new());
     for step in &change.steps {
         match step {
@@ -255,6 +260,7 @@ pub(super) fn undo_text(change: &Change) -> String {
             | Step::Store { .. }
             | Step::Power { .. }
             | Step::Folders { .. }
+            | Step::Driver { .. }
             | Step::Tweak { .. } => settings += 1,
             Step::Service { name, .. } => services.push(name.as_str()),
             Step::Task { .. } => tasks += 1,
@@ -324,6 +330,9 @@ mod tests {
         let text = undo_text(&change);
         assert!(text.starts_with("This puts back 2 settings and 1 service (DiagTrack) as before."), "{text}");
         assert!(text.contains("administrator"));
+        change.steps = vec![Step::Driver { before: "9.1.412.2015".to_owned(), after: "10.75.324.2025".to_owned() }];
+        let text = undo_text(&change);
+        assert!(text.starts_with("This removes the driver") && text.contains("administrator"), "{text}");
         let on = |drive: &str| folders::Place {
             folder: folders::Folder::Music,
             path: format!(r"{drive}\Users\Test\Music").into(),

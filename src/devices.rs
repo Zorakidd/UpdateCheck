@@ -10,9 +10,9 @@
 use std::ptr::null;
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_GETIDLIST_FILTER_PRESENT, CM_Get_Device_ID_List_SizeW, CM_PROB_DISABLED, CM_PROB_FAILED_INSTALL,
-    CM_PROB_FAILED_POST_START, CM_PROB_FAILED_START, CM_PROB_NEED_RESTART, CM_PROB_REINSTALL, CM_PROB_UNSIGNED_DRIVER,
-    CR_SUCCESS,
+    CM_GETIDLIST_FILTER_ENUMERATOR, CM_GETIDLIST_FILTER_PRESENT, CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW,
+    CM_PROB_DISABLED, CM_PROB_FAILED_INSTALL, CM_PROB_FAILED_POST_START, CM_PROB_FAILED_START, CM_PROB_NEED_RESTART,
+    CM_PROB_REINSTALL, CM_PROB_UNSIGNED_DRIVER, CR_SUCCESS,
 };
 use windows_sys::Win32::Devices::DeviceQuery::{
     DEV_OBJECT, DEV_OBJECT_TYPE, DEVPROP_FILTER_EXPRESSION, DEVPROP_OPERATOR_EQUALS, DevFreeObjects, DevGetObjects,
@@ -150,6 +150,23 @@ pub fn connected() -> Result<Vec<Device>, String> {
 /// The instance IDs of the devices present, such as USB\VID_1532&PID_0E03\5&12345678&0&6.
 pub fn present_ids() -> Result<Vec<String>, String> {
     Ok(parts()?.into_iter().map(|part| part.id).collect())
+}
+
+/// The instance IDs of the devices present on a bus such as PCI, which is far quicker to ask for than all of them.
+pub fn present_on(bus: &str) -> Vec<String> {
+    const FLAGS: u32 = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+    let bus = crate::system::wide(bus);
+    let mut length = 0u32;
+    // SAFETY: `bus` ends with a null and outlives the call, and the length is a local u32 for the call to write.
+    if unsafe { CM_Get_Device_ID_List_SizeW(&mut length, bus.as_ptr(), FLAGS) } != CR_SUCCESS {
+        return Vec::new();
+    }
+    let mut ids = vec![0u16; length as usize];
+    // SAFETY: As above, and `ids` has room for the `length` characters it is given for.
+    if unsafe { CM_Get_Device_ID_ListW(bus.as_ptr(), ids.as_mut_ptr(), length, FLAGS) } != CR_SUCCESS {
+        return Vec::new();
+    }
+    ids.split(|unit| *unit == 0).filter(|id| !id.is_empty()).map(String::from_utf16_lossy).collect()
 }
 
 /// Changes when a device is plugged in or out, cheaply enough to ask every second: the length of the list of

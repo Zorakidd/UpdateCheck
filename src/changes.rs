@@ -15,7 +15,8 @@ use crate::services::{self, Start, TaskState};
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
 use crate::{
-    applog, delivery, display, firewall, folders, machine, night_light, power, setup, sound, store, tips, tweaks,
+    applog, delivery, display, firewall, folders, machine, network_driver, night_light, power, setup, sound, store,
+    tips, tweaks,
 };
 
 /// How many changes the list keeps. The oldest that can't be undone go first.
@@ -60,6 +61,8 @@ pub enum Step {
     Power { part: power::Part, before: String, after: String },
     /// Where the user's folders are, with everything in them. One step, as they move together or not at all.
     Folders { before: Vec<Place>, after: Vec<Place> },
+    /// The driver of the network card `network_driver` has one for, by its version.
+    Driver { before: String, after: String },
     /// A setting for the whole PC, as `tweaks` tells it. `at` is when it was changed, as some show only after the
     /// next restart.
     Tweak { place: tweaks::Place, before: String, after: String, at: Now },
@@ -213,6 +216,7 @@ fn there_now(step: &Step, task: Option<bool>) -> Option<Step> {
             let now = |place: &Place| Some(Place { path: place.folder.path()?, ..*place });
             Some(Step::Folders { before: before.clone(), after: before.iter().map(now).collect::<Option<_>>()? })
         }
+        Step::Driver { before, .. } => Some(Step::Driver { before: before.clone(), after: network_driver::version()? }),
         Step::Tweak { place, before, after, at } => {
             let after = place.now(at, after)?;
             Some(Step::Tweak { place: place.clone(), before: before.clone(), after, at: *at })
@@ -246,6 +250,7 @@ impl Step {
             Step::Store { before, after, .. } => before == after,
             Step::Power { before, after, .. } => before == after,
             Step::Folders { before, after } => before == after,
+            Step::Driver { before, after } => before == after,
             Step::Tweak { before, after, .. } => before == after,
             Step::Firewall { .. } => now == self,
         }
@@ -284,6 +289,9 @@ impl Step {
                     places.iter().map(|place| (place.folder.name().to_owned(), path(place))).collect()
                 };
                 json!({ "folders": "moved", "before": paths(before), "after": paths(after) })
+            }
+            Step::Driver { before, after } => {
+                json!({ "driver": network_driver::CARD, "before": before, "after": after })
             }
             Step::Tweak { place, before, after, at } => {
                 json!({ "tweak": place.name(), "before": before, "after": after, "at": at.to_rfc3339() })
@@ -334,6 +342,10 @@ impl Step {
         if let Some(name) = text("tweak") {
             let (place, at) = (tweaks::Place::from_name(&name)?, state::parse_time(&text("at")?)?);
             return Some(Step::Tweak { place, before: text("before")?, after: text("after")?, at });
+        }
+        if let Some(card) = text("driver") {
+            let (before, after) = (text("before")?, text("after")?);
+            return (card == network_driver::CARD).then_some(Step::Driver { before, after });
         }
         if step.get("folders").is_some() {
             let places = |name: &str| -> Option<Vec<Place>> {
@@ -831,7 +843,11 @@ fn make(step: &Step, back: bool) -> io::Result<Option<String>> {
         Step::Task { path, before, after } if tips::has(path) => {
             tips::switch(path, if back { *before } else { *after })
         }
-        Step::Service { .. } | Step::Task { .. } | Step::Firewall { .. } | Step::Downloads { .. } => Ok(()),
+        Step::Service { .. }
+        | Step::Task { .. }
+        | Step::Firewall { .. }
+        | Step::Downloads { .. }
+        | Step::Driver { .. } => Ok(()),
         Step::Tweak { .. } => return Ok(tweaks::note(step)),
     };
     made.map(|()| None)
@@ -1136,6 +1152,7 @@ mod tests {
             Step::NightLight { before: false, after: true },
             Step::NightColor { before: None, after: Some(3691) },
             Step::Downloads { before: 3, after: 0 },
+            Step::Driver { before: "9.1.412.2015".to_owned(), after: "10.75.324.2025".to_owned() },
         ];
         let first = journal.begin("One", "Detail.", steps.clone(), None).unwrap();
         journal.note("Two", "", "Gone for good.");

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::changes::Step;
 use crate::elevated::{self, Ran};
 use crate::services::{self, Start};
-use crate::{applog, delivery, firewall, sandbox, tips, tweaks};
+use crate::{applog, delivery, firewall, network_driver, sandbox, tips, tweaks};
 
 pub const NO_RIGHTS: &str = "Nothing changed: Windows didn't get administrator rights.";
 /// PowerShell runs no more than simple commands on this PC, which App Control for Business can see to.
@@ -50,7 +50,11 @@ pub fn needs_admin(step: &Step) -> bool {
         | Step::Power { .. }
         | Step::Folders { .. } => false,
         Step::Task { path, .. } => !tips::has(path),
-        Step::Service { .. } | Step::Firewall { .. } | Step::Downloads { .. } | Step::Tweak { .. } => true,
+        Step::Service { .. }
+        | Step::Firewall { .. }
+        | Step::Downloads { .. }
+        | Step::Driver { .. }
+        | Step::Tweak { .. } => true,
     }
 }
 
@@ -79,7 +83,7 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
             mode => Err(format!("The list of changes names a mode this app never sets: {mode}")),
         },
         Step::Tweak { place, before, after, .. } => tweaks::call(place, before, after, back),
-        Step::Firewall { .. } => Err("Firewall rules have a script of their own.".to_owned()),
+        Step::Firewall { .. } | Step::Driver { .. } => Err("It has a script of its own.".to_owned()),
         Step::Registry { .. }
         | Step::NightLight { .. }
         | Step::NightColor { .. }
@@ -208,15 +212,19 @@ pub fn finished(ran: Result<Ran, String>, count: usize) -> Result<(), String> {
 pub fn apply(steps: &[&Step], back: bool) -> Result<(), Failed> {
     let some = |error: String| Failed { error, refused: Vec::new() };
     let none = |error: String| Failed { error, refused: steps.iter().copied().cloned().collect() };
-    let rule = |step: &&Step| matches!(step, Step::Firewall { .. });
-    let (rules, steps): (Vec<&Step>, Vec<&Step>) = steps.iter().copied().partition(rule);
+    let own_script = |step: &&Step| matches!(step, Step::Firewall { .. } | Step::Driver { .. });
+    let (own, steps): (Vec<&Step>, Vec<&Step>) = steps.iter().copied().partition(own_script);
     let calls: Vec<Value> = steps.iter().map(|step| call(step, back)).collect::<Result<_, _>>().map_err(none)?;
+    let mut rules = Vec::new();
+    for step in own {
+        match step {
+            Step::Firewall { id, rule } => rules.push((id.as_str(), rule.as_str())),
+            Step::Driver { before, .. } => network_driver::apply(before, back).map_err(some)?,
+            _ => {}
+        }
+    }
     if !rules.is_empty() {
-        let rules = rules.iter().filter_map(|step| match step {
-            Step::Firewall { id, rule } => Some((id.as_str(), rule.as_str())),
-            _ => None,
-        });
-        firewall::apply(&rules.collect::<Vec<_>>(), back).map_err(some)?;
+        firewall::apply(&rules, back).map_err(some)?;
     }
     if calls.is_empty() {
         return Ok(());
@@ -254,6 +262,7 @@ fn pretend(step: &Step, back: bool) {
         Step::Tweak { place, before, after, .. } => tweaks::pretend(place, if back { before } else { after }),
         Step::Registry { .. }
         | Step::Firewall { .. }
+        | Step::Driver { .. }
         | Step::NightLight { .. }
         | Step::NightColor { .. }
         | Step::Sound { .. }

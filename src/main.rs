@@ -24,6 +24,7 @@ mod hardware;
 mod hookup;
 mod http;
 mod machine;
+mod network_driver;
 mod night_light;
 mod nvidia;
 mod old_updates;
