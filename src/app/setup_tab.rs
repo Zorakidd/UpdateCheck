@@ -331,7 +331,7 @@ impl App {
             }
             return;
         }
-        let (before, after) = offer.moves_to(letter);
+        let (before, after) = offer.moves_to(drive);
         let made = move || {
             let title = format!("Moved your files to {letter}:");
             let detail = format!("{}, from {}.", folders::names(&before), folders::drives(&before));

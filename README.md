@@ -241,7 +241,9 @@ rest you tick off yourself.
   old place only once all are there, so nothing is lost if you cancel or something goes wrong. If you restart or shut
   down the PC meanwhile, Windows says that your files are still being moved, and you can go back and wait. The desktop,
   folders in OneDrive or at a place you chose yourself, and Update Check's own folder stay where they are. USB drives
-  aren't offered, as your files would be gone whenever one is unplugged. Undo moves everything back.
+  aren't offered, as your files would be gone whenever one is unplugged. Undo moves everything back. If Windows was
+  reinstalled and your files are still on the other drive, their folder there is offered first, even if your account
+  had another name then. Pick it, and they are in Documents, Pictures and so on again.
   The developer build also has **File extensions**, which shows files with their full names in File Explorer.
 - **Apps**: Discord, Firefox in your Windows language, Spotify, Steam and Ubisoft Connect, plus Razer Synapse
   or Logitech G HUB while one of their devices is plugged in. Tick the ones you want, and **Install

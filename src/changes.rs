@@ -523,6 +523,13 @@ impl Journal {
         Ok(changes)
     }
 
+    /// Where this app has put the user's folders so far.
+    pub fn folder_places(&self) -> Vec<Place> {
+        let steps = self.list().unwrap_or_default().into_iter().flat_map(|change| change.steps);
+        let after = |step| if let Step::Folders { after, .. } = step { after } else { Vec::new() };
+        steps.flat_map(after).collect()
+    }
+
     /// Writes a change down before it is made, and returns its id.
     pub fn begin(&self, title: &str, detail: &str, steps: Vec<Step>, lasting: Option<&str>) -> io::Result<u64> {
         let _hold = hold();
@@ -826,9 +833,12 @@ fn what_changed(steps: &[Step]) -> Vec<Step> {
 /// the user should know about it, if anything.
 fn make(step: &Step, back: bool) -> io::Result<Option<String>> {
     let made = match step {
-        Step::Folders { before, after } => {
-            return if back { folders::relocate(after, before) } else { folders::relocate(before, after) };
+        Step::Folders { before, after } if back => {
+            // Not just as it was before: files that were at the other place all along come too.
+            let now = || format!("Your files are on {} now.", folders::drives(before));
+            return Ok(Some(folders::relocate(after, before)?.unwrap_or_else(now)));
         }
+        Step::Folders { before, after } => return folders::relocate(before, after),
         Step::Registry { key, value, before, after } => put(key, value, if back { before } else { after }.as_ref()),
         Step::NightLight { before, after } => night_light::schedule(if back { *before } else { *after }),
         Step::NightColor { before, after } => night_light::set_color(if back { *before } else { *after }),

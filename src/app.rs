@@ -2363,8 +2363,11 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
         }
         Dialog::ChooseDrive { offer, picked } => {
             let choice = |(index, drive): (usize, &folders::Choice)| {
-                let note =
-                    if drive.used { "Used now".to_owned() } else { format!("{} free", system::size(drive.free)) };
+                let note = match drive {
+                    drive if drive.used => "Used now".to_owned(),
+                    drive if drive.used_before => "Used before".to_owned(),
+                    drive => format!("{} free", system::size(drive.free)),
+                };
                 (drive.name(), note, index == *picked)
             };
             // Nothing on a new PC, or if the drive they are on isn't there.
@@ -2377,6 +2380,20 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
                 folders::names(&offer.places)
             );
             let stays = offer.choices.get(*picked).is_some_and(|drive| drive.used);
+            // Said whichever is picked, so that the choices below don't jump.
+            let before: Vec<String> =
+                offer.choices.iter().filter(|drive| drive.used_before).map(folders::Choice::name).collect();
+            let before = (!before.is_empty()).then(|| {
+                let (have, it) = if let [one] = before.as_slice() { ("has", one.as_str()) } else { ("have", "yours") };
+                tidy::Point {
+                    label: format!("{} {have} files in these folders already", apps::and_list(&before)),
+                    text: format!(
+                        "They are probably from before Windows was reinstalled. Pick {it} to have them in your folders \
+                         again, together with the files you have now. None of them is replaced."
+                    ),
+                    warn: false,
+                }
+            });
             let warn = |label: String, text: String| tidy::Point { label, text, warn: true };
             let missing = offer.missing.as_ref().map(|drives| {
                 warn(
@@ -2393,7 +2410,7 @@ fn dialog_text(dialog: &Dialog, settings: &state::Settings) -> DialogText {
             DialogText {
                 title: "Where should your files be saved?".to_owned(),
                 body,
-                points: missing.into_iter().chain(shared).collect(),
+                points: before.into_iter().chain(missing).chain(shared).collect(),
                 buttons: vec![
                     (if stays { "Keep them there" } else { "Move files" }.to_owned(), Look::Primary),
                     ("Cancel".to_owned(), Look::Secondary),
@@ -3306,7 +3323,14 @@ mod tests {
     #[test]
     fn files_only_move_to_another_drive() {
         let place = |folder| folders::Place { folder, path: r"C:\Users\Test\Music".into() };
-        let drive = |letter, label: &str, free, used| folders::Choice { letter, label: label.to_owned(), free, used };
+        let drive = |letter, label: &str, free, used| folders::Choice {
+            letter,
+            label: label.to_owned(),
+            free,
+            used,
+            home: format!(r"{letter}:\Zoe").into(),
+            used_before: false,
+        };
         let asked = |picked, shared| Dialog::ChooseDrive {
             offer: folders::Offer {
                 places: vec![place(folders::Folder::Music), place(folders::Folder::Videos)],
@@ -3337,6 +3361,21 @@ mod tests {
         let DialogText { body, points, .. } = dialog_text(&dialog, &settings);
         assert!(body.starts_with("All files in Music and Videos move there. Windows"), "{body}");
         assert_eq!((points.len(), points[0].label.as_str()), (2, "Windows can't reach E: right now"));
+        // Ones from before Windows was reinstalled go by their folder, and it says what is there.
+        let mut dialog = asked(0, false);
+        let Dialog::ChooseDrive { offer, .. } = &mut dialog else { unreachable!() };
+        offer.choices.insert(0, folders::Choice { used_before: true, ..drive('D', "Data", 3 << 30, false) });
+        let text = dialog_text(&dialog, &settings);
+        assert_eq!(text.choices[0], choice(r"D:\Zoe", "Used before", true));
+        assert_eq!(text.choices[1], choice("Data (D:)", "3 GB free", false));
+        assert_eq!(text.points[0].label, r"D:\Zoe has files in these folders already");
+        assert!(text.points[0].text.contains(r"Pick D:\Zoe to have them") && !text.points[0].warn);
+        let Dialog::ChooseDrive { offer, .. } = &mut dialog else { unreachable!() };
+        let other = folders::Choice { home: r"E:\Max".into(), letter: 'E', ..offer.choices[0].clone() };
+        offer.choices.insert(1, other);
+        let text = dialog_text(&dialog, &settings);
+        assert_eq!(text.points[0].label, r"D:\Zoe and E:\Max have files in these folders already");
+        assert!(text.points[0].text.contains("Pick yours to have them"));
     }
 
     #[test]

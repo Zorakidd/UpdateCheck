@@ -4,8 +4,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::fs::{self, FileTimes, Metadata, OpenOptions};
-use std::io;
+use std::fs::{self, File, FileTimes, Metadata, OpenOptions};
+use std::io::{self, Read};
 use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,8 +32,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{WM_NCDESTROY, WM_QUERYENDSESSI
 use windows_sys::core::GUID;
 
 use crate::system::{self, Hive, wide};
-use crate::{applog, hardware, onedrive, sandbox, state};
+use crate::{applog, changes, hardware, onedrive, sandbox, state};
 
+/// In which Windows keeps how File Explorer shows a folder.
+const LOOK: &str = "desktop.ini";
 /// What a file is called at the new place until all of it is there.
 const PART: &str = "UpdateCheck.part";
 /// What the new drive keeps free beside the files, so that Windows and programs still have room there.
@@ -94,14 +96,27 @@ impl Folder {
         system::known_folder_as(&self.ids()[0], KF_FLAG_DONT_VERIFY)
     }
 
-    /// Where it belongs on a drive: in the account's own folder on the drive with Windows, and in one named like
-    /// that on any other.
-    fn place_on(self, letter: char) -> Option<PathBuf> {
-        let home = home()?;
-        if letter == system_letter() {
-            return Some(home.join(self.name()));
+    /// The number of its name among Windows' texts.
+    fn name_id(self) -> u32 {
+        match self {
+            Self::Documents => 21770,
+            Self::Downloads => 21798,
+            Self::Music => 21790,
+            Self::Pictures => 21779,
+            Self::Videos => 21791,
         }
-        Some(root(letter).join(home.file_name()?).join(self.name()))
+    }
+
+    /// Whether Windows made this one for an account. It leaves a file in it then, by which File Explorer shows the
+    /// name in the user's language.
+    fn is_windows_own(self, at: &Path) -> bool {
+        let mut ini = Vec::new();
+        if File::open(at.join(LOOK)).and_then(|file| file.take(4096).read_to_end(&mut ini)).is_err() {
+            return false;
+        }
+        // Its text has two bytes for each letter, or one.
+        let text: String = ini.into_iter().filter(|byte| *byte != 0).map(char::from).collect();
+        text.contains(&format!(",-{}", self.name_id()))
     }
 }
 
@@ -140,7 +155,7 @@ pub fn names(places: &[Place]) -> String {
     crate::apps::and_list(&places.iter().map(|place| place.folder.name()).collect::<Vec<_>>())
 }
 
-/// A drive the folders can be on.
+/// A drive the folders can be on, and the folder there that they go in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub letter: char,
@@ -148,6 +163,9 @@ pub struct Choice {
     pub free: u64,
     /// Whether all of them are there already.
     pub used: bool,
+    pub home: PathBuf,
+    /// Whether that one has such folders with files in them, as after Windows was reinstalled.
+    pub used_before: bool,
 }
 
 impl Choice {
@@ -155,8 +173,12 @@ impl Choice {
         self.letter == system_letter()
     }
 
-    /// As File Explorer calls it, such as "Data (D:)".
+    /// As File Explorer calls it, such as "Data (D:)". One used before goes by its folder, such as "D:\Zoe", as a
+    /// drive can have several.
     pub fn name(&self) -> String {
+        if self.used_before {
+            return format!(r"{}:\{}", self.letter, self.home.file_name().unwrap_or_default().display());
+        }
         match self.label.as_str() {
             "" => format!("Drive {}:", self.letter),
             label => format!("{label} ({}:)", self.letter),
@@ -168,7 +190,7 @@ impl Choice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
     pub places: Vec<Place>,
-    /// The ones with the most room first, and the one with Windows last.
+    /// The ones used before first, then the ones with the most room, and the one with Windows last.
     pub choices: Vec<Choice>,
     /// How much is in the folders.
     pub size: u64,
@@ -180,11 +202,11 @@ pub struct Offer {
 
 impl Offer {
     /// The folders that aren't on that drive yet: where they are, and where they would be.
-    pub fn moves_to(&self, letter: char) -> (Vec<Place>, Vec<Place>) {
+    pub fn moves_to(&self, choice: &Choice) -> (Vec<Place>, Vec<Place>) {
         self.places
             .iter()
-            .filter(|place| letter_of(&place.path) != Some(letter))
-            .filter_map(|place| Some((place.clone(), Place { path: place.folder.place_on(letter)?, ..*place })))
+            .filter(|place| letter_of(&place.path) != Some(choice.letter))
+            .map(|place| (place.clone(), Place { path: choice.home.join(place.folder.name()), ..*place }))
             .unzip()
     }
 }
@@ -196,19 +218,27 @@ pub fn look() -> Option<Whereabouts> {
     if drives.is_empty() {
         return None;
     }
-    let places: Vec<Place> = Folder::ALL
+    let mut places: Vec<Place> = Folder::ALL
         .into_iter()
         .filter_map(|folder| Some(Place { folder, path: folder.path()? }))
-        .filter(can_move)
+        .filter(|place| !onedrive::is_kept_in_onedrive(&place.path))
         .collect();
+    if !places.iter().all(is_usual) {
+        let moved = changes::journal().folder_places();
+        places.retain(|place| is_usual(place) || is_among(place, &moved));
+    }
     (!places.is_empty()).then_some(Whereabouts { places, drives })
 }
 
-/// Whether the folder is where Windows or this app puts it. One that OneDrive keeps, or that was put anywhere else by
-/// hand, is left alone.
-fn can_move(place: &Place) -> bool {
-    let usual = letter_of(&place.path).and_then(|letter| place.folder.place_on(letter));
-    usual.is_some_and(|usual| is_same(&usual, &place.path)) && !onedrive::is_kept_in_onedrive(&place.path)
+/// Whether the folder is where Windows or this app puts it, unless it moved into ones used before. One that was put
+/// anywhere else by hand is left alone, and so is one that OneDrive keeps.
+fn is_usual(place: &Place) -> bool {
+    let home = letter_of(&place.path).and_then(home_on);
+    home.is_some_and(|home| is_same(&home.join(place.folder.name()), &place.path))
+}
+
+fn is_among(place: &Place, places: &[Place]) -> bool {
+    places.iter().any(|other| other.folder == place.folder && is_same(&other.path, &place.path))
 }
 
 /// Looks into the folders and at the drives. The error is for the user.
@@ -219,29 +249,94 @@ pub fn offer(found: &Whereabouts) -> Result<Offer, String> {
         let tree = tree(&long(&place.path), &stays).map_err(|error| error.to_string())?;
         size += tree.files.iter().map(|file| file.size).sum::<u64>();
     }
-    let system = system_letter();
-    let used = |letter| found.places.iter().all(|place| letter_of(&place.path) == Some(letter));
-    let choice = |letter: char| {
-        let volume = hardware::volume(&format!(r"{letter}:\"));
-        let (free, _) = volume.space?;
-        // Others, such as FAT32, can't hold big files or who may open one.
-        (letter == system || ["NTFS", "ReFS"].contains(&volume.file_system.as_str())).then(|| Choice {
-            letter,
-            label: volume.label,
-            free,
-            used: used(letter),
-        })
-    };
-    let mut choices: Vec<Choice> = found.drives.iter().copied().filter_map(choice).collect();
-    choices.sort_by_key(|choice| std::cmp::Reverse(choice.free));
-    choices.extend(choice(system));
+    let accounts = accounts();
+    let choices_on = |letter: char| choices_on(letter, &found.places, &accounts);
+    let mut choices: Vec<Choice> = found.drives.iter().copied().flat_map(choices_on).collect();
+    choices.sort_by_key(|choice| (!choice.used_before, std::cmp::Reverse(choice.free)));
+    choices.extend(choices_on(system_letter()));
     if choices.iter().all(|choice| choice.used) {
         return Err("Windows can't save files on any other drive of this PC right now.".to_owned());
     }
+    let (places, missing) = (found.places.clone(), missing_drives(&found.places));
+    Ok(Offer { places, choices, size, shared: accounts.len() > 1, missing })
+}
+
+/// What there is to pick on a drive. Nothing if it can't take the folders.
+fn choices_on(letter: char, places: &[Place], accounts: &[String]) -> Vec<Choice> {
+    let volume = hardware::volume(&format!(r"{letter}:\"));
+    let Some((free, _)) = volume.space else { return Vec::new() };
+    // Others, such as FAT32, can't hold big files or who may open one.
+    if letter != system_letter() && !["NTFS", "ReFS"].contains(&volume.file_system.as_str()) {
+        return Vec::new();
+    }
+    let Some(usual) = home_on(letter) else { return Vec::new() };
+    let here = |place: &&Place| letter_of(&place.path) == Some(letter);
+    let used = places.iter().all(|place| here(&place));
+    // Where some of them are already, the others go too.
+    let homes = match places.iter().find(here).and_then(|place| place.path.parent()) {
+        Some(home) => vec![(home.to_owned(), false)],
+        None if letter == system_letter() => vec![(usual, false)],
+        None => homes_in(&root(letter), usual, accounts),
+    };
+    let choice = |(home, used_before)| Choice { letter, label: volume.label.clone(), free, used, home, used_before };
+    homes.into_iter().map(choice).collect()
+}
+
+/// The folders at the top of a drive that these can go in, and whether each was used before: the one named like the
+/// account's own, and unless that has files, any from before Windows was reinstalled, when the account may have had
+/// another name. The ones with the most of the folders come first. One of another account on this PC isn't offered.
+fn homes_in(top: &Path, usual: PathBuf, accounts: &[String]) -> Vec<(PathBuf, bool)> {
+    if folders_with_files(&usual) > 0 {
+        return vec![(usual, true)];
+    }
+    let is_an_accounts = |name: &str| accounts.iter().any(|account| account.to_lowercase() == name.to_lowercase());
+    let mut homes: Vec<(usize, PathBuf)> = fs::read_dir(top)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| !is_an_accounts(&entry.file_name().to_string_lossy()))
+        .map(|entry| (folders_with_files(&entry.path()), entry.path()))
+        .filter(|(count, _)| *count > 0)
+        .collect();
+    homes.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+    homes.into_iter().map(|(_, home)| (home, true)).chain([(usual, false)]).collect()
+}
+
+/// How many of the folders are in this one, made by Windows and with files in them.
+fn folders_with_files(home: &Path) -> usize {
+    let is_kept = |folder: &Folder| {
+        let at = home.join(folder.name());
+        folder.is_windows_own(&at) && has_files(&at)
+    };
+    if onedrive::is_kept_in_onedrive(home) { 0 } else { Folder::ALL.iter().filter(|folder| is_kept(folder)).count() }
+}
+
+/// Whether there is a file in a folder, at any depth, other than what Windows puts there itself.
+fn has_files(folder: &Path) -> bool {
+    let mut folders = vec![long(folder)];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                Ok(kind) if kind.is_file() && !entry.file_name().eq_ignore_ascii_case(LOOK) => return true,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// What the folders of the accounts on this PC are called, without Windows' own accounts.
+fn accounts() -> Vec<String> {
     const ACCOUNTS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
-    let accounts = system::reg_subkeys(Hive::LocalMachine, ACCOUNTS);
-    let shared = accounts.iter().filter(|sid| sid.starts_with("S-1-5-21-") || sid.starts_with("S-1-12-1-")).count() > 1;
-    Ok(Offer { places: found.places.clone(), choices, size, shared, missing: missing_drives(&found.places) })
+    let name = |sid: String| {
+        let home = system::reg_string(Hive::LocalMachine, &format!(r"{ACCOUNTS}\{sid}"), "ProfileImagePath");
+        let home = PathBuf::from(home.unwrap_or_default());
+        home.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    };
+    let sids = system::reg_subkeys(Hive::LocalMachine, ACCOUNTS).into_iter();
+    sids.filter(|sid| sid.starts_with("S-1-5-21-") || sid.starts_with("S-1-12-1-")).map(name).collect()
 }
 
 // --- Drives ---------------------------------------------------------------------------------------------
@@ -310,6 +405,13 @@ fn home() -> Option<PathBuf> {
         Some(folder) => Some(folder.join("Profile")),
         None => system::known_folder(&FOLDERID_Profile),
     }
+}
+
+/// The folder the folders are in on a drive: the account's own on the one with Windows, and one named like that on any
+/// other.
+fn home_on(letter: char) -> Option<PathBuf> {
+    let home = home()?;
+    if letter == system_letter() { Some(home) } else { Some(root(letter).join(home.file_name()?)) }
 }
 
 /// The drives built into the PC other than the one with Windows. What can be unplugged isn't offered, as Windows
@@ -1446,6 +1548,87 @@ pub mod tests {
         assert_eq!((letter_of(Path::new(r"d:\Zoe")), letter_of(Path::new(r"\\server\Zoe"))), (Some('D'), None));
     }
 
+    /// Makes folders as Windows does, with what it writes into them.
+    fn made_by_windows(home: &Path, folders: &[Folder]) {
+        for folder in folders {
+            let name = format!(r"LocalizedResourceName=@%SystemRoot%\system32\shell32.dll,-{}", folder.name_id());
+            let ini: Vec<u8> = format!("\u{feff}\r\n[.ShellClassInfo]\r\n{name}\r\n")
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            fs::create_dir_all(home.join(folder.name())).unwrap();
+            fs::write(home.join(folder.name()).join(LOOK), ini).unwrap();
+        }
+    }
+
+    #[test]
+    fn folders_from_before_a_reinstall_are_found() {
+        let dir = temp_dir("folders-before");
+        let homes = |accounts: &[&str]| {
+            let accounts: Vec<String> = accounts.iter().map(|name| (*name).to_owned()).collect();
+            let homes = homes_in(&dir, dir.join("new"), &accounts).into_iter();
+            let name = |home: PathBuf| home.strip_prefix(&*dir).unwrap().display().to_string();
+            homes.map(|(home, used_before)| (name(home), used_before)).collect::<Vec<_>>()
+        };
+        let home = |name: &str, used_before| (name.to_owned(), used_before);
+        assert_eq!(homes(&["new"]), [home("new", false)]);
+
+        // Not Windows' folders, or with nothing in them but what Windows wrote.
+        fill(
+            &dir,
+            &[(r"Games\Music\theme.ogg", "x"), (r"Games\Music\desktop.ini", "[.ShellClassInfo]"), ("a.txt", "x")],
+        );
+        made_by_windows(&dir.join("Empty"), &Folder::ALL);
+        fill(&dir, &[(r"Empty\Pictures\Camera Roll\Desktop.ini", "x")]);
+        // Going up to OneDrive.
+        made_by_windows(&dir.join("OneDrive"), &[Folder::Documents]);
+        fill(&dir, &[(r"OneDrive\Documents\a.txt", "x")]);
+        assert_eq!(homes(&["new"]), [home("new", false)]);
+
+        made_by_windows(&dir.join("Copy"), &[Folder::Documents]);
+        fill(&dir, &[(r"Copy\Documents\a.txt", "x")]);
+        made_by_windows(&dir.join("Zoe"), &Folder::ALL);
+        fill(&dir, &[(r"Zoe\Pictures\2024\Summer\a.jpg", "x"), (r"Zoe\Videos\a.mp4", "x")]);
+        assert_eq!(homes(&["new"]), [home("Zoe", true), home("Copy", true), home("new", false)]);
+        // Someone else's on this PC.
+        assert_eq!(homes(&["new", "ZOE"]), [home("Copy", true), home("new", false)]);
+
+        // Under the same name as now there is nothing to pick.
+        made_by_windows(&dir.join("new"), &[Folder::Music]);
+        fill(&dir, &[(r"new\Music\a.mp3", "x")]);
+        assert_eq!(homes(&["new"]), [home("new", true)]);
+    }
+
+    #[test]
+    fn folders_go_where_they_were_before() {
+        let at = |home: &str, folder: Folder| Place { folder, path: Path::new(home).join(folder.name()) };
+        let home = home_on(system_letter()).unwrap();
+        let home = home.to_str().unwrap();
+        let mut offer = Offer {
+            places: vec![at(home, Folder::Music), at(home, Folder::Videos)],
+            choices: Vec::new(),
+            size: 0,
+            shared: false,
+            missing: None,
+        };
+        let (letter, label) = (if system_letter() == 'D' { 'E' } else { 'D' }, String::new());
+        let old = format!(r"{letter}:\Zoe");
+        let choice = Choice { letter, label, free: 0, used: false, home: PathBuf::from(&old), used_before: true };
+        let after = vec![at(&old, Folder::Music), at(&old, Folder::Videos)];
+        assert_eq!(offer.moves_to(&choice), (offer.places.clone(), after.clone()));
+        // What is on that drive already stays where it is.
+        offer.places[1] = after[1].clone();
+        assert_eq!(offer.moves_to(&choice), (vec![at(home, Folder::Music)], vec![after[0].clone()]));
+
+        // They can move again from there, unlike ones put there by hand.
+        assert!(
+            is_usual(&at(home, Folder::Music))
+                && !is_usual(&Place { folder: Folder::Videos, ..at(home, Folder::Music) })
+        );
+        assert!(!is_usual(&after[0]) && is_among(&after[0], &after));
+        assert!(!is_among(&at(&format!(r"{letter}:\Max"), Folder::Music), &after));
+    }
+
     /// Reads where this PC's folders are and what could be offered. Changes nothing.
     #[test]
     #[ignore = "reads this PC"]
@@ -1455,6 +1638,11 @@ pub mod tests {
         if let Some(found) = found {
             println!("{} (off the system drive: {})", drives(&found.places), found.is_off_system_drive());
             println!("{:#?}", offer(&found));
+            // As after a reinstall, with an account of another name.
+            for top in found.drives.iter().copied().map(root) {
+                let began = std::time::Instant::now();
+                println!("{:?} in {:?}", homes_in(&top, top.join("Zoe"), &[]), began.elapsed());
+            }
         }
     }
 }
