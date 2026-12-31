@@ -858,7 +858,7 @@ pub fn delete_reg_value(hive: Hive, key: &str, value: &str) -> io::Result<()> {
     }
 }
 
-fn os_error(code: u32) -> io::Error {
+pub fn os_error(code: u32) -> io::Error {
     io::Error::from_raw_os_error(code as i32)
 }
 

@@ -585,7 +585,7 @@ fn is_desktop(case: Option<u32>, battery: bool) -> bool {
 }
 
 /// Whether there is a battery, or Windows can't say.
-fn has_battery() -> bool {
+pub fn has_battery() -> bool {
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     // SAFETY: A plain struct, which the call fills in.
     let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };

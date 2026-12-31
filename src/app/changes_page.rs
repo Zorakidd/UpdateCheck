@@ -253,6 +253,7 @@ pub(super) fn undo_text(change: &Change) -> String {
             | Step::Sound { .. }
             | Step::RefreshRate { .. }
             | Step::Store { .. }
+            | Step::Power { .. }
             | Step::Folders { .. }
             | Step::Tweak { .. } => settings += 1,
             Step::Service { name, .. } => services.push(name.as_str()),

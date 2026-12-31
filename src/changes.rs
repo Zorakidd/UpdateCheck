@@ -14,7 +14,7 @@ use crate::folders::{Folder, Place};
 use crate::services::{self, Start, TaskState};
 use crate::state::{self, Now};
 use crate::system::{self, Hive, RegData};
-use crate::{applog, delivery, display, firewall, folders, machine, night_light, setup, sound, store, tweaks};
+use crate::{applog, delivery, display, firewall, folders, machine, night_light, power, setup, sound, store, tweaks};
 
 /// How many changes the list keeps. The oldest that can't be undone go first.
 const KEPT: usize = 300;
@@ -54,6 +54,8 @@ pub enum Step {
     RefreshRate { display: String, before: u32, after: u32 },
     /// A setting of the Microsoft Store. None where it has written none.
     Store { setting: store::Setting, before: Option<bool>, after: Option<bool> },
+    /// How Windows saves power, as `power` tells it.
+    Power { part: power::Part, before: String, after: String },
     /// Where the user's folders are, with everything in them. One step, as they move together or not at all.
     Folders { before: Vec<Place>, after: Vec<Place> },
     /// A setting for the whole PC, as `tweaks` tells it. `at` is when it was changed, as some show only after the
@@ -191,6 +193,9 @@ fn there_now(step: &Step, task: Option<bool>) -> Option<Step> {
         Step::Store { setting, before, .. } => {
             Some(Step::Store { setting: *setting, before: *before, after: store::value(*setting).ok()? })
         }
+        Step::Power { part, before, .. } => {
+            Some(Step::Power { part: *part, before: before.clone(), after: power::read(*part)? })
+        }
         Step::Folders { before, .. } => {
             let now = |place: &Place| Some(Place { path: place.folder.path()?, ..*place });
             Some(Step::Folders { before: before.clone(), after: before.iter().map(now).collect::<Option<_>>()? })
@@ -226,6 +231,7 @@ impl Step {
             Step::Sound { before, after, .. } => before == after,
             Step::RefreshRate { before, after, .. } => before == after,
             Step::Store { before, after, .. } => before == after,
+            Step::Power { before, after, .. } => before == after,
             Step::Folders { before, after } => before == after,
             Step::Tweak { before, after, .. } => before == after,
             Step::Firewall { .. } => now == self,
@@ -258,6 +264,7 @@ impl Step {
             Step::Store { setting, before, after } => {
                 json!({ "store": setting.name(), "before": before, "after": after })
             }
+            Step::Power { part, before, after } => json!({ "power": part.name(), "before": before, "after": after }),
             Step::Folders { before, after } => {
                 let paths = |places: &[Place]| -> Map<String, Value> {
                     let path = |place: &Place| json!(place.path.to_string_lossy());
@@ -298,6 +305,10 @@ impl Step {
         if let Some(display) = text("refresh rate of") {
             let rate = |name: &str| u32::try_from(step.get(name)?.as_u64()?).ok();
             return Some(Step::RefreshRate { display, before: rate("before")?, after: rate("after")? });
+        }
+        if let Some(part) = text("power") {
+            let part = power::Part::from_name(&part)?;
+            return Some(Step::Power { part, before: text("before")?, after: text("after")? });
         }
         if let Some(name) = text("store") {
             let on = |name: &str| match step.get(name)? {
@@ -817,6 +828,7 @@ fn make(step: &Step, back: bool) -> io::Result<Option<String>> {
             display::set_rate(display, if back { *before } else { *after }, true)
         }
         Step::Store { setting, before, after } => store::set(*setting, if back { *before } else { *after }),
+        Step::Power { part, before, after } => power::set(*part, if back { before } else { after }),
         Step::Service { .. } | Step::Task { .. } | Step::Firewall { .. } | Step::Downloads { .. } => Ok(()),
         Step::Tweak { .. } => return Ok(tweaks::note(step)),
     };
@@ -1191,6 +1203,9 @@ mod tests {
         let store = Step::Store { setting: store::Setting::Autoplay, before: None, after: Some(false) };
         assert_eq!(Step::from_json(&store.to_json()), Some(store));
         assert_eq!(Step::from_json(&json!({ "store": "VideoAutoplay", "after": false })), None);
+        let sleep = Step::Power { part: power::Part::Sleep, before: "1800".to_owned(), after: "0".to_owned() };
+        assert_eq!(Step::from_json(&sleep.to_json()), Some(sleep));
+        assert_eq!(Step::from_json(&json!({ "power": "lid", "before": "1", "after": "0" })), None);
         let at = |drive: &str| {
             let place =
                 |folder: Folder| Place { folder, path: PathBuf::from(format!(r"{drive}\Zoe\{}", folder.name())) };

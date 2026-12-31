@@ -48,6 +48,7 @@ pub fn needs_admin(step: &Step) -> bool {
             | Step::Sound { .. }
             | Step::RefreshRate { .. }
             | Step::Store { .. }
+            | Step::Power { .. }
             | Step::Folders { .. }
     )
 }
@@ -84,6 +85,7 @@ fn call(step: &Step, back: bool) -> Result<Value, String> {
         | Step::Sound { .. }
         | Step::RefreshRate { .. }
         | Step::Store { .. }
+        | Step::Power { .. }
         | Step::Folders { .. } => Err("Nothing an administrator is needed for.".to_owned()),
     }
 }
@@ -256,6 +258,7 @@ fn pretend(step: &Step, back: bool) {
         | Step::Sound { .. }
         | Step::RefreshRate { .. }
         | Step::Store { .. }
+        | Step::Power { .. }
         | Step::Folders { .. } => {}
     }
 }
