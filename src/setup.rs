@@ -1001,10 +1001,11 @@ impl Found {
         if let Some(exe) = self.vendor_app(Vendor::Nvidia) {
             let rewards = self.made(Tweak::NvidiaRewards);
             let text = if rewards.is_some() {
-                "Install the newest driver under Drivers and restart. Turn off usage data under Privacy."
+                "Install the newest driver under Drivers and restart. Turn on G-SYNC if your monitor has it, and turn \
+                 off usage data under Privacy."
             } else {
-                "Install the newest driver under Drivers and restart. Turn off Rewards notifications and, under \
-                 Privacy, usage data."
+                "Install the newest driver under Drivers and restart. Turn on G-SYNC if your monitor has it. Turn off \
+                 Rewards notifications and, under Privacy, usage data."
             };
             let open = Some(exe.display().to_string());
             settings.push(Setting::ByHand(Guide { key: "nvidia-app-settings", title: "NVIDIA App", text, open }));
