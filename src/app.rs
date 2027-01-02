@@ -557,7 +557,7 @@ enum Dialog {
         offer: folders::Offer,
         picked: usize,
     },
-    /// Whether to make all these settings at once, or with the first choice only the recommended ones.
+    /// Whether to make all these settings at once, or with the second choice only the recommended ones.
     ApplyAll {
         tweaks: Vec<Tweak>,
         picked: usize,

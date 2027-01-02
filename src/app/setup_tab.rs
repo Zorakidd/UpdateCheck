@@ -622,11 +622,9 @@ fn install_note(chosen: &[&str], winget_missing: bool, busy: Option<String>) -> 
     (title, busy.unwrap_or_else(|| text.to_owned()))
 }
 
-/// The settings Apply all makes: the recommended ones, and with the second choice the optional ones too. With only one
-/// kind left there is nothing to pick.
+/// The settings Apply all makes: all of them, or with the second choice only the recommended ones.
 fn chosen(tweaks: &[Tweak], picked: usize) -> Vec<Tweak> {
-    let only_optional = tweaks.iter().all(|tweak| tweak.is_optional());
-    tweaks.iter().copied().filter(|tweak| picked > 0 || only_optional || !tweak.is_optional()).collect()
+    tweaks.iter().copied().filter(|tweak| picked == 0 || !tweak.is_optional()).collect()
 }
 
 /// What Apply all asks before it changes anything.
@@ -668,8 +666,9 @@ pub(super) fn apply_question(tweaks: &[Tweak], picked: usize) -> DialogText {
         let note = if count == 1 { "1 setting".to_owned() } else { format!("{count} settings") };
         (name.to_owned(), note, index == picked)
     };
+    // With only one kind left there is nothing to pick.
     let to_pick = !recommended.is_empty() && !optional.is_empty();
-    let choices = ["Only the recommended ones", "The optional ones too"].into_iter().enumerate();
+    let choices = ["All of them", "Only the recommended ones"].into_iter().enumerate();
     DialogText {
         title: "Apply all settings?".to_owned(),
         body: "Each does what the page says beside it. To undo one, go to Settings\u{a0}>\u{a0}Changes.".to_owned(),
@@ -710,10 +709,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_optional_settings_only_come_along_if_picked() {
+    fn apply_all_makes_all_unless_only_the_recommended_are_picked() {
         let tweaks = [Tweak::NetworkDriver, Tweak::Power, Tweak::FastStartup, Tweak::DarkMode, Tweak::Steam];
-        let without = [Tweak::NetworkDriver, Tweak::DarkMode, Tweak::Steam];
-        assert_eq!((chosen(&tweaks, 0), chosen(&tweaks, 1)), (without.to_vec(), tweaks.to_vec()));
+        let recommended = [Tweak::NetworkDriver, Tweak::DarkMode, Tweak::Steam];
+        assert_eq!((chosen(&tweaks, 0), chosen(&tweaks, 1)), (tweaks.to_vec(), recommended.to_vec()));
         let text_of = |text: &DialogText, label: &str| {
             text.points.iter().find(|point| point.label == label).map(|point| point.text.clone()).unwrap_or_default()
         };
@@ -724,11 +723,11 @@ mod tests {
         assert_eq!(text_of(&text, "Can't be undone here"), "Steam. Only its own settings can do that.");
         assert_eq!(text.focus, 1);
         let choice = |name: &str, note: &str, picked| (name.to_owned(), note.to_owned(), picked);
-        let (only, all) = ("Only the recommended ones", "The optional ones too");
-        assert_eq!(text.choices, [choice(only, "3 settings", true), choice(all, "5 settings", false)]);
+        let (all, only) = ("All of them", "Only the recommended ones");
+        assert_eq!(text.choices, [choice(all, "5 settings", true), choice(only, "3 settings", false)]);
         // Of these, only an optional one is asked for together with others.
-        assert!(!text_of(&text, "Administrator").contains("once more"));
-        assert!(text_of(&apply_question(&tweaks, 1), "Administrator").contains("once more"));
+        assert!(text_of(&text, "Administrator").contains("once more"));
+        assert!(!text_of(&apply_question(&tweaks, 1), "Administrator").contains("once more"));
         // With only one kind left there is nothing to pick, and nothing said about what isn't there.
         let text = apply_question(&[Tweak::Power], 0);
         assert_eq!(chosen(&[Tweak::Power], 0), [Tweak::Power]);
