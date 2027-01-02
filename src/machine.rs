@@ -235,7 +235,7 @@ pub fn apply_each(changes: &[&[&Step]], back: bool) -> Vec<Result<(), Failed>> {
             Ok(())
         }
     };
-    parts.into_iter().map(|part| part.and_then(&end)).collect()
+    parts.into_iter().map(|part| part.and_then(end)).collect()
 }
 
 /// Makes the steps that need a script of their own. Returns the others, and the calls for them.
